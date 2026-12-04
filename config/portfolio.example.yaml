@@ -1,0 +1,31 @@
+# Parámetros del director de cartera (bloque S2, v1 sin ML: fórmulas fijas).
+# Para cambiarlos, copia este archivo a config/portfolio.yaml. PROVISIONAL: los deciden Carlos y Sebastián
+# cuando haya resultados de validación (los valores de aquí son puntos de partida razonables, no optimizados).
+
+min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada)
+full_probability: 0.75   # probabilidad con la que se propone el riesgo completo (base_risk)
+base_risk: 0.005         # riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
+exit_threshold: 0.2      # con posición abierta: puntuación en contra más allá de este valor → proponer FLAT
+
+# Grupos de estrategias correlacionadas: dentro de un grupo los votos se promedian y el grupo pesa
+# n / (1 + (n − 1)·rho). Una estrategia que no está en ningún grupo forma un grupo de 1 (peso 1).
+# trend_v1 y momentum_v1 siguen tendencias parecidas; rho PROVISIONAL hasta medirlo con datos.
+correlation_groups:
+  - strategies: [trend_v1, momentum_v1]
+    rho: 0.5
+
+monte_carlo:
+  seed: 42               # semilla fija: misma entrada → misma probabilidad (reproducible en backtest)
+  n_paths: 2000          # nº de caminos simulados
+  lookback: 250          # nº de retornos recientes (vela a vela) que se remezclan
+  min_returns: 60        # con menos retornos no se puede contrastar → no se propone nada
+  horizons:              # velas que dura la operación simulada según el Horizon de las señales
+    short: 5
+    medium: 20
+    long: 60
+
+stop:
+  atr_period: 14
+  atr_multiple: 2.0      # stop_distance = atr_multiple × ATR / precio
+  min_distance: 0.005    # 0,5 %
+  max_distance: 0.30     # 30 %
