@@ -486,7 +486,6 @@ class Engine:
         if verdict.proposal != proposal:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
         if verdict.decision is not RiskDecision.BLOCK:
-            self.broker.submit(verdict, now)
             self._released.pop(instrument, None)
             self._state.pending[instrument] = PendingOrder(
                 submitted_at=now,
@@ -496,7 +495,12 @@ class Engine:
                 stop_distance=proposal.stop_distance,
                 costs=verdict.estimated_costs,
             )
-            self._save()  # enviada = pendiente también en disco: tras un corte no se reenvía
+            # Pendiente en disco ANTES de enviarla (como el libro de IbkrBroker): si el proceso cae justo después
+            # de enviar, al volver el motor sabe que la orden es suya y le pone su stop al ejecutarse, y no vuelve
+            # a decidir sobre la misma vela. Si el envío falla o no llega al broker, ``_reconcile_pending`` la
+            # suelta en el paso siguiente (el broker no la tiene viva).
+            self._save()
+            self.broker.submit(verdict, now)
         record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
         self.journal.record(record)
         return record

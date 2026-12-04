@@ -466,3 +466,44 @@ def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     assert EngineState.from_dict(data).pending[AAA].costs == 3.5
     del data["pending"][0]["costs"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(data).pending[AAA].costs == 0.0
+
+
+def test_orden_guardada_antes_de_enviarla_sobrevive_a_un_corte(tmp_path: Path) -> None:
+    """Corte justo después de ``broker.submit``: al reiniciar, la ejecución es de una orden del motor (con stop),
+    no una "orden manual" sin stop, y la misma vela no vuelve a generar otra orden."""
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(2): Direction.LONG}, config=cfg)
+    w.engine.step(avail(1))
+    real_submit = w.broker.submit
+
+    def submit_then_crash(verdict: RiskVerdict, now: datetime) -> None:
+        real_submit(verdict, now)
+        raise KeyboardInterrupt("corte de luz justo después de enviar")
+
+    w.broker.submit = submit_then_crash  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        w.engine.step(avail(2))
+    w.broker.submit = real_submit  # type: ignore[method-assign]
+    assert len(w.broker.submitted) == 1
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=w.broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    assert AAA in engine2.pending
+    engine2.step(avail(2) + timedelta(minutes=5))  # misma vela tras el reinicio: no se reenvía
+    assert len(w.broker.submitted) == 1
+    engine2.step(avail(3))  # se ejecuta la orden enviada antes del corte
+    assert AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
