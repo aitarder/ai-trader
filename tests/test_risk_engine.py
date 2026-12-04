@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.contracts import Direction, Position, RiskDecision
+from core.contracts import AssetClass, Direction, Instrument, PortfolioState, Position, RiskDecision
 from core.interfaces import RiskGate
 from risk.costs import CostModel
 from risk.kill_switch import KillSwitch
@@ -213,3 +213,42 @@ def test_deterministic() -> None:
 def test_invalid_price_raises() -> None:
     with pytest.raises(ValueError):
         engine().evaluate(proposal(), state(), 0.0, NOW)
+
+
+# ------------------------------------------------------------------ sin apalancamiento (cash)
+
+
+def _with_cash(cash: float, *positions: Position, equity: float = 9_100) -> PortfolioState:
+    return PortfolioState(NOW, 10_000, cash, equity, 10_000, equity, tuple(positions))
+
+
+def test_tras_perdidas_no_se_compra_a_credito() -> None:
+    # Equity 9 100 < capital 10 000: los topes sobre el capital dejarían 5 × 2 000 = 10 000 en posiciones.
+    held = tuple(Position(Instrument(f"S{k}", AssetClass.STOCK), 20, 100.0, 100.0) for k in range(4))
+    st = _with_cash(1_100, *held)
+    verdict = engine(risk_per_trade=0.05).evaluate(proposal(AAPL, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 11  # solo lo que paga el cash (antes: 20, cash final −900)
+    assert verdict.checks["gross_exposure"]
+    assert any("efectivo" in r for r in verdict.reasons)
+
+
+def test_la_compra_y_sus_costes_caben_en_el_cash() -> None:
+    risk = RiskEngine(limits(risk_per_trade=0.05), CostModel.from_dict({"stock": {"commission_min": 5.0}}))
+    verdict = risk.evaluate(proposal(AAPL, fraction=0.05, stop=0.01), _with_cash(1_000), 100.0, NOW)
+    assert verdict.approved_quantity == 9  # 10 × 100 + 5 de comisión no cabe en 1 000
+    assert verdict.approved_quantity * 100 + verdict.estimated_costs <= 1_000
+
+
+def test_sin_cash_se_bloquea_la_compra() -> None:
+    verdict = engine().evaluate(proposal(AAPL), _with_cash(-50), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["gross_exposure"]
+
+
+def test_el_cash_no_limita_los_cortos_ni_los_cierres() -> None:
+    short = engine(allow_short=True).evaluate(proposal(AAPL, Direction.SHORT), _with_cash(0), 100.0, NOW)
+    assert short.decision is RiskDecision.APPROVE
+    held = Position(AAPL, 10, 100.0, 100.0)
+    close = engine().evaluate(proposal(AAPL, Direction.FLAT), _with_cash(-500, held), 100.0, NOW)
+    assert close.decision is RiskDecision.APPROVE

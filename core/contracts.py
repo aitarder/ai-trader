@@ -195,7 +195,9 @@ class RiskVerdict:
       ``KillSwitch`` tiene ``to_dict``/``from_dict`` para que el motor (S5) lo guarde entre reinicios.
     - En un FLAT, ``checks`` solo informa; nunca bloquea salvo "nothing_to_close".
     - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
-      ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento), así que no hace falta mirar el cash.
+      ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento). Además una compra (LONG) nunca gasta
+      más que el cash del estado menos sus costes: tras pérdidas la equity es menor que el capital asignado y los
+      topes por sí solos dejarían comprar a crédito. Ese recorte cuenta como ``gross_exposure`` (y es REDUCE).
     - Claves fijas de ``checks``: kill_switch, daily_loss, drawdown, exposure_per_asset, gross_exposure,
       short_not_allowed, opposite_position, nothing_to_close.
     """

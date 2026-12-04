@@ -173,6 +173,16 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
+        if proposal.direction is Direction.LONG:
+            # Sin apalancamiento de verdad: con pérdidas la equity queda por debajo del capital asignado y los topes
+            # de exposición (sobre el capital) dejarían comprar con dinero que no hay. La compra y sus costes deben
+            # caber en el cash (el del estado proyectado, que ya descuenta las órdenes pendientes).
+            cash_room = self._cash_room(proposal.instrument, state.cash, price)
+            if quantity > cash_room + EPS:
+                checks["gross_exposure"] = True
+                quantity = cash_room
+                limited_by.append(f"efectivo disponible {max(0.0, state.cash):,.2f}: no se compra a crédito")
+
         approved = round_quantity(proposal.instrument, quantity)
         if approved <= 0:
             return self._block(proposal, [*limited_by, "la cantidad aprobada redondeada es 0"], checks)
@@ -195,6 +205,13 @@ class RiskEngine:
             estimated_costs=costs,
             checks=checks,
         )
+
+    def _cash_room(self, instrument: Instrument, cash: float, price: float) -> float:
+        """Unidades que se pueden pagar con ``cash`` incluyendo costes (estimados por lo alto)."""
+        if cash <= 0:
+            return 0.0
+        upper = cash / price
+        return max(0.0, (cash - self.costs.estimate(instrument, upper, price)) / price)
 
     @staticmethod
     def _block(proposal: TradeProposal, reasons: list[str], checks: dict[str, bool]) -> RiskVerdict:
