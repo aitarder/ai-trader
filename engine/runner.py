@@ -62,6 +62,14 @@ CAPITAL_TOLERANCE = 1e-6
 
 
 @runtime_checkable
+class ChecksState(Protocol):
+    """Extra opcional de ``RiskGate`` (``RiskEngine`` lo cumple): revisa la cuenta en cada paso y activa el
+    kill-switch si el drawdown llega al máximo, aunque ese paso no haya ninguna propuesta que evaluar."""
+
+    def check_state(self, state: PortfolioState, now: datetime) -> None: ...
+
+
+@runtime_checkable
 class ReportsPendingOrders(Protocol):
     """Extra opcional del broker (``SimBroker`` e ``IbkrBroker`` lo cumplen): activos con órdenes aún vivas.
 
@@ -301,6 +309,12 @@ class Engine:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
         self._check_state(state, now)
+        if isinstance(self.risk, ChecksState):
+            self.risk.check_state(state, now)
+            if self.kill_switch.active and not kill_active:
+                self.journal.record_note(Note(now, f"kill-switch activado: {self.kill_switch.reason}"), self.mode)
+                self._apply_kill_switch(now)
+                kill_active = True
         self.journal.record_equity(EquityPoint.from_state(state), self.mode)
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
@@ -323,6 +337,7 @@ class Engine:
         if self.kill_switch.active and not kill_active:
             # risk/ lo ha activado en este paso (drawdown): las entradas aún pendientes no deben ejecutarse en la
             # próxima apertura, que llega antes del siguiente ``configure``.
+            self.journal.record_note(Note(now, f"kill-switch activado: {self.kill_switch.reason}"), self.mode)
             self._apply_kill_switch(now)
 
         self._state.last_now = now

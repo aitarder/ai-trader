@@ -466,3 +466,24 @@ def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     assert EngineState.from_dict(data).pending[AAA].costs == 3.5
     del data["pending"][0]["costs"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(data).pending[AAA].costs == 0.0
+
+
+class _RiskWithStateCheck(FakeRisk):
+    """FakeRisk que, como ``RiskEngine``, revisa el drawdown en cada paso (``check_state``)."""
+
+    def check_state(self, state: PortfolioState, now: datetime) -> None:
+        if state.drawdown >= self.max_dd - 1e-9:
+            self.kill_switch.activate("drawdown", now)
+
+
+def test_kill_switch_por_drawdown_salta_aunque_no_haya_propuestas() -> None:
+    """Con el drawdown en el máximo y ninguna señal nueva, el kill-switch se activa igual (y queda en el diario)."""
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=EngineConfig(lookback_bars=50, enforce_stops=False))
+    w.risk = _RiskWithStateCheck(w.kill)
+    w.engine.risk = w.risk
+    w.director.fraction = 0.05  # posición grande: la caída del 40 % deja la cuenta muy por debajo del pico
+    w.run()
+    assert len(w.journal.decisions) == 1  # solo la entrada: ninguna propuesta pasa por risk/ tras la caída
+    assert w.kill.active
+    assert any("kill-switch activado" in n.message for n in w.journal.notes)

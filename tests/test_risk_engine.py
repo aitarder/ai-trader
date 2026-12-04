@@ -192,6 +192,16 @@ def test_drawdown_activates_kill_switch_until_a_person_resets_it() -> None:
     assert gate.evaluate(proposal(), state(), 100.0, NOW).decision is RiskDecision.APPROVE
 
 
+def test_check_state_activates_kill_switch_without_a_proposal() -> None:
+    gate = engine()
+    gate.check_state(state(equity=9_500, peak=10_000, day_start=9_500), NOW)  # 5 %: nada
+    assert not gate.kill_switch.active
+    gate.check_state(state(equity=9_000, peak=10_000, day_start=9_000), NOW)  # 10 %: en el límite
+    assert gate.kill_switch.active and "drawdown" in gate.kill_switch.reason
+    with pytest.raises(ValueError):
+        gate.check_state(state(), NOW.replace(tzinfo=None))
+
+
 # ------------------------------------------------------------------ costes y determinismo
 
 
