@@ -56,7 +56,6 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -74,7 +73,6 @@ from core.contracts import (
     RiskVerdict,
 )
 from core.interfaces import BarReader, CostEstimator
-from risk.quantity import QuantityRules
 from data.corporate_actions import (
     ActionKind,
     CorporateAction,
@@ -82,6 +80,7 @@ from data.corporate_actions import (
     CorporateActionSource,
     adjust_bars,
 )
+from risk.quantity import QuantityRules
 
 _LOG = logging.getLogger(__name__)
 _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar la vela de ejecución
@@ -89,12 +88,6 @@ _ZERO_TOLERANCE = 1e-9  # cantidades por debajo (relativas a la posición previa
 DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día si no es más viejo que esto
 _END_OF_TIME = datetime.max.replace(tzinfo=UTC)
 _WHOLE_UNITS = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
-
-
-def _whole_units(quantity: float) -> float:
-    """Redondea hacia cero a unidades enteras, tolerando el ruido de coma flotante (0,29 × 100 = 28,999…)."""
-    nudged = quantity + math.copysign(1e-9 * max(1.0, abs(quantity)), quantity)
-    return float(math.trunc(nudged))
 
 
 @dataclass(slots=True)
@@ -349,9 +342,7 @@ class SimBroker:
             size = order.verdict.approved_quantity
             ratio = self._split_ratio(instrument, order.submitted_at, bar, now)
             if ratio != 1.0:  # sin split, la cantidad aprobada por risk/ se respeta tal cual
-                size *= ratio
-                if instrument.asset_class in _WHOLE_UNITS:
-                    size = _whole_units(size)
+                size = self._quantity_rules.round_down(instrument, size * ratio)
             if size <= 0:
                 _LOG.warning("orden de %s anulada: tras el split la cantidad queda en 0", instrument.symbol)
                 return None
@@ -444,10 +435,13 @@ class SimBroker:
         ratio = action.value
         quantity = holding.quantity * ratio
         price = holding.last_price / ratio
-        if instrument.asset_class in _WHOLE_UNITS:
-            whole = _whole_units(quantity)
-            self._cash += (quantity - whole) * price  # fracción en efectivo (cash in lieu)
-            quantity = whole
+        whole = (
+            self._quantity_rules.round_down(instrument, quantity)
+            if quantity > 0
+            else -self._quantity_rules.round_down(instrument, -quantity)
+        )
+        self._cash += (quantity - whole) * price  # fracción por debajo del paso, en efectivo (cash in lieu)
+        quantity = whole
         self._applied_actions.append(action)
         _LOG.info("split %g de %s: %g → %g", ratio, instrument.symbol, holding.quantity, quantity)
         if quantity == 0:

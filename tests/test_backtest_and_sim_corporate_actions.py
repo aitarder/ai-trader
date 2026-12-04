@@ -7,9 +7,10 @@ from datetime import datetime, timedelta
 import pytest
 
 from backtest_and_sim.sim_broker import SimBroker
-from core.contracts import Bar, Direction, Instrument
+from core.contracts import AssetClass, Bar, Direction, Instrument
 from data.corporate_actions import ActionKind, CorporateAction, CorporateActionError, MemoryCorporateActions
 from data.store import BarStore, MemoryBackend, PointInTimeReader
+from risk.quantity import QuantityRule, QuantityRules
 from tests.helpers_backtest_and_sim import AAPL, BTC, MSFT, FakeCosts, at, series, verdict
 
 CASH = 100_000.0
@@ -29,10 +30,16 @@ def dividend(i: int, amount: float, *, available: datetime | None = None) -> Cor
     return CorporateAction(AAPL, ActionKind.DIVIDEND, ex(i), available or ex(i), amount)
 
 
-def make(bars: list[Bar], actions: list[CorporateAction]) -> SimBroker:
+def make(bars: list[Bar], actions: list[CorporateAction], quantity_rules: QuantityRules | None = None) -> SimBroker:
     store = BarStore(MemoryBackend())
     store.write(bars)
-    return SimBroker(PointInTimeReader(store), NO_COSTS, initial_cash=CASH, actions=MemoryCorporateActions(actions))
+    return SimBroker(
+        PointInTimeReader(store),
+        NO_COSTS,
+        initial_cash=CASH,
+        actions=MemoryCorporateActions(actions),
+        quantity_rules=quantity_rules if quantity_rules is not None else QuantityRules(),
+    )
 
 
 # AAPL con split 4×1 antes de la vela 3: precios continuos en términos económicos.
@@ -282,8 +289,9 @@ def test_crypto_and_no_actions_behave_as_before() -> None:
 
 
 def test_fractional_approved_quantity_untouched_without_split() -> None:
-    broker = make(SPLIT_BARS, [])
-    broker.submit(verdict(AAPL, Direction.LONG, 2.5), at(0))  # si risk/ algún día permite fracciones
+    fractional = QuantityRules(by_symbol={(AssetClass.STOCK, "AAPL"): QuantityRule(step=0.5, min_quantity=0.5)})
+    broker = make(SPLIT_BARS, [], fractional)
+    broker.submit(verdict(AAPL, Direction.LONG, 2.5), at(0))  # acciones fraccionadas configuradas
     (fill,) = broker.fills(at(1))
     assert fill.quantity == 2.5
 
