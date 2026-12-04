@@ -283,6 +283,42 @@ def test_segunda_orden_con_una_pendiente_se_ignora(caplog: pytest.LogCaptureFixt
     assert len(broker.fills(at(2))) == 1
 
 
+def _broker_con_entrada_pendiente() -> SimBroker:
+    """10 AAPL comprados y una ampliación de 5 pendiente porque la vela 2 se publica un día tarde."""
+    bars = [
+        bar(AAPL, 0, open_=100.0, close=100.0),
+        bar(AAPL, 1, open_=100.0, close=100.0),
+        bar(AAPL, 2, open_=100.0, close=90.0, delay=DAY),
+        bar(AAPL, 3, open_=80.0, close=70.0),
+    ]
+    broker = SimBroker(SpyReader({AAPL: bars}), FakeCosts(rate=0.0, fixed=0.0), initial_cash=CASH)
+    broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
+    broker.fills(at(1))
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(1))
+    assert broker.fills(at(2)) == []  # la vela 2 aún no se conoce
+    return broker
+
+
+def test_flat_anula_la_entrada_pendiente_y_cierra() -> None:
+    broker = _broker_con_entrada_pendiente()
+    broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))
+    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))  # un segundo FLAT no se duplica
+    assert len(broker.pending_orders) == 1
+    (fill,) = broker.fills(at(3))
+    assert (fill.quantity, fill.price) == (-10, 80.0)  # vela 3: primera con cierre posterior al FLAT
+    assert broker.state(at(3)).positions == ()
+
+
+def test_kill_switch_anula_entradas_pendientes_pero_no_cierres() -> None:
+    broker = _broker_con_entrada_pendiente()
+    broker.submit(verdict(MSFT, Direction.FLAT, 1), at(2))  # sin velas: se queda pendiente
+    broker.configure(allocated_capital=CASH, kill_switch_active=True)
+    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert broker.fills(at(3)) == []
+    assert broker.state(at(3)).positions[0].quantity == 10
+
+
 def test_ordenes_de_varios_activos_en_la_misma_vela() -> None:
     bars = {AAPL: AAPL_BARS, MSFT: series(MSFT, [(50.0, 50.0), (51.0, 52.0), (53.0, 53.0)])}
     broker, _, _ = make(bars)

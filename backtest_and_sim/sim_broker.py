@@ -5,6 +5,10 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 - ``submit`` no ejecuta: guarda la orden como pendiente junto con el instante de envío. BLOCK no hace nada.
   Si el activo ya tiene una orden pendiente, la nueva se ignora con un aviso en el log (evita entradas duplicadas
   cuando el motor vuelve a decidir antes de que se conozca la vela de ejecución; mismo criterio que ``IbkrBroker``).
+  Excepción: un FLAT nunca se descarta; anula las entradas pendientes de ese activo y queda él solo (cerrar manda,
+  p. ej. con el kill-switch).
+- ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes: con el kill-switch activo no
+  entra nada nuevo, tampoco lo enviado antes de activarlo. Los FLAT pendientes se mantienen.
 - ``fills(now)`` ejecuta cada orden pendiente en la APERTURA de la primera vela de su activo con
   ``timestamp > enviado_en`` y ``available_at <= now``. Si esa vela aún no se conoce, la orden sigue pendiente.
   Así la orden nunca se ejecuta con un precio conocido antes de decidir, y el hueco entre el cierre anterior y la
@@ -108,7 +112,8 @@ class SimBroker:
     def submit(self, verdict: RiskVerdict, now: datetime) -> None:
         """Deja la orden pendiente; se ejecutará en la apertura de la vela siguiente.
 
-        BLOCK no hace nada; una orden para un activo que ya tiene otra pendiente se ignora (con aviso).
+        BLOCK no hace nada; una orden para un activo que ya tiene otra pendiente se ignora (con aviso), salvo un
+        FLAT, que anula las entradas pendientes de ese activo.
         """
         self._advance_clock(now)
         if verdict.decision is RiskDecision.BLOCK:
@@ -116,7 +121,13 @@ class SimBroker:
         if verdict.proposal.direction is not Direction.FLAT and verdict.approved_quantity <= 0:
             return  # nada que comprar o vender
         instrument = verdict.proposal.instrument
-        if any(order.verdict.proposal.instrument == instrument for order in self._pending):
+        same = [order for order in self._pending if order.verdict.proposal.instrument == instrument]
+        if verdict.proposal.direction is Direction.FLAT and same:
+            if any(order.verdict.proposal.direction is Direction.FLAT for order in same):
+                return  # ya hay un cierre pendiente
+            _LOG.warning("FLAT de %s anula %d entrada(s) pendiente(s)", instrument.symbol, len(same))
+            self._pending = [order for order in self._pending if order.verdict.proposal.instrument != instrument]
+        elif same:
             _LOG.warning("orden ignorada: %s ya tiene una orden pendiente (evita duplicados)", instrument.symbol)
             return
         self._pending.append(_PendingOrder(self._next_seq, verdict, now))
@@ -179,11 +190,19 @@ class SimBroker:
         )
 
     def configure(self, *, allocated_capital: float, kill_switch_active: bool) -> None:
-        """Fija el capital asignado (base de los tamaños, no cambia el cash) y la copia del kill-switch."""
+        """Fija el capital asignado (base de los tamaños, no cambia el cash) y la copia del kill-switch.
+
+        Con el kill-switch activo se anulan las entradas pendientes (los FLAT pendientes siguen).
+        """
         if not allocated_capital > 0:
             raise ValueError("allocated_capital debe ser positivo")
         self._allocated_capital = float(allocated_capital)
         self._kill_switch_active = bool(kill_switch_active)
+        if self._kill_switch_active:
+            cancelled = [o for o in self._pending if o.verdict.proposal.direction is not Direction.FLAT]
+            if cancelled:
+                _LOG.warning("kill-switch activo: se anulan %d entrada(s) pendiente(s)", len(cancelled))
+                self._pending = [o for o in self._pending if o.verdict.proposal.direction is Direction.FLAT]
 
     # ------------------------------------------------------------------ extras para el motor y validation/
 
