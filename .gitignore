@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# Secretos y configuración local
+.env
+config/*.yaml
+!config/*.example.yaml
+# Datos (pesan mucho; se regeneran con data/)
+data_store/
+*.parquet
+*.duckdb
+# Editor / SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# App
+app/node_modules/
+app/dist/
+app/src-tauri/target/
