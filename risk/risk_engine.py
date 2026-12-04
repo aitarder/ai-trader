@@ -25,7 +25,6 @@ from risk.limits import RiskLimits
 from risk.quantity import QuantityRules
 
 EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
-_DEFAULT_RULES = QuantityRules()
 
 CHECK_KEYS = (
     "kill_switch",
@@ -39,7 +38,7 @@ CHECK_KEYS = (
 )
 
 
-def round_quantity(instrument: Instrument, quantity: float, rules: QuantityRules = _DEFAULT_RULES) -> float:
+def round_quantity(instrument: Instrument, quantity: float, rules: QuantityRules) -> float:
     """Redondea hacia abajo al paso del activo; 0 si no llega a su mínimo (ver ``risk.quantity``)."""
     return rules.round_down(instrument, quantity)
 
@@ -151,7 +150,8 @@ class RiskEngine:
         raw_requested = capital * proposal.proposed_fraction / risk_unit
         requested = round_quantity(proposal.instrument, raw_requested, self.quantity_rules)
         if requested <= 0:
-            return self._block(proposal, [self._below_minimum(proposal, raw_requested, capital, risk_unit)], checks)
+            reason = self._below_minimum(proposal, raw_requested, capital, risk_unit, "pedida")
+            return self._block(proposal, [reason], checks)
 
         limited_by: list[str] = []
         quantity = capital * proposal.proposed_fraction / risk_unit
@@ -179,7 +179,8 @@ class RiskEngine:
 
         approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
-            return self._block(proposal, [*limited_by, "la cantidad aprobada redondeada es 0"], checks)
+            reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada")
+            return self._block(proposal, [*limited_by, reason], checks)
 
         costs = self.costs.estimate(proposal.instrument, approved, price)
         if approved < requested - EPS:
@@ -200,12 +201,12 @@ class RiskEngine:
             checks=checks,
         )
 
-    def _below_minimum(self, proposal: TradeProposal, raw: float, capital: float, risk_unit: float) -> str:
-        """Explica por qué la cantidad pedida no llega a la mínima operable del activo."""
+    def _below_minimum(self, proposal: TradeProposal, raw: float, capital: float, risk_unit: float, which: str) -> str:
+        """Explica por qué la cantidad (``which`` = pedida o aprobada) no llega a la mínima operable del activo."""
         rule = self.quantity_rules.rule_for(proposal.instrument)
         allowed = capital * min(proposal.proposed_fraction, self.limits.risk_per_trade)
         return (
-            f"la cantidad pedida redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
+            f"la cantidad {which} redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
             f"{proposal.instrument.symbol} ({rule.min_quantity:g}, paso {rule.step:g}); con el mínimo se "
             f"arriesgarían {rule.min_quantity * risk_unit:.2f} y el riesgo permitido es {allowed:.2f}"
         )

@@ -10,8 +10,8 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 - ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes: con el kill-switch activo no
   entra nada nuevo, tampoco lo enviado antes de activarlo. Los FLAT pendientes se mantienen.
 - Cantidades: una entrada (LONG/SHORT) cuya ``approved_quantity`` no es múltiplo del paso de cantidad del activo
-  o no llega a su mínimo (``risk.quantity``, las mismas reglas que usa ``risk/``) se ignora con error en el log,
-  igual que haría el broker real: así el backtest no compra fracciones que luego no se podrían ejecutar.
+  o no llega a su mínimo (``risk.quantity``, las mismas reglas que usa ``risk/``) lanza ``ValueError`` y no se
+  guarda, igual que ``IbkrBroker``: así el backtest no compra fracciones que luego no se podrían ejecutar.
 - ``fills(now)`` ejecuta cada orden pendiente en la APERTURA de la primera vela de su activo con
   ``timestamp > enviado_en`` y ``available_at <= now``. Si esa vela aún no se conoce, la orden sigue pendiente.
   Así la orden nunca se ejecuta con un precio conocido antes de decidir, y el hueco entre el cierre anterior y la
@@ -132,15 +132,10 @@ class SimBroker:
             instrument, verdict.approved_quantity
         ):
             rule = self._quantity_rules.rule_for(instrument)
-            _LOG.error(
-                "orden ignorada: %s %g de %s no cumple paso %g y mínimo %g (el broker real la rechazaría)",
-                verdict.proposal.direction.value,
-                verdict.approved_quantity,
-                instrument.symbol,
-                rule.step,
-                rule.min_quantity,
+            raise ValueError(
+                f"{instrument.symbol}: {verdict.approved_quantity:g} no cumple paso {rule.step:g} y mínimo "
+                f"{rule.min_quantity:g} (el broker real la rechazaría)"
             )
-            return
         same = [order for order in self._pending if order.verdict.proposal.instrument == instrument]
         if verdict.proposal.direction is Direction.FLAT and same:
             if any(order.verdict.proposal.direction is Direction.FLAT for order in same):

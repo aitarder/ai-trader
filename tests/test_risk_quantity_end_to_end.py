@@ -118,7 +118,8 @@ def test_fractional_stock_order_is_not_executed_by_sim() -> None:
 
     reader = SpyReader({AAPL: series(AAPL, [(100.0, 100.0), (101.0, 102.0)])})
     broker = SimBroker(reader, FakeCosts(), initial_cash=10_000.0, quantity_rules=QuantityRules.from_config())
-    broker.submit(verdict(AAPL, Direction.LONG, 0.6, now=T0), T0)
+    with pytest.raises(ValueError, match="no cumple paso 1"):
+        broker.submit(verdict(AAPL, Direction.LONG, 0.6, now=T0), T0)
     assert broker.pending_orders == ()
     assert broker.fills(at(1)) == []
     fractional = SimBroker(

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from core.contracts import Direction
+from core.contracts import AssetClass, Direction
 from execution.ibkr_broker import IbkrBroker
 from execution.ibkr_client import ContractSpec, SecType
-from risk.quantity import QuantityRules
+from risk.quantity import QuantityRule, QuantityRules
 from tests.helpers_execution import AAPL, BTC, T0, FakeCosts, FakeIbkrClient, make_broker, make_settings, verdict
 
 BTC_C = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
@@ -19,12 +19,18 @@ BTC_C = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
         {"stock": {"step": 0.0001}},
         {"etf": {"step": 0.5}},
         {"stock": {"step": 1, "symbols": {"AAPL": {"step": 0.01}}}},
+        {"future": {"step": 0.1}},
     ],
 )
 def test_refuses_to_start_with_fractional_stocks(section: dict[str, object]) -> None:
     """IBKR no acepta fracciones de acción por API (error 10243): una config así no debe ni arrancar."""
     with pytest.raises(ValueError, match="10243"):
         IbkrBroker(FakeIbkrClient(), FakeCosts(), make_settings(), quantity_rules=QuantityRules.from_dict(section))
+
+
+def test_rules_without_stock_entry_use_defaults() -> None:
+    rules = QuantityRules(by_class={AssetClass.CRYPTO: QuantityRule(1e-8, 1e-8)})
+    IbkrBroker(FakeIbkrClient(), FakeCosts(), make_settings(), quantity_rules=rules)
 
 
 def test_default_rules_come_from_config() -> None:

@@ -39,6 +39,9 @@ FRACTIONAL_STOCKS = QuantityRules.from_dict({"stock": {"step": 0.0001, "min": 0.
         (0.1, 0.1, 0.3, 0.3),  # 0,1 × 3 no da 0,30000000000000004 ni 0,2
         (0.001, 0.01, 0.0099, 0.0),  # paso fino pero mínimo mayor
         (0.001, 0.01, 0.0123, 0.012),
+        (1e-8, 1e-8, 10.0, 10.0),
+        (1e-8, 1e-8, 100_000.0, 100_000.0),
+        (1, 1, 9.9999995, 9.0),  # demasiado lejos del entero para ser error de coma flotante
         (5, 5, 14, 10.0),
     ],
 )
@@ -63,6 +66,19 @@ def test_round_down_never_goes_up_random() -> None:
             assert q - r < step * (1 + 1e-6) or r == 0
 
 
+@pytest.mark.parametrize("quantity", [5.0, 10.0, 100.0, 100_000.0, 123_456.78901234])
+def test_round_down_many_steps_never_adds_one(quantity: float) -> None:
+    """Con paso 1e-8 hay millones de pasos: la tolerancia no puede colar un paso de más (hallazgo de revisión)."""
+    assert QuantityRule(1e-8, 1e-8).round_down(quantity) == quantity
+    assert QuantityRule(1e-8, 1e-8).round_down(quantity * (1 - 1e-12)) <= quantity
+
+
+def test_accepts_rejects_off_step_large_quantities() -> None:
+    crypto = QuantityRule(1e-8, 1e-8)
+    assert not crypto.accepts(5.000000005) and not crypto.accepts(10.0000000049)
+    assert crypto.accepts(5.00000001) and crypto.accepts(123_456.78901234)
+
+
 def test_accepts() -> None:
     whole = QuantityRule(1, 1)
     assert whole.accepts(3) and not whole.accepts(2.5) and not whole.accepts(0) and not whole.accepts(-1)
@@ -76,7 +92,9 @@ def test_fractional_flag() -> None:
     assert QuantityRule(0.5, 0.5).fractional and QuantityRule(1.5, 1.5).fractional
 
 
-@pytest.mark.parametrize(("step", "minimum"), [(0, 1), (-1, 1), (1, 0.5), (math.nan, 1), (1, math.inf)])
+@pytest.mark.parametrize(
+    ("step", "minimum"), [(0, 1), (-1, 1), (1, 0.5), (math.nan, 1), (1, math.inf), (2, 3), (1e-8, 1.5e-8)]
+)
 def test_rule_validation(step: float, minimum: float) -> None:
     with pytest.raises(ValueError):
         QuantityRule(step, minimum)
@@ -166,8 +184,8 @@ def test_commission_max_rate_from_config() -> None:
 
 
 def test_round_quantity_compatible_default() -> None:
-    assert round_quantity(AAPL, 10.7) == 10.0
-    assert round_quantity(BTC, 0.123456789) == 0.12345678
+    assert round_quantity(AAPL, 10.7, QuantityRules()) == 10.0
+    assert round_quantity(BTC, 0.123456789, QuantityRules()) == 0.12345678
     assert round_quantity(AAPL, 0.6, FRACTIONAL_STOCKS) == 0.6
 
 
@@ -179,6 +197,17 @@ def test_block_explains_minimum() -> None:
     reason = verdict.reasons[0]
     assert "mínimo operable de AAPL (1" in reason
     assert "arriesgarían 30.00" in reason and "permitido es 20.00" in reason
+
+
+def test_block_after_caps_also_explains_minimum() -> None:
+    """Pide 2 acciones, el tope de riesgo por operación las deja en 0,2: el motivo también explica el mínimo."""
+    gate = RiskEngine(limits(allocated_capital=1_000), ZeroCosts(), quantity_rules=QuantityRules.from_config())
+    verdict = gate.evaluate(proposal(AAPL, fraction=0.05, stop=0.05), state(capital=1_000), 500.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert "riesgo por operación recortado" in verdict.reasons[0]
+    assert (
+        "cantidad aprobada redondeada es 0" in verdict.reasons[-1] and "mínimo operable de AAPL" in verdict.reasons[-1]
+    )
 
 
 def test_same_case_with_fractional_broker_approves_exact_risk() -> None:

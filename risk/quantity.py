@@ -28,6 +28,8 @@ from risk.limits import CONFIG_NAME
 
 # Tolerancia relativa para que 9,9999999999 (error de coma flotante) cuente como 10 pasos y no como 9.
 _STEP_TOLERANCE = 1e-9
+# Holgura absoluta máxima, en pasos: con millones de pasos la tolerancia relativa nunca debe valer un paso entero.
+_MAX_STEP_SLACK = Decimal("1e-6")
 _KNOWN_KEYS = {"step", "min", "symbols"}
 
 
@@ -44,22 +46,27 @@ class QuantityRule:
                 raise ValueError(f"'{name}' debe ser un número positivo, recibido {value!r}")
         if self.min_quantity < self.step * (1 - _STEP_TOLERANCE):
             raise ValueError(f"'min' ({self.min_quantity:g}) no puede ser menor que 'step' ({self.step:g})")
+        if not _is_whole(_steps(self.min_quantity, self.step)):
+            raise ValueError(f"'min' ({self.min_quantity:g}) debe ser múltiplo de 'step' ({self.step:g})")
 
     @property
     def fractional(self) -> bool:
         """True si admite fracciones de unidad."""
-        return self.step < 1 - _STEP_TOLERANCE or abs(self.step - round(self.step)) > _STEP_TOLERANCE
+        return not _is_whole(Decimal(repr(self.step)))
 
     def round_down(self, quantity: float) -> float:
-        """Mayor múltiplo del paso que no supera ``quantity``; 0 si queda por debajo del mínimo."""
+        """Mayor múltiplo del paso que no supera ``quantity``; 0 si queda por debajo del mínimo.
+
+        Tolerancia de coma flotante: 9,9999999999 cuenta como 10, pero como mucho se sube un 1e-9 relativo y
+        nunca más de una millonésima de paso (así, con millones de pasos, no se cuela un paso de más).
+        """
         if not (math.isfinite(quantity) and quantity > 0):
             return 0.0
-        step = Decimal(repr(self.step))
-        steps = (Decimal(repr(quantity)) / step * (1 + Decimal(repr(_STEP_TOLERANCE)))).to_integral_value(
-            rounding=ROUND_FLOOR
-        )
-        rounded = float(steps * step)  # como mucho 1e-9 relativo por encima de lo pedido (error de coma flotante)
-        return rounded if rounded >= self.min_quantity * (1 - _STEP_TOLERANCE) else 0.0
+        exact = _steps(quantity, self.step)
+        tolerance = min(exact * Decimal(repr(_STEP_TOLERANCE)), _MAX_STEP_SLACK)
+        steps = (exact + tolerance).to_integral_value(rounding=ROUND_FLOOR)
+        rounded = float(steps * Decimal(repr(self.step)))
+        return rounded if steps > 0 and rounded >= self.min_quantity * (1 - _STEP_TOLERANCE) else 0.0
 
     def accepts(self, quantity: float) -> bool:
         """True si ``quantity`` es un múltiplo del paso y llega al mínimo (lo que el broker aceptaría)."""
@@ -67,8 +74,17 @@ class QuantityRule:
             return False
         if quantity < self.min_quantity * (1 - _STEP_TOLERANCE):
             return False
-        steps = quantity / self.step
-        return abs(steps - round(steps)) <= max(_STEP_TOLERANCE * steps, 1e-6)
+        return _is_whole(_steps(quantity, self.step))
+
+
+def _steps(quantity: float, step: float) -> Decimal:
+    """``quantity / step`` en decimal exacto (a partir de la representación corta de cada float)."""
+    return Decimal(repr(quantity)) / Decimal(repr(step))
+
+
+def _is_whole(value: Decimal) -> bool:
+    """True si ``value`` está a menos de una millonésima de un entero (error de coma flotante)."""
+    return abs(value - value.to_integral_value()) <= _MAX_STEP_SLACK
 
 
 _WHOLE = QuantityRule(step=1.0, min_quantity=1.0)
@@ -144,7 +160,15 @@ class QuantityRules:
         rule = self.by_symbol.get((instrument.asset_class, instrument.symbol))
         if rule is not None:
             return rule
-        return self.by_class.get(instrument.asset_class, DEFAULT_RULES[instrument.asset_class])
+        return self.rule_for_class(instrument.asset_class)
+
+    def rule_for_class(self, asset_class: AssetClass) -> QuantityRule:
+        """Regla de la clase (sin excepciones por símbolo); si falta, la de ``DEFAULT_RULES``."""
+        return self.by_class.get(asset_class, DEFAULT_RULES[asset_class])
+
+    def symbol_rules(self, asset_class: AssetClass) -> list[QuantityRule]:
+        """Excepciones por símbolo de una clase."""
+        return [rule for (cls, _), rule in self.by_symbol.items() if cls is asset_class]
 
     def round_down(self, instrument: Instrument, quantity: float) -> float:
         """Atajo de ``rule_for(instrument).round_down(quantity)``."""
