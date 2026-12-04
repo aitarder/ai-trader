@@ -10,22 +10,27 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
 4.   Monte Carlo (``portfolio.monte_carlo``) con los retornos recientes del activo, el horizonte de las señales
      (SHORT 5, MEDIUM 20, LONG 60 velas), ese stop y los costes de ida y vuelta.
 8.   Costes con un ``CostEstimator`` sobre la cantidad que se propone = capital asignado × fracción / stop /
-     precio (recortada a todo el capital asignado). Como la fracción depende de la probabilidad y esta de los
-     costes, se recalcula hasta que la fracción no baja más (máx. 20 vueltas; si no se estabiliza → ``None``).
+     precio, recortada al tope de exposición por activo de ``risk/`` (lo que risk aprobaría de verdad). Como
+     la fracción depende de la probabilidad y esta de los costes, se recalcula hasta que la fracción no baja
+     más (máx. 20 vueltas; si no se estabiliza → ``None``).
 5.   Probabilidad final = mín(votación, Monte Carlo). Si < ``min_probability`` → ``None``.
 6.   ``proposed_fraction`` = ``base_risk`` × clip((p − min) / (full − min), 0, 1). Si sale 0 → ``None`` (riesgo
      bloquearía una cantidad nula).
 10.  ``events`` se ignoran en v1.
 
 Point-in-time: una señal con ``generated_at`` posterior a ``now`` o una vela con ``available_at`` posterior a
-``now`` lanzan ``LookAheadError``. Determinista: misma entrada → misma propuesta (semilla fija).
-Si no hay velas suficientes para el ATR o para el Monte Carlo, no se propone nada (no se puede contrastar).
+``now`` lanzan ``LookAheadError``. Determinista: misma entrada → misma propuesta. La semilla del Monte Carlo se
+deriva de (semilla de config, símbolo, ``now``): reproducible, pero cada decisión remezcla distinto, así que el
+error de muestreo no es el mismo en todas.
+Si no hay velas suficientes para el ATR o para el Monte Carlo, o la última vela tiene más de ``max_bar_age_days``
+días, no se propone nada (no se puede contrastar). La salida con posición abierta no depende de las velas.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from core.contracts import (
     Direction,
@@ -45,6 +50,12 @@ from portfolio.voting import VoteTally, tally
 
 _MAX_SIZING_ROUNDS = 20
 _HORIZON_ORDER = {Horizon.SHORT: 0, Horizon.MEDIUM: 1, Horizon.LONG: 2}
+
+
+def _path_seed(seed: int, instrument: Instrument, now: datetime) -> int:
+    """Semilla estable (no usa ``hash()``, que cambia entre ejecuciones de Python)."""
+    key = f"{seed}|{instrument.asset_class.value}|{instrument.symbol}|{now.isoformat()}".encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
 
 
 class VotingDirector:
@@ -124,6 +135,8 @@ class VotingDirector:
         returns = simple_returns(bars)[-p.mc_lookback :] if len(bars) > 1 else []
         if len(bars) < p.atr_period + 1 or len(returns) < p.mc_min_returns:
             return None
+        if now - bars[-1].timestamp > timedelta(days=p.max_bar_age_days):
+            return None  # datos parados: el precio y el ATR ya no describen el mercado
 
         stop = stop_distance(bars, period=p.atr_period, multiple=p.atr_multiple, minimum=p.stop_min, maximum=p.stop_max)
         price = bars[-1].close
@@ -133,7 +146,7 @@ class VotingDirector:
         # no cambia. El tamaño solo puede bajar en cada vuelta, así que converge (o acaba en None).
         fraction = p.base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
-            notional = min(state.allocated_capital * fraction / stop, state.allocated_capital)
+            notional = min(fraction / stop, p.max_exposure) * state.allocated_capital
             cost_fraction = 2 * self.costs.estimate(instrument, notional / price, price) / notional
             mc = simulate(
                 returns,
@@ -142,7 +155,7 @@ class VotingDirector:
                 stop_distance=stop,
                 cost_fraction=cost_fraction,
                 n_paths=p.mc_paths,
-                seed=p.mc_seed,
+                seed=_path_seed(p.mc_seed, instrument, now),
             )
             probability = min(votes.probability, mc.probability)
             scale = (probability - p.min_probability) / (p.full_probability - p.min_probability)
