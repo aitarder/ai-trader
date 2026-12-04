@@ -123,6 +123,7 @@ class IbkrBroker:
         self._ready = False  # conectado, cuenta comprobada y posiciones reconciliadas
         self._ever_ready = False
         self._mismatch_strikes = 0
+        self._foreign_execs: set[str] = set()
         self.last_reconciliation: ReconciliationReport | None = None
 
     # --- Broker -------------------------------------------------------------------------------------------
@@ -280,13 +281,18 @@ class IbkrBroker:
         log.warning("cancelación pedida para %s (%s)", order.order_ref, why)
 
     def _process_cancellations(self, now: datetime) -> None:
-        """Kill-switch → anula entradas vivas. FLAT pendientes → se envían cuando no queda nada vivo."""
-        if self._kill_switch:
+        """Kill-switch o sistema detenido → anula entradas vivas. FLAT pendientes → reintenta anular lo vivo y
+        se envían cuando no queda nada vivo."""
+        if self._kill_switch or self._ledger.halted_reason is not None:
+            why = "kill-switch activo" if self._kill_switch else "sistema detenido"
             for order in list(self._ledger.orders.values()):
                 if not order.status.is_terminal and not order.is_exit:
-                    self._request_cancel(order, "kill-switch activo")
+                    self._request_cancel(order, why)
         for key, instrument in list(self._ledger.pending_flats.items()):
-            if self._live_orders(key):
+            live = self._live_orders(key)
+            if live:
+                for order in live:  # reintenta si la petición anterior falló (no repite si ya se pidió)
+                    self._request_cancel(order, "anulada por un FLAT")
                 continue
             del self._ledger.pending_flats[key]
             self._save()
@@ -488,6 +494,17 @@ class IbkrBroker:
 
         for execution in self._client.executions():
             if not execution.order_ref.startswith(prefix) or execution.account != self._account:
+                continue
+            if execution.order_ref not in self._ledger.orders:
+                # Nuestro prefijo pero de otro libro (borrado, otra ruta, otra sesión): no es de este libro. Si
+                # deja posición, la reconciliación lo detecta; contarla aquí inventaría cash (o una posición).
+                if execution.exec_id not in self._foreign_execs:
+                    self._foreign_execs.add(execution.exec_id)
+                    log.warning(
+                        "ejecución %s de la orden %s ignorada: no es de este libro",
+                        execution.exec_id,
+                        execution.order_ref,
+                    )
                 continue
             self._ingest(execution)
 

@@ -156,7 +156,7 @@ def test_long_envia_compra_a_mercado(decision: RiskDecision) -> None:
     (req,) = client.placed
     assert (req.action, req.quantity, req.order_type, req.tif) == (OrderAction.BUY, 7, "MKT", "DAY")
     assert req.account == ACCOUNT
-    assert req.order_ref == "aitrader-1"
+    assert req.order_ref == f"aitrader-{broker._ledger.ledger_id}-1"
     assert req.contract == SPY_C
 
 
@@ -723,7 +723,7 @@ def test_reinicio_conserva_libro_y_no_duplica(tmp_path: Path) -> None:
     assert s.cash == pytest.approx(10_000 - 1_000 - 1 - 400 - 1)  # no se reinicia a 999
     assert sorted(p.instrument.symbol for p in s.positions) == ["AAPL", "SPY"]
     reborn.submit(verdict(SPY, Direction.LONG, 1), T1)
-    assert client.placed[-1].order_ref == "aitrader-3"  # la secuencia sigue
+    assert client.placed[-1].order_ref == f"aitrader-{broker._ledger.ledger_id}-3"  # mismo libro, la secuencia sigue
 
 
 def test_reinicio_con_fills_sin_entregar(tmp_path: Path) -> None:
@@ -789,11 +789,13 @@ def test_cancelacion_que_ibkr_rechaza_no_rompe(caplog: pytest.LogCaptureFixture)
 
 
 def test_ejecucion_nuestra_sin_orden_en_el_libro() -> None:
-    """Libro perdido o borrado: la ejecución (con nuestro orderRef) se reconoce por el contrato."""
+    """Libro perdido o borrado: una ejecución con nuestro prefijo que no es de este libro NO se cuenta (inventaría
+    cash); la posición que deja la detecta la reconciliación y una persona decide."""
     broker, client = make_broker()
     broker.submit(verdict(SPY, Direction.LONG, 10), T0)
     ref = client.last_ref()
     client.execute(ref, price=100.0)
     broker._ledger.orders.clear()
-    (fill,) = broker.fills(T1)
-    assert fill.instrument == Instrument("SPY", AssetClass.STOCK, "USD")
+    assert broker.fills(T1) == []
+    report = broker.reconcile(T1)
+    assert [(m.ledger_quantity, m.broker_quantity) for m in report.mismatches] == [(0.0, 10.0)]

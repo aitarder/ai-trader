@@ -12,6 +12,7 @@ ibkr:
   quantity_tolerance: 1.0e-6      # diferencia de cantidad que se considera cuadre (cripto fraccionaria)
   # Seguridad: S4 es SOLO paper. Puertos de dinero real (TWS 7496, Gateway 4001) se rechazan siempre,
   # y la cuenta debe empezar por uno de estos prefijos (las cuentas paper de IBKR empiezan por DU/DF).
+  # 7496/4001 y DU/DF están fijos en el código: aquí solo se pueden añadir puertos o quitar prefijos.
   live_ports: [7496, 4001]
   paper_account_prefixes: [DU, DF]
   # Qué hacer si al arrancar las posiciones del libro no cuadran con IBKR:

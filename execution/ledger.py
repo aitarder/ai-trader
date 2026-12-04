@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -60,8 +61,15 @@ class PendingFill:
     price: float
 
 
+def _new_ledger_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
 @dataclass(slots=True)
 class Ledger:
+    # Identificador de ESTE libro: va en cada orderRef para que un libro nuevo (borrado, otra ruta o en memoria)
+    # nunca confunda órdenes ni ejecuciones de otro libro del mismo día con las suyas.
+    ledger_id: str = field(default_factory=_new_ledger_id)
     account: str | None = None
     cash: float | None = None  # None hasta el primer configure
     peak_equity: float | None = None
@@ -120,13 +128,14 @@ class Ledger:
 
     def next_order_ref(self, prefix: str) -> str:
         self.order_seq += 1
-        return f"{prefix}-{self.order_seq}"
+        return f"{prefix}-{self.ledger_id}-{self.order_seq}"
 
     # --- Persistencia --------------------------------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": LEDGER_VERSION,
+            "ledger_id": self.ledger_id,
             "account": self.account,
             "cash": self.cash,
             "peak_equity": self.peak_equity,
@@ -190,6 +199,7 @@ class Ledger:
         if data.get("version") != LEDGER_VERSION:
             raise ValueError(f"versión de libro desconocida: {data.get('version')}")
         ledger = cls(
+            ledger_id=str(data.get("ledger_id") or _new_ledger_id()),
             account=data.get("account"),
             cash=data.get("cash"),
             peak_equity=data.get("peak_equity"),

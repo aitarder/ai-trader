@@ -12,6 +12,11 @@ from core.config import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Guardas fijas de dinero real: la config solo puede AÑADIR puertos prohibidos o RESTRINGIR prefijos, nunca
+# quitarlas (un YAML mal copiado no debe poder abrir la puerta a la cuenta real).
+REAL_MONEY_PORTS: frozenset[int] = frozenset({7496, 4001})  # TWS y Gateway en real
+PAPER_ACCOUNT_PREFIXES: frozenset[str] = frozenset({"DU", "DF"})  # cuentas paper de IBKR
+
 
 def read_dotenv(path: Path) -> dict[str, str]:
     """Lee ``KEY=valor`` de un ``.env`` (ignora líneas vacías, comentarios y comentarios al final de línea)."""
@@ -52,7 +57,7 @@ class IbkrSettings:
     def __post_init__(self) -> None:
         if self.on_startup_mismatch not in ("halt", "adopt"):
             raise ValueError("on_startup_mismatch debe ser 'halt' o 'adopt'")
-        if self.port in self.live_ports:
+        if self.port in REAL_MONEY_PORTS or self.port in self.live_ports:
             raise ValueError(f"el puerto {self.port} es de dinero REAL: S4 solo opera en paper (7497 o 4002)")
         if self.reconnect_attempts < 1:
             raise ValueError("reconnect_attempts debe ser al menos 1")
@@ -62,6 +67,9 @@ class IbkrSettings:
             raise ValueError("order_ref_prefix no puede estar vacío ni llevar '-'")
         if not self.paper_account_prefixes:
             raise ValueError("hace falta al menos un prefijo de cuenta paper")
+        extra = [p for p in self.paper_account_prefixes if p not in PAPER_ACCOUNT_PREFIXES]
+        if extra:
+            raise ValueError(f"prefijos de cuenta no paper: {extra} (solo {sorted(PAPER_ACCOUNT_PREFIXES)})")
 
     @classmethod
     def load(

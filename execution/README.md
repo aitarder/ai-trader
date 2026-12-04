@@ -18,11 +18,11 @@ Conexión con IBKR en **paper**: `IbkrBroker` cumple `core.interfaces.Broker` ig
 from datetime import UTC, datetime
 from execution.ib_async_client import IbAsyncClient
 from execution.ibkr_broker import IbkrBroker
-from risk.costs import CostModel   # cualquier CostEstimator
+from risk.costs import CostModel  # cualquier CostEstimator
 
-broker = IbkrBroker(IbAsyncClient(), CostModel(...))   # lee .env y config/execution.example.yaml
+broker = IbkrBroker(IbAsyncClient(), CostModel(...))  # lee .env y config/execution.example.yaml
 broker.configure(allocated_capital=10_000, kill_switch_active=False)
-broker.connect(datetime.now(UTC))                       # comprueba cuenta paper y reconcilia
+broker.connect(datetime.now(UTC))  # comprueba cuenta paper y reconcilia
 ```
 
 Requisitos: TWS o IB Gateway abierto con la cuenta **paper**, API activada (puerto 7497 TWS / 4002 Gateway) y
@@ -30,18 +30,21 @@ una cuenta paper dedicada al sistema (cualquier posición que no venga de nuestr
 
 ## Reglas importantes
 
-- **Solo paper**: puertos 7496/4001 y cuentas que no empiecen por `DU`/`DF` se rechazan.
+- **Solo paper**: puertos 7496/4001 y cuentas que no empiecen por `DU`/`DF` se rechazan. Están fijos en el código:
+  la config solo puede añadir puertos prohibidos o restringir prefijos, nunca abrir la cuenta real.
 - **Libro propio**: el cash empieza en `initial_cash` (o `allocated_capital` de `risk_limits`) y solo cambia con
   ejecuciones reales de nuestras órdenes. No se usa el saldo de la cuenta paper (~1 M$ diluiría el drawdown).
 - **Costes**: `Fill.price` es el precio real (ya lleva spread y slippage reales); `Fill.costs` es la comisión
   real de IBKR. Si no llega en `commission_timeout_s`, se usa el `CostEstimator`.
 - **Reconciliación**: al arrancar, un descuadre de posiciones impide operar (`ReconciliationError`) hasta que una
   persona llame a `adopt_broker_positions(now, motivo)`. En marcha, un descuadre que se repite (o una corrección de
-  ejecución de IBKR) **detiene** el sistema: no abre nada nuevo, sí deja cerrar, y `state().kill_switch_active`
+  ejecución de IBKR) **detiene** el sistema: anula las entradas vivas, no abre nada nuevo, sí deja cerrar, y `state().kill_switch_active`
   vale True para que `risk/` bloquee entradas. La detención se guarda y sobrevive a reinicios.
-- **Sin duplicados**: cada orden lleva `orderRef` único guardado ANTES de enviarla; cada ejecución se cuenta una
-  vez por `execId`; no se envía una entrada si ya hay una orden viva en el activo.
-- **FLAT nunca se descarta**: si hay entradas vivas, las cancela y cierra lo que haya cuando IBKR lo confirme.
+- **Sin duplicados**: cada orden lleva `orderRef` único (`prefijo-<id del libro>-<n>`) guardado ANTES de enviarla;
+  solo cuentan las ejecuciones de órdenes de ESTE libro (las de otro libro con el mismo prefijo se ignoran y, si
+  dejan posición, las detecta la reconciliación); cada ejecución se cuenta una vez por `execId`; no se envía una
+  entrada si ya hay una orden viva en el activo.
+- **FLAT nunca se descarta**: si hay entradas vivas, las cancela (reintenta si IBKR falla) y cierra lo que haya cuando IBKR lo confirme.
   `configure(kill_switch_active=True)` cancela las entradas vivas (no los cierres).
 - **Cripto**: IBKR no acepta compras a mercado por cantidad, así que va como LMT IOC con límite = último precio
   ± `crypto_limit_slippage`. Si no se ejecuta, no hay posición (el motor lo verá en el siguiente paso).

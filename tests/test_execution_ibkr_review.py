@@ -1,0 +1,113 @@
+"""Pruebas adversariales de la revisión de S4: guardas de dinero real, órdenes ajenas al libro y detención."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from core.contracts import Direction
+from execution.ibkr_broker import IbkrBroker
+from execution.ibkr_client import LiveTradingRefusedError, OrderStatus
+from execution.settings import IbkrSettings
+from tests.helpers_execution import AAPL, SPY, T0, FakeCosts, FakeIbkrClient, make_broker, make_settings, verdict
+
+T1 = T0 + timedelta(minutes=5)
+
+
+@pytest.mark.parametrize("port", [7496, 4001])
+def test_la_config_no_puede_quitar_los_puertos_reales(port: int) -> None:
+    with pytest.raises(ValueError, match="REAL"):
+        IbkrSettings(port=port, live_ports=())
+    with pytest.raises(ValueError, match="REAL"):
+        IbkrSettings.load(env={"IBKR_PORT": str(port)}, config={"ibkr": {"live_ports": []}})
+
+
+def test_la_config_no_puede_aceptar_cuentas_reales() -> None:
+    with pytest.raises(ValueError):
+        IbkrSettings(paper_account_prefixes=("U",))
+    with pytest.raises(ValueError):
+        IbkrSettings(paper_account_prefixes=("DU", ""))
+    client = FakeIbkrClient(accounts=["U7654321"])
+    broker, _ = make_broker(client, configure=False)
+    with pytest.raises(LiveTradingRefusedError):
+        broker.connect(T0)
+
+
+def test_un_libro_nuevo_no_hereda_ordenes_ni_ejecuciones_de_otro(tmp_path: Path) -> None:
+    """Mismo día, mismo prefijo, libro distinto (borrado, otra ruta o en memoria): ni cash fantasma ni refs
+    repetidas que confundan el estado de una orden nueva con el de una vieja."""
+    client = FakeIbkrClient()
+    old, _ = make_broker(client)
+    old.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    old.fills(T1)
+    old.submit(verdict(SPY, Direction.FLAT, 10), T1)
+    client.execute(client.last_ref(), price=110.0)  # ganó 100 $ en el libro viejo
+    old.fills(T1)
+
+    new = IbkrBroker(client, FakeCosts(), make_settings(tmp_path), initial_cash=10_000.0)
+    new.configure(allocated_capital=10_000.0, kill_switch_active=False)
+    assert new.fills(T1) == []
+    assert new.state(T1).cash == pytest.approx(10_000.0)
+    new.submit(verdict(AAPL, Direction.LONG, 3), T1)
+    ref = client.last_ref()
+    assert ref not in {r.order_ref for r in client.placed[:-1]}
+    assert [o.order_ref for o in new.open_orders()] == [ref]
+
+
+def test_detenido_tras_reconectar_anula_entradas_vivas() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, _ = make_broker(client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    entry = client.last_ref()
+    client.connected = False
+    client.manual_trade(client.placed[0].contract, 5, 100.0)  # descuadre ajeno mientras no hay conexión
+    broker.state(T1)
+    assert broker.halted_reason is not None
+    assert client.cancel_requests == [entry]
+
+
+def test_flat_reintenta_la_cancelacion_si_falla() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, _ = make_broker(client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    entry = client.last_ref()
+    real_cancel = client.cancel_order
+    calls = {"n": 0}
+
+    def flaky(order_ref: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("IBKR ocupado")
+        real_cancel(order_ref)
+
+    client.cancel_order = flaky  # type: ignore[method-assign]
+    broker.submit(verdict(SPY, Direction.FLAT, 0), T1)
+    assert client.cancel_requests == []
+    broker.fills(T1)
+    assert client.cancel_requests == [entry]
+    client.finish(entry, OrderStatus.CANCELLED)
+    broker.fills(T1)
+    assert broker.open_orders() == []
+
+
+def test_cripto_ioc_parcial_deja_solo_lo_ejecutado() -> None:
+    from tests.helpers_execution import BTC
+
+    client = FakeIbkrClient(prices={"CRYPTO:BTC:USD": 50_000.0}, ticks={"CRYPTO:BTC:USD": 0.25})
+    broker, _ = make_broker(client, cash=100_000.0)
+    broker.submit(verdict(BTC, Direction.LONG, 0.5), T0)
+    req = client.placed[-1]
+    assert (req.order_type, req.tif, req.quantity, req.limit_price) == ("LMT", "IOC", 0.5, 50_500.0)
+    client.execute(req.order_ref, quantity=0.2, price=50_100.0)
+    client.finish(req.order_ref, OrderStatus.CANCELLED, "IOC: resto anulado")
+    (fill,) = broker.fills(T1)
+    assert fill.quantity == pytest.approx(0.2)
+    s = broker.state(T1)
+    assert [p.quantity for p in s.positions] == [pytest.approx(0.2)]
+    assert broker.open_orders() == [] and broker.halted_reason is None
+    broker.submit(verdict(BTC, Direction.FLAT, 0.2), T1)
+    sell = client.placed[-1]
+    assert (sell.action.value, sell.quantity, sell.limit_price) == ("SELL", pytest.approx(0.2), 49_500.0)
