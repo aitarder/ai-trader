@@ -6,6 +6,8 @@ store_path: data_store/bars
 
 # Minutos entre el cierre de una vela y el momento en que la damos por conocida (point-in-time).
 # Conservador a propósito: es mejor ver un dato tarde que antes de tiempo.
+# También es la espera para dar el cierre por DEFINITIVO: la ingesta no guarda velas descargadas antes de
+# cierre + retraso (el VIX se fija a las 16:15 NY). Si bajas un valor, revisa que siga cubriendo eso.
 availability_delay_minutes:
   stock: 60
   etf: 60
