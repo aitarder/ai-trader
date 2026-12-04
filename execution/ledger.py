@@ -1,0 +1,298 @@
+"""Libro propio del sistema en la cuenta paper: cash, posiciones, órdenes y ejecuciones ya contadas.
+
+Por qué un libro propio y no el saldo de IBKR: la cuenta paper trae ~1 M$ y puede tener otras cosas. Si el
+equity fuera el de la cuenta, el drawdown (1 − equity/pico) se diluiría hasta no servir. El libro empieza con
+el cash inicial del sistema y solo cambia con ejecuciones reales de NUESTRAS órdenes (precio real y comisión
+real), y sus posiciones se reconcilian contra las de IBKR.
+
+Se guarda en JSON con escritura atómica tras cada cambio, para que un reinicio no pierda ni repita nada:
+ejecuciones vistas (no se cuentan dos veces), fills aún no entregados al motor y órdenes en vuelo.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from core.contracts import AssetClass, Fill, Instrument
+from execution.ibkr_client import ContractSpec, OrderAction, OrderStatus, SecType
+
+LEDGER_VERSION = 1
+
+
+@dataclass(slots=True)
+class LedgerPosition:
+    instrument: Instrument
+    contract: ContractSpec
+    quantity: float  # con signo
+    avg_price: float
+    last_price: float
+
+
+@dataclass(slots=True)
+class OrderRecord:
+    order_ref: str
+    instrument: Instrument
+    contract: ContractSpec
+    action: OrderAction
+    quantity: float
+    submitted_at: datetime
+    status: OrderStatus = OrderStatus.SENDING
+    order_id: int | None = None
+    filled: float = 0.0
+    message: str = ""
+    is_exit: bool = False  # FLAT (cierre) frente a entrada
+    cancel_requested: bool = False
+
+
+@dataclass(slots=True)
+class PendingFill:
+    """Ejecución ya aplicada a posiciones y cash, esperando su comisión real para emitirse como ``Fill``."""
+
+    exec_id: str
+    instrument: Instrument
+    filled_at: datetime
+    quantity: float  # con signo
+    price: float
+
+
+def _new_ledger_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+@dataclass(slots=True)
+class Ledger:
+    # Identificador de ESTE libro: va en cada orderRef para que un libro nuevo (borrado, otra ruta o en memoria)
+    # nunca confunda órdenes ni ejecuciones de otro libro del mismo día con las suyas.
+    ledger_id: str = field(default_factory=_new_ledger_id)
+    account: str | None = None
+    cash: float | None = None  # None hasta el primer configure
+    peak_equity: float | None = None
+    day_start_equity: float | None = None
+    day: str | None = None  # día UTC (ISO) de day_start_equity
+    last_state_at: datetime | None = None
+    order_seq: int = 0
+    positions: dict[str, LedgerPosition] = field(default_factory=dict)
+    orders: dict[str, OrderRecord] = field(default_factory=dict)
+    seen_exec_ids: set[str] = field(default_factory=set)
+    awaiting_commission: dict[str, PendingFill] = field(default_factory=dict)
+    outbox: list[Fill] = field(default_factory=list)
+    halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
+    pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
+    audit: list[str] = field(default_factory=list)  # ajustes manuales/reconciliaciones, para el diario
+
+    # --- Operaciones ---------------------------------------------------------------------------------------
+
+    def apply_trade(
+        self, instrument: Instrument, contract: ContractSpec, quantity: float, price: float, tolerance: float
+    ) -> None:
+        """Aplica una ejecución con signo al cash y a la posición (precio medio de coste)."""
+        if self.cash is None:
+            raise RuntimeError("el libro no tiene cash inicial: falta configure()")
+        self.cash -= quantity * price
+        pos = self.positions.get(contract.key)
+        if pos is None:
+            self.positions[contract.key] = LedgerPosition(instrument, contract, quantity, price, price)
+            return
+        old = pos.quantity
+        new = old + quantity
+        if abs(new) <= tolerance:
+            del self.positions[contract.key]
+            return
+        if old == 0 or (old > 0) == (quantity > 0):
+            pos.avg_price = (abs(old) * pos.avg_price + abs(quantity) * price) / abs(new)
+        elif (old > 0) != (new > 0):  # cruza cero: la parte nueva abre al precio de esta ejecución
+            pos.avg_price = price
+        pos.quantity = new
+        pos.last_price = price
+
+    def set_position(
+        self, instrument: Instrument, contract: ContractSpec, quantity: float, avg_price: float, tolerance: float
+    ) -> None:
+        """Fija una posición (reconciliación ``adopt``); el cash absorbe la diferencia a ``avg_price``."""
+        if self.cash is None:
+            raise RuntimeError("el libro no tiene cash inicial: falta configure()")
+        pos = self.positions.get(contract.key)
+        old = 0.0 if pos is None else pos.quantity
+        self.cash -= (quantity - old) * avg_price
+        if abs(quantity) <= tolerance:
+            self.positions.pop(contract.key, None)
+            return
+        last = avg_price if pos is None else pos.last_price
+        self.positions[contract.key] = LedgerPosition(instrument, contract, quantity, avg_price, last)
+
+    def next_order_ref(self, prefix: str) -> str:
+        self.order_seq += 1
+        return f"{prefix}-{self.ledger_id}-{self.order_seq}"
+
+    # --- Persistencia --------------------------------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": LEDGER_VERSION,
+            "ledger_id": self.ledger_id,
+            "account": self.account,
+            "cash": self.cash,
+            "peak_equity": self.peak_equity,
+            "day_start_equity": self.day_start_equity,
+            "day": self.day,
+            "last_state_at": _dt_out(self.last_state_at),
+            "order_seq": self.order_seq,
+            "positions": {
+                k: {
+                    "instrument": _inst_out(p.instrument),
+                    "contract": _contract_out(p.contract),
+                    "quantity": p.quantity,
+                    "avg_price": p.avg_price,
+                    "last_price": p.last_price,
+                }
+                for k, p in self.positions.items()
+            },
+            "orders": {
+                ref: {
+                    "instrument": _inst_out(o.instrument),
+                    "contract": _contract_out(o.contract),
+                    "action": o.action.value,
+                    "quantity": o.quantity,
+                    "submitted_at": _dt_out(o.submitted_at),
+                    "status": o.status.value,
+                    "order_id": o.order_id,
+                    "filled": o.filled,
+                    "message": o.message,
+                    "is_exit": o.is_exit,
+                    "cancel_requested": o.cancel_requested,
+                }
+                for ref, o in self.orders.items()
+            },
+            "seen_exec_ids": sorted(self.seen_exec_ids),
+            "awaiting_commission": {
+                e: {
+                    "instrument": _inst_out(p.instrument),
+                    "filled_at": _dt_out(p.filled_at),
+                    "quantity": p.quantity,
+                    "price": p.price,
+                }
+                for e, p in self.awaiting_commission.items()
+            },
+            "outbox": [
+                {
+                    "instrument": _inst_out(f.instrument),
+                    "filled_at": _dt_out(f.filled_at),
+                    "quantity": f.quantity,
+                    "price": f.price,
+                    "costs": f.costs,
+                }
+                for f in self.outbox
+            ],
+            "halted_reason": self.halted_reason,
+            "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
+            "audit": list(self.audit),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Ledger:
+        if data.get("version") != LEDGER_VERSION:
+            raise ValueError(f"versión de libro desconocida: {data.get('version')}")
+        ledger = cls(
+            ledger_id=str(data.get("ledger_id") or _new_ledger_id()),
+            account=data.get("account"),
+            cash=data.get("cash"),
+            peak_equity=data.get("peak_equity"),
+            day_start_equity=data.get("day_start_equity"),
+            day=data.get("day"),
+            last_state_at=_dt_in_opt(data.get("last_state_at")),
+            order_seq=int(data.get("order_seq", 0)),
+        )
+        for k, p in data.get("positions", {}).items():
+            ledger.positions[k] = LedgerPosition(
+                _inst_in(p["instrument"]),
+                _contract_in(p["contract"]),
+                float(p["quantity"]),
+                float(p["avg_price"]),
+                float(p["last_price"]),
+            )
+        for ref, o in data.get("orders", {}).items():
+            ledger.orders[ref] = OrderRecord(
+                order_ref=ref,
+                instrument=_inst_in(o["instrument"]),
+                contract=_contract_in(o["contract"]),
+                action=OrderAction(o["action"]),
+                quantity=float(o["quantity"]),
+                submitted_at=_dt_in(o["submitted_at"]),
+                status=OrderStatus(o["status"]),
+                order_id=o.get("order_id"),
+                filled=float(o.get("filled", 0.0)),
+                message=str(o.get("message", "")),
+                is_exit=bool(o.get("is_exit", False)),
+                cancel_requested=bool(o.get("cancel_requested", False)),
+            )
+        ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
+        for e, p in data.get("awaiting_commission", {}).items():
+            ledger.awaiting_commission[e] = PendingFill(
+                e, _inst_in(p["instrument"]), _dt_in(p["filled_at"]), float(p["quantity"]), float(p["price"])
+            )
+        for f in data.get("outbox", []):
+            ledger.outbox.append(
+                Fill(_inst_in(f["instrument"]), _dt_in(f["filled_at"]), f["quantity"], f["price"], f["costs"])
+            )
+        ledger.halted_reason = data.get("halted_reason")
+        ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
+        ledger.audit = list(data.get("audit", []))
+        return ledger
+
+    def save(self, path: Path | None) -> None:
+        """Escritura atómica (archivo temporal + ``os.replace``): un corte a mitad no deja el libro roto."""
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(self.to_dict(), fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: Path | None) -> Ledger:
+        if path is None or not path.exists():
+            return cls()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} no es un libro válido")
+        return cls.from_dict(data)
+
+
+def _dt_out(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat()
+
+
+def _dt_in(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError(f"fecha sin zona horaria en el libro: {value}")
+    return parsed
+
+
+def _dt_in_opt(value: str | None) -> datetime | None:
+    return None if value is None else _dt_in(value)
+
+
+def _inst_out(i: Instrument) -> dict[str, Any]:
+    return {"symbol": i.symbol, "asset_class": i.asset_class.value, "currency": i.currency, "exchange": i.exchange}
+
+
+def _inst_in(d: dict[str, Any]) -> Instrument:
+    return Instrument(d["symbol"], AssetClass(d["asset_class"]), d["currency"], d.get("exchange"))
+
+
+def _contract_out(c: ContractSpec) -> dict[str, Any]:
+    return {"sec_type": c.sec_type.value, "symbol": c.symbol, "currency": c.currency, "exchange": c.exchange}
+
+
+def _contract_in(d: dict[str, Any]) -> ContractSpec:
+    return ContractSpec(SecType(d["sec_type"]), d["symbol"], d["currency"], d["exchange"])

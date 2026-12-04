@@ -37,3 +37,5 @@ CLAUDE.local.md
 # Estado local del motor y resultados de backtest (engine/)
 engine_state/
 runs/
+# Estado local del broker (libro de IBKR paper)
+var/
