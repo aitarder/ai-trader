@@ -149,3 +149,30 @@ def test_ejecucion_esperando_comision_sigue_contando_como_pendiente() -> None:
     (fill,) = broker.fills(T0 + timedelta(minutes=5))  # pasa el plazo: coste estimado
     assert fill.quantity == 10
     assert SPY not in broker.pending_instruments()
+
+
+def test_ejecucion_retenida_por_hora_futura_sobrevive_a_un_reinicio(tmp_path: Path) -> None:
+    """Revisión adversarial: una ejecución retenida (hora > ``now``) está en el libro en disco; si el proceso cae
+    antes del siguiente paso, el broker nuevo la sigue contando como pendiente y la entrega una sola vez, en orden
+    con otra ejecución anterior."""
+    from datetime import timedelta
+
+    from core.contracts import Direction
+    from execution.ibkr_broker import IbkrBroker
+    from tests.helpers_execution import AAPL, SPY, T0, FakeCosts, make_broker, make_settings, verdict
+
+    broker, client = make_broker(tmp=tmp_path)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    broker.submit(verdict(AAPL, Direction.LONG, 5), T0)
+    now = T0 + timedelta(minutes=5)
+    client.execute(f"aitrader-{broker._ledger.ledger_id}-2", price=50.0, at=now - timedelta(seconds=30))
+    client.execute(f"aitrader-{broker._ledger.ledger_id}-1", price=100.0, at=now + timedelta(seconds=2))
+    assert [f.instrument for f in broker.fills(now)] == [AAPL]  # la de SPY espera
+
+    reborn = IbkrBroker(client, FakeCosts(), make_settings(tmp_path))
+    reborn.configure(allocated_capital=10_000.0, kill_switch_active=False)
+    assert SPY in reborn.pending_instruments()
+    later = now + timedelta(minutes=1)
+    assert [(f.instrument, f.quantity) for f in reborn.fills(later)] == [(SPY, 10)]
+    assert reborn.fills(later + timedelta(minutes=1)) == []
+    assert SPY not in reborn.pending_instruments()
