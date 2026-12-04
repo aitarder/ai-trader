@@ -97,3 +97,17 @@ def test_ejecucion_que_llega_despues_de_la_cancelacion_conserva_el_stop() -> Non
     client.orders[ref].status = OrderStatus.CANCELLED
     engine.step(avail(4))
     assert SPY in engine.stops, "posición de 4 sin stop: risk/ la dimensionó suponiendo que el stop existe"
+
+
+def test_ejecucion_durante_el_paso_no_rompe_el_motor_ni_pierde_el_stop() -> None:
+    """La orden se ejecuta con hora posterior al ``now`` del paso (se ejecutó mientras corría, o el reloj de IBKR
+    va por delante). Antes: LookAheadError en el motor y el Fill ya sacado del broker → perdido, posición sin stop."""
+    engine, client, journal = world({T0 + timedelta(days=3): Direction.LONG})
+    engine.step(avail(3))
+    now = avail(4)
+    client.execute(client.last_ref(), price=100.0, at=now + timedelta(seconds=1))
+    engine.step(now)  # no debe lanzar LookAheadError
+    assert SPY in engine.pending  # el Fill aún no se ha entregado
+    engine.step(now + timedelta(minutes=1))
+    assert len(journal.fills) == 1 and SPY in engine.stops and not engine.pending
+    assert not any("orden manual" in n.message for n in journal.notes)
