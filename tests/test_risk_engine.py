@@ -1,0 +1,215 @@
+"""Tests de ``risk/risk_engine.py``: una prueba por cada regla del docstring de ``RiskVerdict``."""
+
+from __future__ import annotations
+
+import pytest
+
+from core.contracts import Direction, Position, RiskDecision
+from core.interfaces import RiskGate
+from risk.costs import CostModel
+from risk.kill_switch import KillSwitch
+from risk.risk_engine import CHECK_KEYS, RiskEngine
+from tests.helpers_risk import AAPL, BTC, NOW, SPY, ZeroCosts, limits, proposal, state
+
+
+def engine(**overrides: object) -> RiskEngine:
+    return RiskEngine(limits(**overrides), ZeroCosts())
+
+
+def test_engine_satisfies_risk_gate() -> None:
+    gate: RiskGate = engine()
+    assert gate.evaluate(proposal(), state(), 100.0, NOW).decision is RiskDecision.APPROVE
+
+
+# ------------------------------------------------------------------ tamaño
+
+
+def test_size_formula_approve() -> None:
+    # 10 000 × 0,005 / (100 × 0,05) = 10 unidades (1000 $, 10 % < 20 %)
+    verdict = engine().evaluate(proposal(), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == 10
+    assert set(verdict.checks) == set(CHECK_KEYS)
+    assert not any(verdict.checks.values())
+
+
+def test_size_uses_allocated_capital_not_cash() -> None:
+    verdict = engine().evaluate(proposal(), state(capital=20_000), 100.0, NOW)
+    assert verdict.approved_quantity == 20
+
+
+def test_risk_per_trade_caps_fraction_as_reduce() -> None:
+    verdict = engine().evaluate(proposal(fraction=0.01), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 10
+
+
+def test_exposure_per_asset_reduces() -> None:
+    # stop 1 % → 50 unidades = 5000 $ > 20 % de 10 000 → 20 unidades
+    verdict = engine().evaluate(proposal(stop=0.01), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 20
+    assert verdict.checks["exposure_per_asset"]
+
+
+def test_exposure_counts_existing_position_at_current_price() -> None:
+    held = Position(SPY, 15, 90.0, 90.0)  # se valora a price=100, no a last_price
+    verdict = engine().evaluate(proposal(), state(held), 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 5
+
+
+def test_gross_exposure_uses_last_price_of_other_positions() -> None:
+    other = Position(AAPL, 95, 50.0, 100.0)  # 9500 $ a last_price
+    verdict = engine().evaluate(proposal(), state(other), 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 5
+    assert verdict.checks["gross_exposure"]
+
+
+def test_exposure_full_blocks() -> None:
+    held = Position(SPY, 20, 100.0, 100.0)
+    verdict = engine().evaluate(proposal(), state(held), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.approved_quantity == 0
+    assert verdict.checks["exposure_per_asset"]
+
+
+# ------------------------------------------------------------------ redondeo
+
+
+def test_rounding_alone_is_not_reduce() -> None:
+    # 50 / (300 × 0,05) = 3,33 → 3
+    verdict = engine().evaluate(proposal(), state(), 300.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == 3
+
+
+def test_crypto_allows_fractions() -> None:
+    verdict = engine().evaluate(proposal(BTC), state(), 50_000.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == pytest.approx(0.02)
+
+
+def test_rounded_to_zero_blocks() -> None:
+    verdict = engine().evaluate(proposal(), state(), 2_000.0, NOW)  # 0,5 acciones → 0
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.approved_quantity == 0
+
+
+# ------------------------------------------------------------------ FLAT
+
+
+def test_flat_closes_whole_position_even_with_kill_switch() -> None:
+    switch = KillSwitch()
+    switch.activate("manual", NOW)
+    gate = RiskEngine(limits(), ZeroCosts(), switch)
+    held = Position(SPY, -7, 100.0, 100.0)
+    verdict = gate.evaluate(proposal(direction=Direction.FLAT), state(held, kill=True), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == 7
+    assert verdict.checks["kill_switch"]  # solo informa
+
+
+def test_flat_with_limits_hit_still_approves() -> None:
+    held = Position(SPY, 5, 100.0, 100.0)
+    st = state(held, equity=9_700, peak=10_000, day_start=10_000)
+    verdict = engine().evaluate(proposal(direction=Direction.FLAT), st, 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.checks["daily_loss"]
+
+
+def test_flat_without_position_blocks() -> None:
+    verdict = engine().evaluate(proposal(direction=Direction.FLAT), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["nothing_to_close"]
+    assert "nada que cerrar" in verdict.reasons[0]
+
+
+# ------------------------------------------------------------------ SHORT y posición contraria
+
+
+def test_short_blocked_when_not_allowed() -> None:
+    verdict = engine().evaluate(proposal(direction=Direction.SHORT), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["short_not_allowed"]
+
+
+def test_short_allowed_when_enabled() -> None:
+    verdict = engine(allow_short=True).evaluate(proposal(direction=Direction.SHORT), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == 10
+
+
+@pytest.mark.parametrize(("held_qty", "direction"), [(5.0, Direction.SHORT), (-5.0, Direction.LONG)])
+def test_opposite_position_blocks(held_qty: float, direction: Direction) -> None:
+    held = Position(SPY, held_qty, 100.0, 100.0)
+    verdict = engine(allow_short=True).evaluate(proposal(direction=direction), state(held), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["opposite_position"]
+
+
+# ------------------------------------------------------------------ kill-switch, pérdida diaria y drawdown
+
+
+def test_kill_switch_object_blocks_entries() -> None:
+    switch = KillSwitch()
+    switch.activate("manual", NOW)
+    verdict = RiskEngine(limits(), ZeroCosts(), switch).evaluate(proposal(), state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["kill_switch"]
+
+
+def test_kill_switch_copy_in_state_blocks_entries() -> None:
+    verdict = engine().evaluate(proposal(), state(kill=True), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["kill_switch"]
+
+
+def test_daily_loss_at_limit_blocks() -> None:
+    # pérdida exacta del 2 % (en el límite, con tolerancia)
+    verdict = engine().evaluate(proposal(), state(equity=9_800, day_start=10_000), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["daily_loss"]
+    assert not verdict.checks["kill_switch"]
+
+
+def test_daily_loss_below_limit_allows() -> None:
+    verdict = engine().evaluate(proposal(), state(equity=9_850, day_start=10_000), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+
+
+def test_drawdown_activates_kill_switch_until_a_person_resets_it() -> None:
+    gate = engine()
+    hit = state(equity=9_000, peak=10_000, day_start=9_000)  # drawdown 10 %
+    verdict = gate.evaluate(proposal(), hit, 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["drawdown"] and verdict.checks["kill_switch"]
+    assert gate.kill_switch.active
+    # La cuenta se recupera, pero el kill-switch sigue activo hasta que una persona lo quite.
+    assert gate.evaluate(proposal(), state(), 100.0, NOW).decision is RiskDecision.BLOCK
+    gate.kill_switch.deactivate()
+    assert gate.evaluate(proposal(), state(), 100.0, NOW).decision is RiskDecision.APPROVE
+
+
+# ------------------------------------------------------------------ costes y determinismo
+
+
+def test_estimated_costs_come_from_cost_model() -> None:
+    model = CostModel.from_config()
+    gate = RiskEngine(limits(), model)
+    verdict = gate.evaluate(proposal(), state(), 100.0, NOW)
+    assert verdict.estimated_costs == pytest.approx(model.estimate(SPY, 10, 100.0))
+    blocked = gate.evaluate(proposal(direction=Direction.SHORT), state(), 100.0, NOW)
+    assert blocked.estimated_costs == 0
+
+
+def test_deterministic() -> None:
+    gate = engine()
+    p, st = proposal(stop=0.01), state(Position(AAPL, 10, 100.0, 100.0))
+    assert gate.evaluate(p, st, 100.0, NOW) == gate.evaluate(p, st, 100.0, NOW)
+
+
+def test_invalid_price_raises() -> None:
+    with pytest.raises(ValueError):
+        engine().evaluate(proposal(), state(), 0.0, NOW)
