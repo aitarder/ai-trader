@@ -79,9 +79,7 @@ def clean(
         deduped.append(bar)
 
     jumps = tuple(
-        cur.timestamp
-        for prev, cur in pairwise(deduped)
-        if abs(cur.close / prev.close - 1.0) > max_abs_return
+        cur.timestamp for prev, cur in pairwise(deduped) if abs(cur.close / prev.close - 1.0) > max_abs_return
     )
     report = CleaningReport(
         received=received,

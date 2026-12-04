@@ -1,6 +1,6 @@
 # `risk/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 1
+**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
 
 Motor de riesgo determinista: tamaño, pérdida diaria/total, drawdown, exposición, kill-switch, costes y slippage.
 

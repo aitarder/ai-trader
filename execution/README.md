@@ -1,6 +1,6 @@
 # `execution/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 4
+**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
 
 Conexión con IBKR (Kraken opcional), estado de órdenes y reconciliación.
 

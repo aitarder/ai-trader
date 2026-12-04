@@ -91,3 +91,11 @@ def test_delayed_data_counts_as_future() -> None:
     bars = [make_bar(i) for i in range(3)] + [make_bar(3, delay=timedelta(hours=2))]
     with pytest.raises(LookAheadError):
         AlwaysLong().on_bars(SPY, bars, now=bars[-1].timestamp)
+
+
+def test_portfolio_state_drawdown_and_daily_loss() -> None:
+    from core.contracts import PortfolioState
+
+    s = PortfolioState(T0, 10_000, 9_000, 9_000, peak_equity=10_000, day_start_equity=9_500)
+    assert abs(s.drawdown - 0.10) < 1e-9
+    assert abs(s.daily_loss - 0.05) < 1e-9

@@ -214,11 +214,7 @@ class PointInTimeReader:
             raise ValueError("start no puede ser posterior a end")
         if end > as_of:
             raise LookAheadError(f"se piden velas hasta {end.isoformat()} pero el ahora es {as_of.isoformat()}")
-        return [
-            b
-            for b in self._store._all_bars(instrument)
-            if start <= b.timestamp <= end and b.available_at <= as_of
-        ]
+        return [b for b in self._store._all_bars(instrument) if start <= b.timestamp <= end and b.available_at <= as_of]
 
     def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
         """Las ``count`` últimas velas conocidas en ``as_of`` (para alimentar a las estrategias)."""

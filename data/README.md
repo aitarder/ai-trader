@@ -1,6 +1,6 @@
 # `data/`
 
-**Dueño:** Carlos · **Revisor:** Colega · **Fase:** 1
+**Dueño:** Carlos · **Revisor:** Sebastián · **Fase:** 1
 
 Descarga, limpieza y almacenamiento point-in-time de velas OHLCV. Entrega `core.contracts.Bar` a los demás módulos.
 
@@ -36,8 +36,9 @@ Los datos quedan en `data_store/bars/` (ignorado por git). Para leerlos desde c�
 
 ```python
 from data.store import BarStore, ParquetBackend, PointInTimeReader
+
 reader = PointInTimeReader(BarStore(ParquetBackend(config.store_path)))
-bars = reader.latest(instrument, as_of=ahora, count=200)   # listo para BaseStrategy.on_bars
+bars = reader.latest(instrument, as_of=ahora, count=200)  # listo para BaseStrategy.on_bars
 ```
 
 ## Sesgos y límites conocidos (léelos antes de fiarte de un backtest)

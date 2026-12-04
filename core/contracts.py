@@ -195,3 +195,60 @@ class DecisionRecord:
     verdict: RiskVerdict
     mode: str  # "backtest", "paper" o "live"
     notes: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    """Posición abierta. ``quantity`` positiva = larga, negativa = corta."""
+
+    instrument: Instrument
+    quantity: float
+    avg_price: float
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioState:
+    """Foto de la cuenta en un instante. La usan ``portfolio/``, ``risk/`` y la app.
+
+    Todo se calcula sobre ``allocated_capital`` (el capital asignado por el usuario), nunca sobre el saldo total.
+    """
+
+    as_of: datetime
+    allocated_capital: float
+    cash: float
+    equity: float  # cash + valor de mercado de las posiciones
+    peak_equity: float  # máximo histórico de equity (para el drawdown)
+    day_start_equity: float  # equity al empezar el día (para la pérdida diaria)
+    positions: tuple[Position, ...] = ()
+    kill_switch_active: bool = False
+
+    def __post_init__(self) -> None:
+        _require_utc("as_of", self.as_of)
+        if self.allocated_capital <= 0:
+            raise ValueError("allocated_capital debe ser positivo")
+
+    @property
+    def drawdown(self) -> float:
+        """Caída desde el máximo, entre 0 y 1."""
+        return 0.0 if self.peak_equity <= 0 else max(0.0, 1 - self.equity / self.peak_equity)
+
+    @property
+    def daily_loss(self) -> float:
+        """Pérdida del día como fracción del capital asignado (0 si va ganando)."""
+        return max(0.0, (self.day_start_equity - self.equity) / self.allocated_capital)
+
+
+@dataclass(frozen=True, slots=True)
+class Fill:
+    """Ejecución real o simulada de una orden aprobada por ``risk/``."""
+
+    instrument: Instrument
+    filled_at: datetime
+    quantity: float  # positiva = compra, negativa = venta
+    price: float
+    costs: float  # comisión + spread + slippage pagados
+
+    def __post_init__(self) -> None:
+        _require_utc("filled_at", self.filled_at)
+        if self.price <= 0 or self.costs < 0:
+            raise ValueError("precio positivo y costes no negativos")
