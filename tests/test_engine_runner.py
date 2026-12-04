@@ -507,3 +507,50 @@ def test_orden_guardada_antes_de_enviarla_sobrevive_a_un_corte(tmp_path: Path) -
     engine2.step(avail(3))  # se ejecuta la orden enviada antes del corte
     assert AAA in engine2.stops
     assert not any("orden manual" in n.message for n in w.journal.notes)
+
+
+def test_envio_que_falla_antes_de_llegar_al_broker_no_bloquea_el_activo_tras_reiniciar(tmp_path: Path) -> None:
+    """Revisión adversarial: la pendiente ya está en disco pero ``submit`` falla sin llegar al broker (conexión
+    caída). Tras reiniciar, el broker no la tiene viva: el motor la suelta y vuelve a decidir con la vela
+    siguiente (no se queda bloqueado esperando un ``Fill`` que nunca llegará)."""
+
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(2, 8)}, config=cfg)
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+
+    def submit_fails(verdict: RiskVerdict, now: datetime) -> None:
+        raise ConnectionError("TWS caído antes de enviar")
+
+    broker.submit = submit_fails  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        w.engine.step(avail(2))
+    saved = load_state(path)
+    assert saved is not None and AAA in saved.pending
+    del broker.submit  # vuelve el submit real (el de la clase)
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    engine2.step(avail(3))
+    assert any("cancelada o rechazada" in n.message for n in w.journal.notes)
+    assert len(broker.submitted) == 1  # se decide de nuevo con la vela 3 y esta vez llega al broker
+    engine2.step(avail(4))
+    assert len(w.journal.fills) == 1 and AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
