@@ -67,7 +67,7 @@
 11. **Legal**: para uso propio no hay problema. Ofrecerlo a terceros en España puede requerir autorización (CNMV/MiFID).
     Consulta con abogado antes de distribuir. Se diseña para dejar ambas opciones abiertas.
 12. **Trabajo en equipo (4 de diciembre)**: Projects de Claude no se puede compartir entre cuentas Pro (solo Team/Enterprise),
-    así que **la memoria común vive en este repo**. Repo privado `carlosgarciapaz-1155/ai-trader`, conectado a Claude.
+    así que **la memoria común vive en este repo**. Repo privado `aitarder/ai-trader`, conectado a Claude.
     Trabajo por ramas + PR con revisión cruzada. Reparto por módulos (ver `docs/REPARTO.md`), primero con Carlos en
     riesgo y luego **intercambiado: Carlos = datos/estrategias/eventos/IA/app, colega = riesgo/validación/portfolio/simulación/ejecución/API**.
 
@@ -89,4 +89,9 @@ Pendiente (preguntar al equipo antes de asumir nada):
 
 ## Cambios posteriores
 
-<!-- Añadir aquí, con fecha y autor, cualquier cambio de rumbo importante que no esté arriba. -->
+- **2026-12-04 (tarde):** el repo se movió a la organización `aitarder/ai-trader` (Claude no dejaba a Sebastián
+  conectarse a un repo de cuenta personal). Los dos Claude hicieron `data/` por duplicado y dedicaban demasiado
+  tiempo al protocolo, así que se simplificó todo: **un único plan en `docs/TAREAS.md`**, una rama fija por bloque y
+  nada de bitácora ni comandos obligatorios. **Nuevo reparto (DECISIONES #18):** el motor a medias (Carlos: data,
+  strategies, validation, events; Sebastián: risk, portfolio, backtest_and_sim, execution); luego Sebastián integra
+  y hace la interfaz y Carlos investiga. Sebastián se llama Sebastián (usuario GitHub sebastianciobota75-glitch).

@@ -1,6 +1,6 @@
 # `portfolio/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 2
+**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
 
 El director: votación ponderada por ML + contraste con Monte Carlo. Entrega TradeProposal.
 

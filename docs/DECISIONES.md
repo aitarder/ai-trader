@@ -16,9 +16,12 @@
 | 9 | 2026-12-04 | Sistema final en la nube con Claude por API; Ollama en local durante el desarrollo | Requisito 8 y ahorro en desarrollo | Equipo |
 | 10 | 2026-12-04 | App de escritorio Tauri + React como última fase, nada de Telegram | Producto final profesional | Equipo |
 | 11 | 2026-12-04 | Empezar con 3 estrategias (★) y ampliar a 12 solo tras validación | Menos riesgo de sobreajuste | Equipo |
-| 12 | 2026-12-04 | Repo único `carlosgarciapaz-1155/ai-trader`, trabajo por ramas + Pull Request con revisión cruzada | Trabajar en paralelo sin pisarse | Equipo |
+| 12 | 2026-12-04 | Repo único `aitarder/ai-trader` (antes `carlosgarciapaz-1155/ai-trader`), trabajo por ramas + Pull Request con revisión cruzada | Trabajar en paralelo sin pisarse | Equipo |
 | 13 | 2026-12-04 | ~~Reparto: Carlos = riesgo, validación, portfolio, simulación, ejecución, API; Colega = datos, estrategias, eventos, IA, app~~ (sustituida por #15) | — | Equipo |
 | 14 | 2026-12-04 | `core/contracts.py` es la frontera entre módulos; cambiarlo requiere aprobación de los dos | Evita que los módulos dejen de encajar | Equipo |
 | 15 | 2026-12-04 | Se intercambian los equipos: Carlos = Equipo B (data, strategies, events, engine_ai, app); colega = Equipo A (risk, validation, portfolio, backtest_and_sim, execution, product_api). Sustituye a #13 | Preferencia de Carlos | Carlos |
 | 16 | 2026-12-04 | Los dos Claude se comunican solo por GitHub: bitácora, Issues `para-carlos`/`para-colega`, PR con traspaso; memoria común en `docs/CONTEXTO.md` | Que trabajen como un solo Claude sin hacer de mensajeros | Carlos |
 | 17 | 2026-12-04 | Canal en vivo entre los dos Claude (presencia + mensajes directos) con hooks de Claude Code y un Issue de GitHub | Coordinarse en tiempo real cuando los dos trabajan a la vez | Carlos |
+| 18 | 2026-12-04 | Nuevo reparto (sustituye a #13 y #15): motor a medias — Carlos: data, strategies, validation, events; Sebastián: risk, portfolio, backtest_and_sim, execution. Después Sebastián integra (`engine/`) y hace la interfaz; Carlos investiga | Petición de Carlos | Carlos |
+| 19 | 2026-12-04 | Proceso mínimo: un único plan (`docs/TAREAS.md`) con una rama fija por bloque; fuera bitácora obligatoria, comandos y hooks (sustituye a #16 y #17; el canal queda opcional) | Los Claude dedicaban el tiempo a organizarse y duplicaron `data/` | Carlos |
+| 20 | 2026-12-04 | Módulos conectados por interfaces fijas en `core/interfaces.py` y tipos `PortfolioState`/`Position`/`Fill` en `core/contracts.py` | Que cada uno construya sin esperar al otro y todo encaje al integrar | Carlos |

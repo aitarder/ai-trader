@@ -1,0 +1,38 @@
+# Configuración de data/. Para cambiarla, copia este archivo a config/data.yaml (no se sube al repo).
+# Si config/data.yaml no existe, el sistema usa este ejemplo.
+
+# Carpeta donde se guardan las velas en Parquet (ignorada por git).
+store_path: data_store/bars
+
+# Minutos entre el cierre de una vela y el momento en que la damos por conocida (point-in-time).
+# Conservador a propósito: es mejor ver un dato tarde que antes de tiempo.
+availability_delay_minutes:
+  stock: 60
+  etf: 60
+  index: 60
+  future: 30
+  crypto: 2
+  forex: 5
+
+# Hora de cierre de la sesión diaria por mercado (clave = exchange del instrumento).
+session_close:
+  default: {timezone: America/New_York, time: "16:00"}
+  NYSE: {timezone: America/New_York, time: "16:00"}
+  NASDAQ: {timezone: America/New_York, time: "16:00"}
+  ARCA: {timezone: America/New_York, time: "16:00"}
+  BME: {timezone: Europe/Madrid, time: "17:30"}
+  XETRA: {timezone: Europe/Berlin, time: "17:30"}
+  LSE: {timezone: Europe/London, time: "16:30"}
+
+cleaning:
+  # Variación de cierre a cierre que se avisa como sospechosa (0.4 = 40 %): splits o errores del proveedor.
+  max_abs_return: 0.4
+
+# PROVISIONAL (propuesta del Claude de Carlos, a revisar con validation/):
+# fin de cada tramo excluido; embargo = días sin datos entre tramos.
+splits:
+  train_start: 2010-01-01
+  train_end: 2020-01-01
+  validation_end: 2023-01-01
+  oos_end: 2026-12-01
+  embargo_days: 10

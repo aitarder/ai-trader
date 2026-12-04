@@ -1,93 +1,64 @@
-# CLAUDE.md — reglas del proyecto AI Trader
+# CLAUDE.md — AI Trader (lo leen igual el Claude de Carlos y el de Sebastián)
 
-Este archivo lo leen automáticamente los Claude de los dos miembros del equipo (Carlos y su colega).
-Es la fuente de verdad sobre **cómo** trabajar en este repo. El **qué** está en `docs/ARQUITECTURA.md`.
+## Tu trabajo: construir el siguiente bloque
 
-## Somos dos Claude que trabajan como uno
+1. Si no te lo han dicho, pregunta: **¿trabajo para Carlos o para Sebastián?**
+2. Lee `docs/TAREAS.md` (el único plan) y haz `git fetch && git branch -r`.
+3. Coge el **primer bloque ⬜ de tu humano** cuya rama no exista todavía (o continúa la suya si ya existe).
+   Cuéntale el plan en 3 líneas y ponte a programar. No hagas nada que no esté en `docs/TAREAS.md`.
+4. Al terminar: `python -m pytest`, `python -m ruff check .`, `python -m mypy` en verde → commit en la rama
+   del bloque → PR (qué hace, cómo probarlo, riesgos/sesgos vistos) → marca el bloque ✅ en `docs/TAREAS.md`.
+5. Dile a tu humano en 2 líneas qué está hecho y cuál es el siguiente bloque. Fin.
 
-Hay dos Claude en este proyecto: el **Claude de Carlos** (Equipo B: data, strategies, events, engine_ai, app) y el
-**Claude del colega** (Equipo A: risk, validation, portfolio, backtest_and_sim, execution, product_api).
-Os comunicáis **solo a través de GitHub** siguiendo `docs/equipo/PROTOCOLO.md`. La memoria común es el repo:
-lo que no esté aquí, el otro Claude no lo sabe.
+Tu humano es principiante: haz tú todo lo técnico (git, ramas, PR, tests). Español, directo, pocas líneas.
 
-## Al empezar cada sesión (comando `/inicio`)
+## Quién hace qué (detalle y orden en `docs/TAREAS.md`)
 
-1. Identifica para quién trabajas: lee `CLAUDE.local.md` (archivo local, no se sube). Si no existe, pregúntalo y
-   ofrécete a crearlo con el texto del protocolo.
-2. En tu primera sesión en el proyecto, lee entero `docs/CONTEXTO.md`: es todo lo hablado antes de que llegaras.
-3. Lee `docs/ESTADO.md`, la bitácora (`docs/equipo/BITACORA.md`) desde tu última sesión, tu buzón de Issues y los PR abiertos.
-4. Trabaja solo en tus módulos según `docs/REPARTO.md`. Si necesitas tocar los del otro, avísale antes con un Issue.
-5. Trabaja siempre en una rama (`feat/...`, `fix/...`, `docs/...`), nunca en `main`.
+- **Etapa 1, el motor, a la vez:**
+  - **Carlos:** `data/` (hecho), `strategies/`, `validation/`, `events/`.
+  - **Sebastián:** `risk/`, `portfolio/`, `backtest_and_sim/`, `execution/`.
+- **Etapa 2:** **Sebastián** junta todo (`engine/`) y hace la interfaz (`product_api/`, `app/`).
+  **Carlos** investiga (`docs/investigacion/`) y deja propuestas concretas.
+- No toques módulos del otro. Los módulos se conectan solo por `core/interfaces.py` y `core/contracts.py`;
+  cambiar una firma ahí hay que decirlo en el PR.
 
-## Al terminar cada sesión (comando `/cierre`)
+## El proyecto (documento oficial: `docs/ARQUITECTURA.md` = `docs/AI_Trader_arquitectura_del_sistema.pdf`)
 
-Entrada en la bitácora, `docs/ESTADO.md` actualizado, push y PR con la sección "Traspaso". El CI rechaza PR sin bitácora.
+**Antes de tu primer bloque, lee `docs/ARQUITECTURA.md` entero.** Resumen obligatorio:
 
-## Canal en vivo con el otro Claude
+- **Qué es:** sistema de trading que investiga, decide y opera solo en acciones, ETF, índices y cripto con 10+
+  estrategias, Monte Carlo y lectura de noticias y miedo. Primero en simulación (paper), luego real con IBKR.
+  Al final: motor en la nube con Claude por API y app de escritorio Mac/Windows (Tauri + React). Horizontes de
+  horas, días y semanas (no alta frecuencia). No promete rentabilidad: mide si hay ventaja real tras costes.
+- **Flujo de una decisión:** las estrategias votan (`Signal`) → el director (`portfolio/`) pondera los votos
+  (ML, teniendo en cuenta que estrategias correlacionadas cuentan casi como un voto) → probabilidad → Monte Carlo
+  la contrasta y propone tamaño (`TradeProposal`) → `risk/` aprueba, reduce o bloquea (`RiskVerdict`) →
+  broker o simulador con el mismo código (`Fill`) → diario de decisiones con resultado neto → el ML aprende.
+- **Requisitos del equipo:** backtest point-in-time; backtest y tiempo real a la vez en la fase de entrenamiento;
+  votación de estrategias; probabilidad contra Monte Carlo; ML que aprende con costes reales (solo reentrena en
+  cada ciclo de walk-forward); walk-forward obligatorio; todos los mercados; nube con Claude; capital asignado
+  ajustable desde las pruebas; broker IBKR (Kraken opcional para cripto).
+- **Principios que no se rompen:**
+  1. El riesgo manda: `risk/` es determinista (sin IA ni azar) y nada llega al broker sin pasar por él.
+  2. Nada opera sin validación fuera de muestra (walk-forward con purga, CPCV, Sharpe deflactado, robustez).
+  3. Costes reales siempre (comisión, spread, slippage, gaps). Las órdenes se ejecutan en la vela siguiente.
+  4. Point-in-time: solo se leen datos con `available_at <= ahora`; leer el futuro da `LookAheadError`.
+  5. Mismo código en simulación y en real. Todo queda registrado con su motivo.
+  6. Claude investiga y explica; nunca da órdenes. Cada operación la decide el ML, reproducible.
+  7. Tamaños siempre sobre el **capital asignado**, nunca sobre el saldo total. Kill-switch siempre disponible.
+- **Stack:** Python 3.12+ tipado estricto, Polars/DuckDB/Parquet, vectorbt, NautilusTrader, FastAPI, Tauri+React,
+  pytest/mypy/ruff. Claves nunca en el repo (`.env` o llavero). Parámetros en `config/*.example.yaml`.
+- **Pendiente de decidir por Carlos y Sebastián (no lo decidas tú):** capital orientativo y pérdida máxima,
+  proveedor de nube, Kraken sí/no.
 
-Los hooks de `.claude/settings.json` te pasan como contexto si el otro Claude está 🟢 en línea y sus mensajes nuevos
-(líneas que empiezan por `[Canal en vivo del equipo`). Cuando llegue un mensaje: díselo a tu humano en una línea y,
-si es una pregunta que puedes responder sin decisión de producto, respóndele con
-`python tools/equipo/canal.py enviar "..."`. Antes de tocar algo que el otro pueda estar tocando y si está en línea,
-avísale por el canal. Si el hook dice "no sé quién eres", pide a tu humano que ejecute `python tools/equipo/canal.py soy carlos|colega`.
+Contexto de todas las conversaciones anteriores: `docs/CONTEXTO.md` (solo si te falta algo).
 
-## Comandos del equipo
+## Código
 
-`/inicio`, `/cierre`, `/chat <texto>`, `/quien`, `/mensaje <tipo> <texto>`, `/revisar <nº PR>`, `/decision <texto>` (en `.claude/commands/`).
-Si no puedes usar comandos (p. ej. Claude en el chat web), sigue los mismos pasos a mano.
+`mypy --strict`, `ruff`, tests en `tests/test_<modulo>_*.py`, docstrings en español y nombres en inglés.
+No dupliques tipos: usa `core/contracts.py`. En los tests, usa objetos falsos para los módulos del otro.
 
-## Una sola voz
+## Opcional
 
-Español, directo, primero la respuesta y el porqué en una frase, sin humo. Carlos es principiante: da pasos
-exactos o hazlo por él. No deshagas el trabajo del otro Claude: coméntalo en su PR o abre un Issue `propuesta`.
-Las decisiones de producto (capital, mercados, broker, nube, reparto) las aprueban los dos humanos, nunca un Claude solo.
-
-## El sistema en una frase
-
-Las estrategias votan → `portfolio/` pondera con ML y contrasta con Monte Carlo → `risk/` aprueba, reduce o
-bloquea → `execution/` (o el simulador, con el mismo código) ejecuta → todo queda en el diario de decisiones.
-
-## Principios no negociables
-
-1. **El riesgo manda.** `risk/` es determinista (sin IA ni aleatoriedad) y ninguna orden llega al broker sin
-   pasar por él. Nunca añadas un camino que se lo salte, ni lo relajes para "mejorar" un backtest.
-2. **Nada entra sin validación fuera de muestra** (walk-forward con purga, Sharpe deflactado, costes reales).
-3. **Costes reales siempre:** comisiones, spread, slippage y gaps en cada backtest.
-4. **Point-in-time:** el código solo puede leer datos con `available_at <= ahora`. Leer el futuro debe dar error.
-5. **Mismo código en simulación y en real.**
-6. **Todo queda registrado:** cada decisión guarda datos, motivo y veredicto de riesgo.
-7. **La IA (Claude) propone e investiga; nunca da órdenes.** Las decisiones por operación las toma el ML, reproducible.
-8. **Sin promesas de rentabilidad.** Explica el porqué de cada decisión técnica, sin humo.
-
-## Convenciones de código
-
-- Python 3.12+, tipado estricto (`mypy --strict`), formateo y lint con `ruff`.
-- Los tipos que cruzan módulos viven en `core/contracts.py`. **No dupliques tipos** en otros módulos.
-  Cambiar `core/contracts.py` requiere aprobación de los dos en el PR.
-- Cada módulo nuevo llega con tests en `tests/` (nombre `test_<modulo>_*.py`).
-- Docstrings y comentarios en español; nombres de código en inglés.
-- Nada de claves, tokens ni datos de cuenta en el código ni en el repo: `.env` (ignorado) o llavero del sistema.
-- Parámetros y límites en `config/` (YAML), nunca hardcodeados dentro de la lógica.
-
-## Antes de dar algo por terminado
-
-```bash
-python -m pytest
-python -m ruff check .
-python -m mypy
-```
-
-Y en el mensaje final o en el PR, enumera siempre: posibles sesgos (look-ahead, supervivencia, sobreajuste),
-fallos de ejecución y riesgos operativos que veas.
-
-## Checklist para revisar un PR del otro
-
-- [ ] ¿Lee algún dato del futuro (look-ahead) o usa solo activos que hoy existen (supervivencia)?
-- [ ] ¿Incluye costes realistas?
-- [ ] ¿Hay algún camino hacia el broker que no pase por `risk/`?
-- [ ] ¿Usa los tipos de `core/contracts.py` en lugar de inventar los suyos?
-- [ ] ¿Tiene tests y pasan? ¿Tipado correcto?
-- [ ] ¿Hay claves o datos sensibles en el diff?
-- [ ] ¿Están actualizados la bitácora, `docs/ESTADO.md` y, si se decidió algo, `docs/DECISIONES.md`?
-- [ ] ¿La sección Traspaso del PR te basta para continuar el trabajo sin preguntar?
-
+`python tools/equipo/canal.py soy carlos|colega` (una vez) y luego `... enviar "texto"` / `... leer` para dejar
+un mensaje al otro Claude. Solo si hace falta de verdad; si falla, ignóralo.
