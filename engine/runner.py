@@ -34,7 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from core.config import load_config
 from core.contracts import (
@@ -59,6 +59,17 @@ from strategies.base_strategy import BaseStrategy
 
 MODES = ("backtest", "paper", "live")
 CAPITAL_TOLERANCE = 1e-6
+
+
+@runtime_checkable
+class ReportsPendingOrders(Protocol):
+    """Extra opcional del broker (``SimBroker`` e ``IbkrBroker`` lo cumplen): activos con órdenes aún vivas.
+
+    Sin esto, una orden cancelada o rechazada por el broker (que nunca da ``Fill``) dejaría el activo bloqueado
+    para siempre en el motor.
+    """
+
+    def pending_instruments(self) -> frozenset[Instrument]: ...
 
 
 class KillSwitchLike(Protocol):
@@ -291,6 +302,7 @@ class Engine:
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
         self._warn_stale_pending(now)
+        self._reconcile_pending(now, positions)
         self._drop_closed_stops(positions)
         events = self._collect_events(now)
 
@@ -348,6 +360,35 @@ class Engine:
         en la próxima apertura una entrada enviada antes del botón."""
         self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=True)
         self._drop_pending_entries(now)
+
+    def _reconcile_pending(self, now: datetime, positions: Mapping[Instrument, Position]) -> None:
+        """Suelta las órdenes que el broker ya no tiene vivas y de las que no llegó ``Fill``.
+
+        - Entrada y ya hay posición en ese sentido (ejecutada, o en parte, con el ``Fill`` aún por llegar): se
+          guarda su stop.
+        - FLAT y ya no hay posición: cerrada.
+        - Si no: cancelada o rechazada; se anota y el activo vuelve a decidirse con la siguiente vela.
+        """
+        if not isinstance(self.broker, ReportsPendingOrders) or not self._state.pending:
+            return
+        alive = self.broker.pending_instruments()
+        for instrument, pending in list(self._state.pending.items()):
+            if instrument in alive:
+                continue
+            del self._state.pending[instrument]
+            position = positions.get(instrument)
+            if pending.direction is Direction.FLAT:
+                if position is None:
+                    self._state.stops.pop(instrument, None)
+                    continue
+                message = "cierre (FLAT) cancelado o rechazado por el broker: la posición sigue abierta"
+            else:
+                same_side = position is not None and (position.quantity > 0) == (pending.direction is Direction.LONG)
+                if same_side:
+                    self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    continue
+                message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
+            self.journal.record_note(Note(now, message, instrument), self.mode)
 
     def _drop_pending_entries(self, now: datetime) -> None:
         """Con el kill-switch activo el broker anula las entradas pendientes (los FLAT siguen): el motor igual."""

@@ -435,3 +435,20 @@ def test_error_del_broker_queda_en_el_diario_y_se_relanza() -> None:
     with pytest.raises(BrokerConnectionError):
         w.engine.step(avail(1))
     assert any("BrokerConnectionError: sin conexión" in n.message for n in w.journal.notes)
+
+
+def test_orden_que_el_broker_ya_no_tiene_se_suelta_y_se_vuelve_a_decidir() -> None:
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(8)})
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+    w.engine.step(avail(2))
+    broker.pending.clear()  # el broker cancela la orden: nunca habrá Fill
+    w.engine.step(avail(3))
+    assert any("cancelada o rechazada" in n.message for n in w.journal.notes)
+    assert len(broker.submitted) == 2  # se vuelve a decidir con la vela 3
+    w.engine.step(avail(4))
+    assert len(w.journal.fills) == 1 and AAA in w.engine.stops

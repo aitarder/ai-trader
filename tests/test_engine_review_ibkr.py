@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-import pytest
-
 from core.contracts import AssetClass, Direction, Instrument
 from engine.clock import GuardedReader
 from engine.journal import MemoryJournal
@@ -54,7 +52,6 @@ def avail(i: int) -> datetime:
     return T0 + timedelta(days=i) + DELAY
 
 
-@pytest.mark.xfail(strict=True, reason="BLOQUEANTE S5: el Broker no informa de órdenes canceladas/rechazadas")
 def test_orden_cancelada_por_ibkr_no_bloquea_el_activo_para_siempre() -> None:
     script = {T0 + timedelta(days=i): Direction.LONG for i in range(3, 30)}
     engine, client, journal = world(script)
@@ -67,7 +64,6 @@ def test_orden_cancelada_por_ibkr_no_bloquea_el_activo_para_siempre() -> None:
     assert len(journal.decisions) > 1, f"pendiente atascada: {engine.pending}"
 
 
-@pytest.mark.xfail(strict=True, reason="BLOQUEANTE S5: el Broker no informa de órdenes canceladas/rechazadas")
 def test_flat_sin_nada_que_cerrar_en_el_libro() -> None:
     """FLAT aprobado por risk/ pero el libro de IBKR no tiene posición → no hay Fill → ¿pendiente para siempre?"""
     script = {T0 + timedelta(days=3): Direction.LONG}

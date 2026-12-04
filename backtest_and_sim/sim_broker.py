@@ -206,6 +206,10 @@ class SimBroker:
 
     # ------------------------------------------------------------------ extras para el motor y validation/
 
+    def pending_instruments(self) -> frozenset[Instrument]:
+        """Activos con alguna orden aún sin ejecutar (el motor lo usa para soltar órdenes que ya no existen)."""
+        return frozenset(order.verdict.proposal.instrument for order in self._pending)
+
     @property
     def pending_orders(self) -> tuple[RiskVerdict, ...]:
         """Órdenes enviadas que aún no se han ejecutado (para evitar duplicar entradas en el motor)."""
