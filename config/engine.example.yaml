@@ -12,8 +12,8 @@ lookback_bars: 300
 # Sin esto el tamaño de risk/ (que supone que el stop salta) no se cumple.
 enforce_stops: true
 
-# Una orden enviada sin ejecución pasado este tiempo se da por perdida (se anota en el diario) y el activo vuelve
-# a evaluarse. Mientras está pendiente, el activo no recibe órdenes nuevas (evita duplicados).
+# Una orden enviada sin ejecución pasado este tiempo se avisa en el diario (no se olvida: el broker la sigue
+# teniendo). Mientras está pendiente, el activo no recibe órdenes nuevas (evita duplicados).
 pending_order_timeout_hours: 120
 
 # Estado del motor (kill-switch, stops, órdenes pendientes) y diario en modo paper/live. Ignorado por git.

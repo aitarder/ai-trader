@@ -14,8 +14,13 @@ Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
 5. Guardar el estado (kill-switch, capital, stops, pendientes, última vela vista) si hay ``state_path``.
 
 Decisiones de diseño (ver el PR de S5):
-- Solo se decide sobre velas nuevas: la misma vela no genera dos órdenes (ni tras reiniciar).
-- Un activo con orden pendiente no recibe otra (evita duplicados si el broker tarda en ejecutar).
+- Solo se decide sobre velas nuevas: la misma vela no genera dos órdenes (ni tras reiniciar). Si una vela se
+  publica tan tarde que ya ha pasado otro periodo entero desde su cierre, no se decide sobre ella (se ejecutaría
+  a un precio anterior a la decisión). Retraso normal (minutos en cripto) se acepta: la decisión no ve nada de
+  ese hueco, así que el error de precio no tiene sesgo.
+- Un activo con orden pendiente no recibe otra (evita duplicados si el broker tarda en ejecutar). La orden no se
+  olvida aunque tarde (se avisa en el diario); con el kill-switch activo, las entradas pendientes se anulan
+  (el broker hace lo mismo en ``configure``) y los FLAT siguen.
 - Riesgo y director ven un estado **proyectado**: las órdenes aprobadas en este mismo paso (o aún pendientes)
   cuentan ya como posición. Sin esto, dos compras en el mismo paso podrían saltarse ``max_gross_exposure``.
 - Stop por cierre: el tamaño de ``risk/`` supone que el stop salta; el motor lo hace cumplir proponiendo FLAT
@@ -136,7 +141,9 @@ class Engine:
 
     ``reader`` es el ``GuardedReader`` que también deben usar las estrategias, el director y el simulador
     (constrúyelos con él); así cualquier lectura del futuro, venga de donde venga, da ``LookAheadError``.
-    ``kill_switch`` es el mismo objeto que usa el ``RiskEngine``.
+    ``kill_switch`` es el mismo objeto que usa el ``RiskEngine``. ``other_readers``: otros lectores vigilados a
+    los que el motor también marca el reloj (p. ej. el lector SIN ajustar del broker, que debe ejecutar a precios
+    reales mientras las estrategias leen precios ajustados por splits/dividendos).
     """
 
     def __init__(
@@ -154,6 +161,7 @@ class Engine:
         mode: str,
         config: EngineConfig | None = None,
         event_sources: Sequence[EventSource] = (),
+        other_readers: Sequence[GuardedReader] = (),
     ) -> None:
         if mode not in MODES:
             raise ValueError(f"mode debe ser uno de {MODES}, recibido {mode!r}")
@@ -186,7 +194,9 @@ class Engine:
         self.kill_switch = kill_switch
         self.mode = mode
         self.event_sources = tuple(event_sources)
+        self.other_readers = tuple(other_readers)
         self._warned_no_stop: set[Instrument] = set()
+        self._warned_stale: set[Instrument] = set()
 
         saved = load_state(self.config.state_path) if self.config.state_path else None
         if saved is None:
@@ -244,24 +254,42 @@ class Engine:
     # ------------------------------------------------------------------------------------------ paso
 
     def step(self, now: datetime) -> StepResult:
-        """Un paso completo del motor en el instante ``now`` (UTC)."""
+        """Un paso completo del motor en el instante ``now`` (UTC).
+
+        En paper/live ``now`` es la hora real UTC. Cualquier error (p. ej. conexión o descuadre del broker) se
+        anota en el diario con su tipo y se vuelve a lanzar: quien llama decide si reintentar; el estado guardado
+        es el del último paso completo.
+        """
+        try:
+            return self._step(now)
+        except Exception as exc:
+            if now.tzinfo is not None:
+                self.journal.record_note(Note(now, f"error en el paso: {type(exc).__name__}: {exc}"), self.mode)
+            raise
+
+    def _step(self, now: datetime) -> StepResult:
         require_utc("now", now)
         last_now = self._state.last_now
         if last_now is not None and now < last_now:
             raise ValueError(f"el reloj no puede retroceder: {now.isoformat()} < {last_now.isoformat()}")
         self.reader.set_now(now)
+        for other in self.other_readers:
+            other.set_now(now)
 
         fills = tuple(self._collect_fills(now))
+        if fills:
+            self._save()  # las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar
 
-        self.broker.configure(
-            allocated_capital=self._state.allocated_capital, kill_switch_active=self.kill_switch.active
-        )
+        kill_active = self.kill_switch.active
+        self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=kill_active)
+        if kill_active:
+            self._drop_pending_entries(now)
         state = self.broker.state(now)
         self._check_state(state, now)
         self.journal.record_equity(EquityPoint.from_state(state), self.mode)
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
-        self._expire_pending(now)
+        self._warn_stale_pending(now)
         self._drop_closed_stops(positions)
         events = self._collect_events(now)
 
@@ -290,6 +318,10 @@ class Engine:
             self.journal.record_fill(fill, self.mode)
             pending = self._state.pending.pop(fill.instrument, None)
             if pending is None:
+                self.journal.record_note(
+                    Note(now, "ejecución sin orden pendiente de este motor (¿orden manual?)", fill.instrument),
+                    self.mode,
+                )
                 continue
             if pending.direction is Direction.FLAT:
                 self._state.stops.pop(fill.instrument, None)
@@ -305,19 +337,32 @@ class Engine:
                 f"el broker no aplicó el capital asignado: {state.allocated_capital} != {self._state.allocated_capital}"
             )
 
-    def _expire_pending(self, now: datetime) -> None:
+    def _drop_pending_entries(self, now: datetime) -> None:
+        """Con el kill-switch activo el broker anula las entradas pendientes (los FLAT siguen): el motor igual."""
         for instrument, pending in list(self._state.pending.items()):
-            if now - pending.submitted_at > self.config.pending_order_timeout:
+            if pending.direction is not Direction.FLAT:
                 del self._state.pending[instrument]
+                self.journal.record_note(
+                    Note(now, f"entrada {pending.direction.value} pendiente anulada por el kill-switch", instrument),
+                    self.mode,
+                )
+
+    def _warn_stale_pending(self, now: datetime) -> None:
+        """Una orden que tarda demasiado se avisa (una vez) pero NO se olvida: el broker la sigue teniendo y, si
+        el motor la soltara, podría enviar otra o perder su stop cuando por fin se ejecute."""
+        for instrument, pending in self._state.pending.items():
+            if now - pending.submitted_at > self.config.pending_order_timeout and instrument not in self._warned_stale:
+                self._warned_stale.add(instrument)
                 self.journal.record_note(
                     Note(
                         now,
                         f"orden {pending.direction.value} de {pending.quantity:g} enviada el "
-                        f"{pending.submitted_at.isoformat()} sin ejecutar: se da por perdida",
+                        f"{pending.submitted_at.isoformat()} sigue sin ejecutarse (¿mercado cerrado o suspendido?)",
                         instrument,
                     ),
                     self.mode,
                 )
+        self._warned_stale &= set(self._state.pending)
 
     def _drop_closed_stops(self, positions: Mapping[Instrument, Position]) -> None:
         for instrument in list(self._state.stops):
@@ -352,6 +397,14 @@ class Engine:
         self._state.last_seen[instrument] = last.timestamp
         if instrument in self._state.pending:
             return None  # hay una orden en curso; se decide de nuevo cuando se ejecute
+        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+            # La vela llegó tan tarde que la siguiente ya ha abierto: el simulador ejecutaría a una apertura
+            # ANTERIOR a esta decisión, que además ve otros activos publicados a tiempo (fuga entre activos).
+            self.journal.record_note(
+                Note(now, f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide", instrument),
+                self.mode,
+            )
+            return None
 
         proposal = self._stop_proposal(instrument, now, positions.get(instrument), last.close)
         if proposal is None:

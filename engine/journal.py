@@ -19,7 +19,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from core.contracts import (
     AssetClass,
@@ -246,19 +246,36 @@ class MemoryJournal:
 
 
 class JsonlJournal:
-    """Diario en disco, una línea JSON por entrada. Cada línea se escribe y se fuerza a disco (``fsync``): si el
-    proceso se corta, como mucho se pierde la última línea, nunca las anteriores."""
+    """Diario en disco, una línea JSON por entrada.
 
-    def __init__(self, path: Path) -> None:
+    ``durable=True`` (paper/live): cada línea se escribe y se fuerza a disco (``fsync``); si el proceso se corta,
+    como mucho se pierde la última línea. ``durable=False`` (backtest): archivo abierto con búfer, más rápido;
+    hay que llamar a ``close`` al terminar.
+    """
+
+    def __init__(self, path: Path, *, durable: bool = True) -> None:
         self.path = path
+        self.durable = durable
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh: IO[str] | None = None
 
     def _append(self, entry: dict[str, Any]) -> None:
         line = json.dumps(entry, ensure_ascii=False, sort_keys=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        if self.durable:
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            return
+        if self._fh is None:
+            self._fh = self.path.open("a", encoding="utf-8")
+        self._fh.write(line + "\n")
+
+    def close(self) -> None:
+        """Vacía y cierra el archivo (solo hace falta con ``durable=False``, p. ej. en backtests)."""
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
 
     def record(self, record: DecisionRecord) -> None:
         self._append(

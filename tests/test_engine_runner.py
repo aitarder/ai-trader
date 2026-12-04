@@ -152,16 +152,37 @@ def test_pendiente_bloquea_nuevas_ordenes_del_mismo_activo() -> None:
     assert AAA in w.engine.pending
 
 
-def test_orden_pendiente_caduca_y_queda_en_el_diario() -> None:
+def test_orden_pendiente_lenta_se_avisa_una_vez_y_no_se_olvida() -> None:
     cfg = EngineConfig(lookback_bars=50, pending_order_timeout=timedelta(hours=30))
     w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(8)}, config=cfg)
     w.engine.step(avail(2))
     w.broker.pending.clear()
-    w.engine.step(avail(3))  # 24 h: aún pendiente
+    for i in range(3, 8):
+        w.engine.step(avail(i))
     assert AAA in w.engine.pending
-    w.engine.step(avail(4))  # 48 h: caduca y se vuelve a decidir sobre la vela 4
-    assert any("sin ejecutar" in n.message for n in w.journal.notes)
-    assert len(w.broker.submitted) == 2
+    assert sum("sigue sin ejecutarse" in n.message for n in w.journal.notes) == 1
+    assert len(w.broker.submitted) == 1  # nunca se duplica
+
+
+def test_kill_switch_anula_entradas_pendientes() -> None:
+    w = World({AAA: [100.0] * 8}, {day(2): Direction.LONG})
+    w.engine.step(avail(2))
+    assert AAA in w.engine.pending
+    w.engine.activate_kill_switch("manual", avail(2))
+    w.broker.pending.clear()  # el broker real (S3) anula las entradas en configure(kill_switch_active=True)
+    w.engine.step(avail(3))
+    assert not w.engine.pending
+    assert any("anulada por el kill-switch" in n.message for n in w.journal.notes)
+
+
+def test_ejecucion_sin_orden_del_motor_se_anota() -> None:
+    w = World({AAA: [100.0] * 6})
+    w.engine.step(avail(1))
+    verdict = World({AAA: [100.0] * 6}, {day(1): Direction.LONG})
+    verdict.engine.step(avail(1))
+    w.broker.pending.append((verdict.journal.decisions[0].verdict, avail(1)))  # orden "manual"
+    w.engine.step(avail(2))
+    assert any("sin orden pendiente" in n.message for n in w.journal.notes)
 
 
 def test_exposicion_proyectada_con_dos_compras_en_el_mismo_paso() -> None:
@@ -376,3 +397,41 @@ def test_veredicto_de_otra_propuesta_da_error() -> None:
     w.risk.evaluate = lambda *a, **k: foreign  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="otra propuesta"):
         w.engine.step(avail(2))
+
+
+def test_vela_publicada_demasiado_tarde_no_se_decide() -> None:
+    closes = [100.0] * 6
+    bars = make_bars(AAA, closes)
+    late = bars[3]
+    bars[3] = Bar(
+        AAA,
+        late.timestamp,
+        late.timestamp + timedelta(hours=30),
+        late.open,
+        late.high,
+        late.low,
+        late.close,
+        late.volume,
+    )
+    w = World({AAA: closes}, {day(3): Direction.LONG})
+    reader = GuardedReader(memory_reader(bars[:4]))
+    w.engine.reader = reader
+    w.engine.other_readers = (w.reader,)  # el broker falso sigue con el lector original
+    w.engine.step(day(3) + timedelta(hours=30))
+    assert not w.journal.decisions
+    assert any("demasiado tarde" in n.message for n in w.journal.notes)
+
+
+def test_error_del_broker_queda_en_el_diario_y_se_relanza() -> None:
+    class BrokerConnectionError(RuntimeError):
+        pass
+
+    w = World({AAA: [100.0] * 5})
+
+    def boom(now: datetime) -> PortfolioState:
+        raise BrokerConnectionError("sin conexión")
+
+    w.broker.state = boom  # type: ignore[method-assign]
+    with pytest.raises(BrokerConnectionError):
+        w.engine.step(avail(1))
+    assert any("BrokerConnectionError: sin conexión" in n.message for n in w.journal.notes)
