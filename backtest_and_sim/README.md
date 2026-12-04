@@ -13,3 +13,5 @@ Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUIT
   `timestamp > envío` y `available_at <= now`, con `CostEstimator`; `state(now)` valora al último cierre conocido.
   Extras para el motor: `pending_orders`, `equity_curve` (formato de `validation/`) y `fill_history`.
 - Reglas completas en el docstring del módulo. No simula stops (el motor cierra con FLAT).
+- Un FLAT anula las entradas pendientes de su activo; activar el kill-switch con `configure` anula todas las
+  entradas pendientes (los cierres siguen).
