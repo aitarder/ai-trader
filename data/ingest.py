@@ -62,8 +62,10 @@ def ingest(
     if retrieved_at is None:
         retrieved_at = datetime.now(UTC)
     raw = source.fetch(instrument, start, end)
-    cleaned, report = clean(raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return)
-    bars = to_bars(cleaned, instrument, config.delay_for(instrument.asset_class))
+    delay = config.delay_for(instrument.asset_class)
+    # Solo se guarda una vela descargada después de su available_at: antes su cierre puede ser provisional.
+    cleaned, report = clean(raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return, settle=delay)
+    bars = to_bars(cleaned, instrument, delay)
     written = store.write(bars)
     return IngestReport(instrument, source.name, retrieved_at, report, written)
 
