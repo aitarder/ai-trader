@@ -34,7 +34,7 @@ git clone https://github.com/carlosgarciapaz-1155/ai-trader.git
 cd ai-trader
 python -m venv .venv
 .venv\Scripts\Activate.ps1          # en Mac/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,data]"
 python -m pytest                     # todo en verde = entorno listo
 winget install GitHub.cli            # para que tu Claude lea y escriba Issues y PR (Mac: brew install gh)
 gh auth login

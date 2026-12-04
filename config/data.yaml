@@ -1,0 +1,20 @@
+# Configuración de la capa de datos (data/). Versionada en git.
+# Cambiar fechas de corte o universo DESPUÉS de ver resultados es sobreajuste: hazlo por PR y con motivo.
+storage:
+  root: data_store            # Parquet por símbolo + catálogo DuckDB (ignorado por git)
+
+universe:
+  exchange: XNYS              # calendario de sesiones (NYSE) para detectar huecos
+  # ETFs líquidos y longevos: mitigan (no eliminan) el sesgo de supervivencia del universo inicial.
+  symbols: [SPY, QQQ, IWM, EFA, EEM, TLT, IEF, GLD, XLE, XLF]
+  start: "2005-01-01"
+
+splits:
+  train_end: "2016-12-31"
+  validation_end: "2020-12-31"
+  # Todo lo posterior a validation_end es el OOS bloqueado (la IA nunca lo ve).
+  embargo_days: 5             # sesiones descartadas entre tramos (evita fuga por solapamiento)
+
+quality:
+  max_abs_daily_return: 0.25  # retorno no explicado por split/dividendo => alerta
+  max_stale_run: 5            # cierres idénticos consecutivos => posible dato congelado

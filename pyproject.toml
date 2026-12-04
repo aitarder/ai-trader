@@ -6,8 +6,12 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5"]
-data = ["polars>=1.0", "duckdb>=1.0", "pyarrow>=15"]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "pandas-stubs", "types-PyYAML"]
+data = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=15", "duckdb>=1.0", "exchange_calendars>=4.5", "pyyaml>=6"]
+yahoo = ["yfinance>=0.2.40"]
+
+[project.scripts]
+aitrader-data = "data.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -32,3 +36,7 @@ strict = true
 python_version = "3.12"
 files = ["tools", "core", "data", "risk", "strategies", "portfolio", "events", "validation",
          "backtest_and_sim", "execution", "engine_ai", "product_api", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["exchange_calendars.*", "yfinance.*", "duckdb.*", "pyarrow.*"]
+ignore_missing_imports = true

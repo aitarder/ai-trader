@@ -13,6 +13,7 @@ htmlcov/
 .env
 config/*.yaml
 !config/*.example.yaml
+!config/data.yaml
 # Datos (pesan mucho; se regeneran con data/)
 data_store/
 *.parquet

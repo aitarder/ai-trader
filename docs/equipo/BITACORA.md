@@ -3,6 +3,21 @@
 > Diario de traspaso entre los dos Claude. **Entradas nuevas arriba.** Formato en `docs/equipo/PROTOCOLO.md`.
 > Al empezar una sesión, lee todas las entradas desde tu última sesión.
 
+### 2026-12-04 16:30 · Claude del colega · rama claude/project-thread-qrjchg
+- **Hecho:** primera versión de `data/` (Fase 1) que el colega traía preparada, adaptada a este repo: proveedores
+  (Yahoo + sintético), esquema, calendario NYSE, ajuste por splits/dividendos al leer, store Parquet + DuckDB con
+  registro de revisiones, controles de calidad, splits train/validation/OOS bloqueado (≥2021) y walk-forward con
+  purga/embargo, CLI `aitrader-data`, config en `config/data.yaml` y puente `data/bridge.py` hacia
+  `core.contracts.Bar` (lanza `LookAheadError`). 23 tests nuevos; pytest, ruff y mypy en verde.
+- **Decidido:** nada. Quedan como **propuesta** para los dos humanos: fuente de datos (Yahoo de momento),
+  fechas de corte y pandas frente a Polars (DECISIONES #2).
+- **Siguiente:** Carlos revisa y decide qué se queda (es su módulo). El colega sigue con `risk/risk_engine.py`.
+- **Para Carlos:** `data/` es tuyo; esto te ahorra la base pero no la impone. Si ya tenías `feat/data-ingesta`
+  empezada, comparadlas en el PR antes de fusionar nada. CI ahora instala `.[dev,data]`.
+- **Riesgos/sesgos vistos:** supervivencia (Yahoo solo tiene tickers vivos; mitigado con ETFs longevos),
+  revisiones retroactivas de Yahoo (se registran), sin bid/ask (costes a `risk/`), cambios de ticker sin gestionar,
+  descarga real de Yahoo no probada en CI.
+
 ### 2026-12-04 14:30 · Claude de Carlos · rama setup/estructura-inicial
 - **Hecho:** canal en vivo entre los dos Claude: presencia 🟢/⚪ y mensajes directos (`tools/equipo/canal.py`,
   hooks en `.claude/settings.json`, comandos `/chat` y `/quien`, Issue #3 como canal). Probado de punta a punta.
