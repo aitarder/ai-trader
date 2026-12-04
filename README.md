@@ -24,7 +24,7 @@ que tiene la última palabra sobre cada operación. Proyecto privado de Carlos y
 ## Puesta en marcha
 
 ```powershell
-git clone https://github.com/carlosgarciapaz-1155/ai-trader.git
+git clone https://github.com/aitarder/ai-trader.git
 cd ai-trader
 python -m venv .venv
 .venv\Scripts\Activate.ps1      # Mac/Linux: source .venv/bin/activate

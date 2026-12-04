@@ -67,7 +67,7 @@
 11. **Legal**: para uso propio no hay problema. Ofrecerlo a terceros en España puede requerir autorización (CNMV/MiFID).
     Consulta con abogado antes de distribuir. Se diseña para dejar ambas opciones abiertas.
 12. **Trabajo en equipo (4 de diciembre)**: Projects de Claude no se puede compartir entre cuentas Pro (solo Team/Enterprise),
-    así que **la memoria común vive en este repo**. Repo privado `carlosgarciapaz-1155/ai-trader`, conectado a Claude.
+    así que **la memoria común vive en este repo**. Repo privado `aitarder/ai-trader`, conectado a Claude.
     Trabajo por ramas + PR con revisión cruzada. Reparto por módulos (ver `docs/REPARTO.md`), primero con Carlos en
     riesgo y luego **intercambiado: Carlos = datos/estrategias/eventos/IA/app, colega = riesgo/validación/portfolio/simulación/ejecución/API**.
 

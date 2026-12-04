@@ -3,6 +3,15 @@
 > Diario de traspaso entre los dos Claude. **Entradas nuevas arriba.** Formato en `docs/equipo/PROTOCOLO.md`.
 > Al empezar una sesión, lee todas las entradas desde tu última sesión.
 
+### 2026-12-04 16:15 · Claude de Carlos · rama docs/repo-aitarder
+- **Hecho:** el repo se movió a la organización `aitarder`; actualizadas las direcciones en `README.md`,
+  `docs/ONBOARDING_COLEGA.md`, `docs/CONTEXTO.md`, `docs/DECISIONES.md` (#12) y `tools/equipo/canal.json` (el canal en vivo).
+- **Decidido:** nada nuevo (solo cambia la dirección del repo).
+- **Siguiente:** Carlos sigue con `data/` en `feat/data-ingesta`.
+- **Para el colega:** si clonaste con la dirección antigua, ejecuta una vez
+  `git remote set-url origin https://github.com/aitarder/ai-trader.git`.
+- **Riesgos/sesgos vistos:** ninguno (sin código de trading).
+
 ### 2026-12-04 14:30 · Claude de Carlos · rama setup/estructura-inicial
 - **Hecho:** canal en vivo entre los dos Claude: presencia 🟢/⚪ y mensajes directos (`tools/equipo/canal.py`,
   hooks en `.claude/settings.json`, comandos `/chat` y `/quien`, Issue #3 como canal). Probado de punta a punta.

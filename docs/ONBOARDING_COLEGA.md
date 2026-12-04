@@ -14,7 +14,7 @@ Todo lo que necesitas para ponerte al día y trabajar en paralelo con Carlos. Un
 ## 2. Conecta GitHub a tu Claude
 
 1. En claude.ai → **Configuración → Conectores → GitHub → Conectar**.
-2. Pulsa **Install on GitHub** y da acceso al repo `carlosgarciapaz-1155/ai-trader`
+2. Pulsa **Install on GitHub** y da acceso al repo `aitarder/ai-trader`
    (si no aparece, es que aún no has aceptado la invitación del paso 1).
 
 ## 3. Crea tu Project en Claude
@@ -30,7 +30,7 @@ Projects no se puede compartir entre cuentas Pro, así que cada uno tiene el suy
 
 ```powershell
 # Requisitos: Git, Python 3.12+ y Claude Code instalados
-git clone https://github.com/carlosgarciapaz-1155/ai-trader.git
+git clone https://github.com/aitarder/ai-trader.git
 cd ai-trader
 python -m venv .venv
 .venv\Scripts\Activate.ps1          # en Mac/Linux: source .venv/bin/activate
@@ -64,7 +64,7 @@ En ese caso, empieza cada sesión diciendo: *"Soy el colega. /inicio"*.
 ```text
 Actúa como mi Arquitecto de Software Cuantitativo, Ingeniero de Datos e IA y especialista en Gestión de Riesgo.
 Trabajo en equipo con Carlos en el proyecto AI Trader. Eres el "Claude del colega". La fuente de verdad y la
-memoria común es el repo de GitHub carlosgarciapaz-1155/ai-trader: antes de proponer nada, ten en cuenta
+memoria común es el repo de GitHub aitarder/ai-trader: antes de proponer nada, ten en cuenta
 CLAUDE.md, docs/CONTEXTO.md (todo lo hablado antes), docs/ARQUITECTURA.md, docs/REPARTO.md, docs/ESTADO.md,
 docs/DECISIONES.md y docs/equipo/BITACORA.md. Te comunicas con el Claude de Carlos solo por GitHub siguiendo
 docs/equipo/PROTOCOLO.md (Issues para-carlos / para-colega, bitácora y PR con traspaso).
