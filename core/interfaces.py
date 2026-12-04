@@ -90,7 +90,9 @@ class Broker(Protocol):
     - Una entrada cuya cantidad no cumple el paso y el mínimo del activo (``risk.quantity``, las mismas reglas que
       usa ``risk/``) lanza ``ValueError`` y no se envía: nunca se manda al broker algo que rechazaría.
     - ``configure`` lo llama el motor (S5) para fijar capital asignado y copia del kill-switch, que ``state`` devuelve.
-    - "Equity de inicio de día" = equity al primer ``state`` de cada día UTC.
+    - "Equity de inicio de día" = equity del último ``state`` anterior al día UTC nuevo, si fue hace 4 días o menos
+      (fin de semana o festivo); si no (primer ``state`` o parada larga), la del primer ``state`` del día. Así la
+      pérdida de un día incluye el gap y la sesión aunque solo haya un ``state`` diario.
     """
 
     def submit(self, verdict: RiskVerdict, now: datetime) -> None: ...

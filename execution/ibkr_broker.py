@@ -11,7 +11,8 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   en ``commission_timeout_s`` se usa ``CostEstimator.estimate``. Así no se cuentan costes dos veces.
   ``Fill.filled_at`` = hora real de la ejecución.
 - ``state(now)``: cash y posiciones del libro propio (``execution.ledger``), precios de IBKR, pico y equity de
-  inicio de día UTC (primer ``state`` de cada día). ``kill_switch_active`` = copia de ``configure`` O sistema
+  inicio de día UTC (último ``state`` anterior, si es de hace 4 días o menos).
+  ``kill_switch_active`` = copia de ``configure`` O sistema
   detenido por descuadre, para que ``risk/`` bloquee entradas nuevas y deje cerrar.
 - ``configure`` solo fija capital asignado y copia del kill-switch (no mueve cash).
 
@@ -27,7 +28,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from core.config import load_config
 from core.contracts import AssetClass, Direction, Fill, Instrument, PortfolioState, Position, RiskDecision, RiskVerdict
@@ -49,6 +50,8 @@ from execution.ibkr_client import (
 from execution.ledger import Ledger, OrderRecord, PendingFill
 from execution.settings import IbkrSettings
 from risk.quantity import QuantityRules
+
+DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día si no es más viejo (fin de semana)
 
 log = logging.getLogger(__name__)
 
@@ -336,8 +339,14 @@ class IbkrBroker:
         equity = ledger.cash + sum(p.quantity * p.last_price for p in positions)
         day = now.astimezone(UTC).date().isoformat()
         if ledger.day != day or ledger.day_start_equity is None:
+            # Base del día = equity del último state anterior (con un solo state diario, usar el primero del día
+            # dejaría la pérdida diaria siempre en 0), salvo que sea de hace más de DAY_START_MAX_GAP (parada larga:
+            # esa pérdida no es de hoy). Sin state anterior reciente: la de ahora.
+            last_at = ledger.last_state_at
+            recent = last_at is not None and now - last_at <= DAY_START_MAX_GAP
             ledger.day = day
-            ledger.day_start_equity = equity
+            ledger.day_start_equity = ledger.last_equity if recent and ledger.last_equity is not None else equity
+        ledger.last_equity = equity
         ledger.peak_equity = equity if ledger.peak_equity is None else max(ledger.peak_equity, equity)
         ledger.last_state_at = now
         self._save()
