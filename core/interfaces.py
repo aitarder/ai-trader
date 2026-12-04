@@ -88,8 +88,9 @@ class Broker(Protocol):
       dos veces). ``Fill.filled_at`` = ``timestamp`` de la vela de ejecución.
     - El sentido sale de ``verdict.proposal.direction``; FLAT cierra toda la posición. BLOCK no hace nada.
     - ``configure`` lo llama el motor (S5) para fijar capital asignado y copia del kill-switch, que ``state`` devuelve.
-    - "Equity de inicio de día" = equity del último ``state`` del día UTC anterior (si no lo hay, la del primer
-      ``state``). Así la pérdida de un día incluye el gap y la sesión aunque solo haya un ``state`` diario.
+    - "Equity de inicio de día" = equity del último ``state`` anterior al día UTC nuevo, si fue hace 4 días o menos
+      (fin de semana o festivo); si no (primer ``state`` o parada larga), la del primer ``state`` del día. Así la
+      pérdida de un día incluye el gap y la sesión aunque solo haya un ``state`` diario.
     """
 
     def submit(self, verdict: RiskVerdict, now: datetime) -> None: ...

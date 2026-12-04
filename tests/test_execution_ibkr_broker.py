@@ -591,6 +591,17 @@ def test_inicio_de_dia_es_el_ultimo_state_del_dia_anterior() -> None:
     assert s2.daily_loss == pytest.approx(300.0 / s2.allocated_capital)
 
 
+def test_tras_una_parada_larga_la_base_del_dia_es_la_equity_actual() -> None:
+    broker, client = make_broker()
+    buy_filled(broker, client, qty=10, price=100.0, commission=1.0)
+    client.prices[SPY_C.key] = 110.0
+    broker.state(T1)
+    client.prices[SPY_C.key] = 80.0
+    s2 = broker.state(T1 + timedelta(days=21))  # tres semanas apagado
+    assert s2.day_start_equity == pytest.approx(s2.equity)
+    assert s2.daily_loss == 0.0
+
+
 def test_el_libro_guarda_la_ultima_equity() -> None:
     from execution.ledger import Ledger
 

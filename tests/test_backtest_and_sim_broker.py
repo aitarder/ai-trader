@@ -464,9 +464,9 @@ def test_la_perdida_diaria_bloquea_entradas_en_el_riesgo_real() -> None:
     from risk.costs import CostModel
     from risk.limits import load_risk_limits
     from risk.risk_engine import RiskEngine
-    from tests.helpers_backtest_and_sim import verdict as make_verdict
 
-    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (80.0, 79.0)])
+    # 50 × (100 → 94) = −300 (−3 %): pasa del 2 % diario pero no llega al 10 % de drawdown
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (95.0, 94.0)])
     broker, _, _ = make({AAPL: bars})
     broker.state(at(0))
     broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
@@ -474,11 +474,26 @@ def test_la_perdida_diaria_bloquea_entradas_en_el_riesgo_real() -> None:
     broker.state(at(1))
     broker.fills(at(2))
     state = broker.state(at(2))
-    proposal = make_verdict(MSFT, Direction.LONG, 1, now=at(2)).proposal
+    proposal = verdict(MSFT, Direction.LONG, 1, now=at(2)).proposal
     risk = RiskEngine(load_risk_limits(), CostModel.from_config())
     result = risk.evaluate(proposal, state, 100.0, at(2))
     assert result.decision is RiskDecision.BLOCK
     assert result.checks["daily_loss"]
+    assert not result.checks["drawdown"] and not result.checks["kill_switch"]
+
+
+def test_tras_una_parada_larga_la_perdida_no_cuenta_como_del_dia() -> None:
+    bars = series(AAPL, [(100.0, 100.0)] * 2 + [(90.0, 90.0)] * 9)
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    broker.state(at(1))
+    broker.fills(at(10))
+    late = broker.state(at(10))  # 9 días sin state: la caída no es de hoy
+    assert late.day_start_equity == late.equity
+    weekend = broker.state(at(10) + 3 * DAY)  # hueco de 3 días (fin de semana): sí cuenta
+    assert weekend.day_start_equity == late.equity
 
 
 def test_dia_utc_aunque_now_llegue_en_otra_zona() -> None:
