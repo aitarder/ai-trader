@@ -34,3 +34,39 @@ walk_forward:
   purge_days: 30       # horizonte máximo de una operación/etiqueta: no se entrena con datos cuyo resultado cae en la prueba
   embargo_days: null   # hueco extra entre entrenamiento y prueba; null = el embargo de config/data (splits)
   anchored: false      # false = ventana móvil; true = el entrenamiento empieza siempre al principio
+
+# ---------------------------------------------------------------------------------------------------------------
+# Bloque C6 (validation/advanced.py): CPCV, probabilidad de sobreajuste, registro de pruebas y robustez.
+# PROVISIONAL: todos los umbrales los deciden Carlos y Sebastián. Son puntos de partida de la literatura
+# (López de Prado 2018; Bailey et al. 2017), no valores optimizados.
+advanced:
+  # Registro de TODAS las pruebas (JSON Lines, solo crece). Ruta relativa a la raíz del repo; var/ no se sube.
+  registry_path: var/validation/trials.jsonl
+  # false = el Sharpe deflactado cuenta las pruebas de la propia estrategia; true = de todas (más exigente).
+  deflate_all_strategies: false
+  # Filtros obligatorios: si uno obligatorio no se ha hecho, el informe suspende (nunca se aprueba por falta de datos).
+  require:
+    cpcv_paths: true
+    pbo: true
+    robustness_plateau: true
+    mc_drawdown: true
+  cpcv:
+    n_groups: 6               # N grupos contiguos; con k = 2 → 15 particiones y 5 caminos (ejemplo de López de Prado)
+    k_test: 2                 # grupos de prueba por partición
+    embargo_days: null        # null = el embargo de config/data (splits)
+    min_positive_paths: 0.6   # fracción mínima de caminos con Sharpe > 0
+  pbo:
+    n_groups: 10              # par; se prueba con la mitad → C(10, 5) = 252 particiones (16 → 12 870: muy lento en Python puro)
+    max_pbo: 0.2              # probabilidad de sobreajuste máxima
+  robustness:
+    steps: [-0.2, -0.1, 0.1, 0.2]  # cambios relativos de cada parámetro por separado
+    n_joint: 20               # combinaciones moviendo todos los parámetros a la vez dentro de ±max_change
+    max_change: 0.2           # ±20 %
+    max_drop: 0.3             # una variante está bien si conserva >= 70 % de la puntuación base
+    min_fraction_ok: 0.9      # fracción mínima de variantes bien para hablar de meseta
+    seed: 42
+  monte_carlo:
+    n_sims: 2000              # órdenes simulados de las operaciones
+    seed: 42
+    method: permutation       # permutation (mismas operaciones, otro orden) o bootstrap (con reemplazo)
+    max_drawdown_p95: 0.25    # drawdown máximo tolerado en el percentil 95 (igual que thresholds.max_drawdown)
