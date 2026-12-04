@@ -36,7 +36,7 @@ class IngestReport:
         lines = [
             f"{self.instrument.symbol} ({self.source}) descargado {self.retrieved_at.isoformat(timespec='seconds')}",
             f"  recibidas {c.received} · válidas {c.kept} · inválidas {c.dropped_invalid} · "
-            f"sin cerrar {c.dropped_unclosed} · duplicadas {c.dropped_duplicates} "
+            f"sin cerrar o sin cierre definitivo {c.dropped_unclosed} · duplicadas {c.dropped_duplicates} "
             f"({c.conflicting_duplicates} distintas)",
             f"  guardadas nuevas {w.added} · ya existían {w.unchanged} · conflictos con lo guardado {w.conflicts}",
         ]
@@ -58,7 +58,11 @@ def ingest(
     *,
     retrieved_at: datetime | None = None,
 ) -> IngestReport:
-    """Descarga ``[start, end]``, limpia, fecha y guarda. ``retrieved_at`` es el momento de la descarga."""
+    """Descarga ``[start, end]``, limpia, fecha y guarda. ``retrieved_at`` es el momento de la descarga.
+
+    La vela del día solo se guarda si se descarga después de su ``available_at`` (cierre + retraso del tipo de
+    activo): una descarga a las 16:05 de Nueva York no trae aún la vela de hoy; aparecerá en la siguiente.
+    """
     if retrieved_at is None:
         retrieved_at = datetime.now(UTC)
     raw = source.fetch(instrument, start, end)
