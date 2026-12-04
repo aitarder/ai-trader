@@ -6,7 +6,8 @@ Dos piezas:
   se conocía en su momento. El formato en disco lo decide un *backend* (memoria para tests, Parquet para uso real).
 - ``PointInTimeReader``: la ÚNICA forma prevista de leer velas para investigar o simular. Exige un ``as_of``
   (el "ahora" de la simulación), da error si se pide un rango que termina después de ``as_of`` y nunca
-  devuelve velas con ``available_at > as_of``.
+  devuelve velas con ``available_at > as_of``. Con ``adjusted=True`` aplica splits y dividendos conocidos en
+  ``as_of`` (``data/corporate_actions.py``).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
+from data.corporate_actions import ADJUSTABLE_CLASSES, CorporateActionSource, adjust_bars, applicable_actions
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,16 +198,45 @@ class BarStore:
 
 
 class PointInTimeReader:
-    """Lectura con reloj: solo devuelve lo que se conocía en ``as_of``."""
+    """Lectura con reloj: solo devuelve lo que se conocía en ``as_of``.
 
-    def __init__(self, store: BarStore) -> None:
+    ``adjusted=False`` (por defecto): precios reales, sin ajustar. Es lo que debe usar el broker/simulador para
+    ejecutar y valorar posiciones.
+    ``adjusted=True``: precios ajustados por splits y dividendos con la información conocida en ``as_of``
+    (necesita ``actions``). Es lo que deben ver estrategias y director: sin esto un split parece un desplome.
+    La vela más reciente sale con su precio real; solo cambian las anteriores a cada ex-date (detalles y la única
+    excepción en ``data/corporate_actions.py``).
+    """
+
+    def __init__(
+        self, store: BarStore, *, adjusted: bool = False, actions: CorporateActionSource | None = None
+    ) -> None:
+        if adjusted and actions is None:
+            raise ValueError("adjusted=True necesita una fuente de acciones corporativas (actions)")
+        if not adjusted and actions is not None:
+            raise ValueError("se han pasado acciones corporativas con adjusted=False: no se aplicarían")
         self._store = store
+        self._adjusted = adjusted
+        self._actions = actions
+
+    @property
+    def adjusted(self) -> bool:
+        """True si este lector devuelve precios ajustados."""
+        return self._adjusted
+
+    def _known(self, instrument: Instrument, as_of: datetime) -> list[Bar]:
+        """Velas conocidas en ``as_of`` (ordenadas por cierre), ajustadas si toca."""
+        known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
+        if self._actions is None or instrument.asset_class not in ADJUSTABLE_CLASSES:
+            return known
+        return adjust_bars(known, applicable_actions(self._actions, instrument, as_of=as_of))
 
     def bars(self, instrument: Instrument, start: datetime, end: datetime, *, as_of: datetime) -> list[Bar]:
         """Velas con cierre en ``[start, end]`` y ``available_at <= as_of``, ordenadas por cierre.
 
         Lanza ``LookAheadError`` si ``end > as_of``: pedir datos posteriores al "ahora" es un error de
-        programación, no algo que se deba ignorar en silencio.
+        programación, no algo que se deba ignorar en silencio. Con ``adjusted=True`` el ajuste usa lo conocido
+        en ``as_of`` (no en ``end``).
         """
         for name, value in (("start", start), ("end", end), ("as_of", as_of)):
             if value.tzinfo is None:
@@ -214,11 +245,12 @@ class PointInTimeReader:
             raise ValueError("start no puede ser posterior a end")
         if end > as_of:
             raise LookAheadError(f"se piden velas hasta {end.isoformat()} pero el ahora es {as_of.isoformat()}")
-        return [b for b in self._store._all_bars(instrument) if start <= b.timestamp <= end and b.available_at <= as_of]
+        return [b for b in self._known(instrument, as_of) if start <= b.timestamp <= end]
 
     def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
         """Las ``count`` últimas velas conocidas en ``as_of`` (para alimentar a las estrategias)."""
         if count <= 0:
             raise ValueError("count debe ser positivo")
-        known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
-        return known[-count:]
+        if as_of.tzinfo is None:
+            raise ValueError("as_of debe llevar zona horaria")
+        return self._known(instrument, as_of)[-count:]
