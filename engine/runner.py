@@ -428,6 +428,7 @@ class Engine:
                 price=last.close,
                 stop_distance=proposal.stop_distance,
             )
+            self._save()  # enviada = pendiente también en disco: tras un corte no se reenvía
         record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
         self.journal.record(record)
         return record
