@@ -2,6 +2,50 @@
 
 **Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S4 (ver `docs/TAREAS.md`)
 
-Conexión con IBKR (Kraken opcional), estado de órdenes y reconciliación.
+Conexión con IBKR en **paper**: `IbkrBroker` cumple `core.interfaces.Broker` igual que el simulador (S3).
 
-Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUITECTURA.md`.
+| Archivo | Qué hace |
+| --- | --- |
+| `ibkr_broker.py` | `IbkrBroker`: envía órdenes, convierte ejecuciones en `Fill`, estado de la cuenta, reconciliación |
+| `ibkr_client.py` | Tipos neutros y `IbkrClient` (Protocol): lo único que el broker sabe de IBKR |
+| `ib_async_client.py` | Cliente real sobre `ib_async` (`pip install -e ".[ibkr]"`) |
+| `ledger.py` | Libro propio del sistema (cash, posiciones, órdenes, ejecuciones vistas) guardado en JSON |
+| `settings.py` | `.env` (host, puerto, client id, cuenta) + `config/execution.example.yaml` |
+
+## Cómo se usa
+
+```python
+from datetime import UTC, datetime
+from execution.ib_async_client import IbAsyncClient
+from execution.ibkr_broker import IbkrBroker
+from risk.costs import CostModel   # cualquier CostEstimator
+
+broker = IbkrBroker(IbAsyncClient(), CostModel(...))   # lee .env y config/execution.example.yaml
+broker.configure(allocated_capital=10_000, kill_switch_active=False)
+broker.connect(datetime.now(UTC))                       # comprueba cuenta paper y reconcilia
+```
+
+Requisitos: TWS o IB Gateway abierto con la cuenta **paper**, API activada (puerto 7497 TWS / 4002 Gateway) y
+una cuenta paper dedicada al sistema (cualquier posición que no venga de nuestras órdenes es un descuadre).
+
+## Reglas importantes
+
+- **Solo paper**: puertos 7496/4001 y cuentas que no empiecen por `DU`/`DF` se rechazan.
+- **Libro propio**: el cash empieza en `initial_cash` (o `allocated_capital` de `risk_limits`) y solo cambia con
+  ejecuciones reales de nuestras órdenes. No se usa el saldo de la cuenta paper (~1 M$ diluiría el drawdown).
+- **Costes**: `Fill.price` es el precio real (ya lleva spread y slippage reales); `Fill.costs` es la comisión
+  real de IBKR. Si no llega en `commission_timeout_s`, se usa el `CostEstimator`.
+- **Reconciliación**: al arrancar, un descuadre de posiciones impide operar (`ReconciliationError`) hasta que una
+  persona llame a `adopt_broker_positions(now, motivo)`. En marcha, un descuadre que se repite (o una corrección de
+  ejecución de IBKR) **detiene** el sistema: no abre nada nuevo, sí deja cerrar, y `state().kill_switch_active`
+  vale True para que `risk/` bloquee entradas. La detención se guarda y sobrevive a reinicios.
+- **Sin duplicados**: cada orden lleva `orderRef` único guardado ANTES de enviarla; cada ejecución se cuenta una
+  vez por `execId`; no se envía una entrada si ya hay una orden viva en el activo.
+- **FLAT nunca se descarta**: si hay entradas vivas, las cancela y cierra lo que haya cuando IBKR lo confirme.
+  `configure(kill_switch_active=True)` cancela las entradas vivas (no los cierres).
+- **Cripto**: IBKR no acepta compras a mercado por cantidad, así que va como LMT IOC con límite = último precio
+  ± `crypto_limit_slippage`. Si no se ejecuta, no hay posición (el motor lo verá en el siguiente paso).
+- **No soportado en v1** (lanza `UnsupportedInstrumentError`): índices (opéralos vía ETF), futuros, forex y
+  activos en otra divisa que `base_currency`.
+- `now` debe ser la hora real (UTC) cuando se opera contra IBKR: decide el día de `day_start_equity` y el plazo de
+  la comisión.

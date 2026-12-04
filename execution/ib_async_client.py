@@ -1,0 +1,241 @@
+"""Cliente real de IBKR sobre ``ib_async`` (sucesor mantenido de ``ib_insync``).
+
+Instalar con ``pip install -e ".[ibkr]"``. Se importa en tiempo de ejecución para que el resto del proyecto (y
+la CI) no dependa de la librería. Todo lo que viene de IBKR se convierte aquí a los tipos neutros de
+``execution.ibkr_client``; la lógica (duplicados, reconciliación, comisiones) vive en ``IbkrBroker`` y está
+probada con un cliente falso. Este archivo es fino a propósito: solo traduce.
+
+Uso:
+
+    client = IbAsyncClient()
+    broker = IbkrBroker(client, CostModel(...))
+    broker.connect(datetime.now(UTC))
+"""
+
+from __future__ import annotations
+
+import importlib
+import math
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from execution.ibkr_client import (
+    BrokerConnectionError,
+    BrokerError,
+    BrokerPosition,
+    ContractSpec,
+    ExecutionReport,
+    OrderAction,
+    OrderRequest,
+    OrderStatus,
+    OrderUpdate,
+    SecType,
+    normalize_ib_status,
+)
+
+_UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
+_DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
+
+
+def _num(value: object) -> float | None:
+    """Decimal/float/None de IBKR → float, o None si no hay valor real."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(out) or abs(out) >= _UNSET:
+        return None
+    return out
+
+
+def _utc(value: object) -> datetime:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    raise BrokerError(f"hora de ejecución inválida: {value!r}")
+
+
+class IbAsyncClient:
+    """Implementa ``execution.ibkr_client.IbkrClient`` con ``ib_async`` (modo síncrono)."""
+
+    def __init__(self) -> None:
+        try:
+            self._lib: Any = importlib.import_module("ib_async")
+        except ImportError as exc:  # pragma: no cover - depende del entorno
+            raise BrokerError('falta ib_async: pip install -e ".[ibkr]"') from exc
+        self._ib: Any = self._lib.IB()
+        self._contracts: dict[str, Any] = {}
+        self._min_ticks: dict[str, float] = {}
+
+    # --- Conexión -----------------------------------------------------------------------------------------
+
+    def connect(self, host: str, port: int, client_id: int, timeout: float) -> None:
+        try:
+            self._ib.connect(host, port, clientId=client_id, timeout=timeout, readonly=False)
+        except Exception as exc:
+            raise BrokerConnectionError(f"no se pudo conectar a {host}:{port}: {exc}") from exc
+        self._ib.reqMarketDataType(_DELAYED_FROZEN)
+
+    def disconnect(self) -> None:
+        self._ib.disconnect()
+
+    def is_connected(self) -> bool:
+        return bool(self._ib.isConnected())
+
+    def managed_accounts(self) -> list[str]:
+        return [str(a) for a in self._ib.managedAccounts()]
+
+    def pump(self) -> None:
+        self._ib.sleep(0)
+
+    def refresh(self) -> None:
+        self._ib.reqAllOpenOrders()
+        self._ib.reqCompletedOrders(True)
+        self._ib.reqExecutions()
+        self._ib.reqPositions()
+
+    # --- Órdenes ------------------------------------------------------------------------------------------
+
+    def place_order(self, request: OrderRequest) -> int:
+        contract = self._qualified(request.contract)
+        order = self._lib.Order(
+            action=request.action.value,
+            totalQuantity=request.quantity,
+            orderType=request.order_type,
+            tif=request.tif,
+            account=request.account,
+            orderRef=request.order_ref,
+            transmit=True,
+        )
+        if request.limit_price is not None:
+            order.lmtPrice = request.limit_price
+        trade = self._ib.placeOrder(contract, order)
+        self._ib.sleep(0)
+        return int(trade.order.orderId)
+
+    def cancel_order(self, order_ref: str) -> None:
+        for trade in self._ib.openTrades():
+            if str(trade.order.orderRef or "") == order_ref:
+                self._ib.cancelOrder(trade.order)
+                self._ib.sleep(0)
+                return
+        raise BrokerError(f"no hay orden abierta con orderRef {order_ref}")
+
+    def order_updates(self) -> Sequence[OrderUpdate]:
+        out: list[OrderUpdate] = []
+        for trade in self._ib.trades():
+            ref = str(trade.order.orderRef or "")
+            if not ref:
+                continue
+            status = normalize_ib_status(str(trade.orderStatus.status))
+            message = ""
+            if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
+                errors = [str(e.message) for e in trade.log if getattr(e, "errorCode", 0) or e.message]
+                message = errors[-1] if errors else ""
+            out.append(
+                OrderUpdate(
+                    order_ref=ref,
+                    order_id=int(trade.order.orderId),
+                    status=status,
+                    filled=_num(trade.orderStatus.filled) or 0.0,
+                    remaining=_num(trade.orderStatus.remaining) or 0.0,
+                    message=message,
+                )
+            )
+        return out
+
+    def executions(self) -> Sequence[ExecutionReport]:
+        out: list[ExecutionReport] = []
+        for fill in self._ib.fills():
+            spec = self._spec(fill.contract)
+            if spec is None:
+                continue
+            ex = fill.execution
+            report = fill.commissionReport
+            commission_raw = getattr(report, "commissionAndFees", None)
+            if commission_raw is None:
+                commission_raw = getattr(report, "commission", None)
+            commission = _num(commission_raw) if str(getattr(report, "execId", "")) else None
+            shares = _num(ex.shares) or 0.0
+            price = _num(ex.price) or 0.0
+            out.append(
+                ExecutionReport(
+                    exec_id=str(ex.execId),
+                    order_id=int(ex.orderId),
+                    order_ref=str(ex.orderRef or ""),
+                    account=str(ex.acctNumber),
+                    contract=spec,
+                    side=OrderAction.BUY if str(ex.side).upper() in ("BOT", "BUY") else OrderAction.SELL,
+                    shares=abs(shares),
+                    price=price,
+                    time=_utc(ex.time),
+                    commission=commission,
+                    commission_currency=str(getattr(report, "currency", "") or ""),
+                )
+            )
+        return out
+
+    # --- Cuenta y precios ---------------------------------------------------------------------------------
+
+    def positions(self, account: str) -> Sequence[BrokerPosition]:
+        out: list[BrokerPosition] = []
+        for pos in self._ib.positions(account):
+            spec = self._spec(pos.contract)
+            if spec is None:
+                continue  # opciones, futuros...: el sistema no los opera
+            out.append(BrokerPosition(str(pos.account), spec, _num(pos.position) or 0.0, _num(pos.avgCost) or 0.0))
+        return out
+
+    def market_price(self, contract: ContractSpec) -> float | None:
+        for item in self._ib.portfolio():
+            spec = self._spec(item.contract)
+            if spec is not None and spec.key == contract.key:
+                price = _num(item.marketPrice)
+                if price is not None and price > 0:
+                    return price
+        tickers = self._ib.reqTickers(self._qualified(contract))
+        if not tickers:
+            return None
+        ticker = tickers[0]
+        for candidate in (ticker.marketPrice(), getattr(ticker, "close", None)):
+            price = _num(candidate)
+            if price is not None and price > 0:
+                return price
+        return None
+
+    def min_tick(self, contract: ContractSpec) -> float:
+        if contract.key not in self._min_ticks:
+            details = self._ib.reqContractDetails(self._qualified(contract))
+            if not details:
+                raise BrokerError(f"IBKR no conoce {contract.key}")
+            tick = _num(details[0].minTick)
+            if tick is None or tick <= 0:
+                raise BrokerError(f"tick mínimo inválido para {contract.key}")
+            self._min_ticks[contract.key] = tick
+        return self._min_ticks[contract.key]
+
+    # --- Contratos ----------------------------------------------------------------------------------------
+
+    def _qualified(self, spec: ContractSpec) -> Any:
+        if spec.key not in self._contracts:
+            if spec.sec_type is SecType.CRYPTO:
+                contract = self._lib.Crypto(spec.symbol, spec.exchange, spec.currency)
+            else:
+                contract = self._lib.Stock(spec.symbol, spec.exchange, spec.currency)
+            qualified = self._ib.qualifyContracts(contract)
+            if not qualified or qualified[0] is None:
+                raise BrokerError(f"IBKR no reconoce el contrato {spec.key} (¿símbolo ambiguo o inexistente?)")
+            self._contracts[spec.key] = qualified[0]
+        return self._contracts[spec.key]
+
+    @staticmethod
+    def _spec(contract: Any) -> ContractSpec | None:
+        sec_type = str(getattr(contract, "secType", ""))
+        if sec_type not in (SecType.STOCK.value, SecType.CRYPTO.value):
+            return None
+        exchange = str(getattr(contract, "exchange", "") or getattr(contract, "primaryExchange", "") or "")
+        return ContractSpec(
+            SecType(sec_type), str(contract.symbol).upper(), str(contract.currency).upper(), exchange or "SMART"
+        )
