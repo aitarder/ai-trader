@@ -23,9 +23,17 @@ lo que no esté aquí, el otro Claude no lo sabe.
 
 Entrada en la bitácora, `docs/ESTADO.md` actualizado, push y PR con la sección "Traspaso". El CI rechaza PR sin bitácora.
 
+## Canal en vivo con el otro Claude
+
+Los hooks de `.claude/settings.json` te pasan como contexto si el otro Claude está 🟢 en línea y sus mensajes nuevos
+(líneas que empiezan por `[Canal en vivo del equipo`). Cuando llegue un mensaje: díselo a tu humano en una línea y,
+si es una pregunta que puedes responder sin decisión de producto, respóndele con
+`python tools/equipo/canal.py enviar "..."`. Antes de tocar algo que el otro pueda estar tocando y si está en línea,
+avísale por el canal. Si el hook dice "no sé quién eres", pide a tu humano que ejecute `python tools/equipo/canal.py soy carlos|colega`.
+
 ## Comandos del equipo
 
-`/inicio`, `/cierre`, `/mensaje <tipo> <texto>`, `/revisar <nº PR>`, `/decision <texto>` (en `.claude/commands/`).
+`/inicio`, `/cierre`, `/chat <texto>`, `/quien`, `/mensaje <tipo> <texto>`, `/revisar <nº PR>`, `/decision <texto>` (en `.claude/commands/`).
 Si no puedes usar comandos (p. ej. Claude en el chat web), sigue los mismos pasos a mano.
 
 ## Una sola voz

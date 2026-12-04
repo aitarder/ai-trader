@@ -17,6 +17,7 @@ que tiene la última palabra sobre cada operación. Proyecto privado de Carlos y
 | Aprender el día a día con Git y PR | [`docs/FLUJO_DE_TRABAJO.md`](docs/FLUJO_DE_TRABAJO.md) |
 | Incorporarte al proyecto (colega) | [`docs/ONBOARDING_COLEGA.md`](docs/ONBOARDING_COLEGA.md) |
 | Cómo se comunican los dos Claude | [`docs/equipo/PROTOCOLO.md`](docs/equipo/PROTOCOLO.md) |
+| Hablar en directo con el otro Claude | `/chat`, `/quien` (Issue #3, ver protocolo) |
 | Qué se hizo en cada sesión | [`docs/equipo/BITACORA.md`](docs/equipo/BITACORA.md) |
 | Reglas para Claude | [`CLAUDE.md`](CLAUDE.md) |
 

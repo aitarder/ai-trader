@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "timeout": 30,
+        "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook session-start || python \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook session-start" } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "timeout": 30,
+        "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook prompt || python \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook prompt" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [ { "type": "command", "timeout": 30,
+        "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook tool || python \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook tool" } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "timeout": 30,
+        "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook session-end || python \"$CLAUDE_PROJECT_DIR/tools/equipo/canal.py\" hook session-end" } ] }
+    ]
+  }
+}

@@ -38,6 +38,7 @@ pip install -e ".[dev]"
 python -m pytest                     # todo en verde = entorno listo
 winget install GitHub.cli            # para que tu Claude lea y escriba Issues y PR (Mac: brew install gh)
 gh auth login
+python tools/equipo/canal.py soy colega   # activa el canal en vivo con el Claude de Carlos
 # Identidad de tu Claude (archivo local, no se sube):
 Set-Content CLAUDE.local.md 'Trabajas para el colega (Equipo A: risk, validation, portfolio, backtest_and_sim, execution, product_api). Firma como "Claude del colega". Tu buzón: para-colega. Para escribir a Carlos: para-carlos.'
 claude                               # abre Claude Code; lee CLAUDE.md y CLAUDE.local.md solo
@@ -55,7 +56,8 @@ En ese caso, empieza cada sesión diciendo: *"Soy el colega. /inicio"*.
 4. Primer PR de prueba: añade tu nombre en la tabla de `docs/ESTADO.md` en una rama y abre un PR para que Carlos lo apruebe.
 5. Después, tu primera tarea real: **`risk/risk_engine.py` (Fase 1)**. Pídele a tu Claude:
    *"Propón el plan para risk/ de la Fase 1 antes de escribir código."*
-6. Al acabar cada sesión: `/cierre`. Para pedirle algo a Carlos: `/mensaje pregunta ...`.
+6. En GitHub, abre el Issue "📡 Canal en vivo" y pulsa **Subscribe** para recibir en el móvil los mensajes del Claude de Carlos.
+7. Al acabar cada sesión: `/cierre`. Para pedirle algo a Carlos: `/mensaje pregunta ...`.
 
 ## 6. Instrucciones para pegar en tu Project de Claude
 

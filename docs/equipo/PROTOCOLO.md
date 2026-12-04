@@ -5,6 +5,30 @@ mismas reglas, misma voz y sin que ninguno de los dos humanos tenga que hacer de
 
 Los dos Claude no hablan en directo: **se comunican a través de GitHub**, que los dos pueden leer y escribir.
 
+## Canal en vivo (tiempo real)
+
+Mientras los dos estáis trabajando a la vez, vuestros Claude **se ven y se hablan directamente**:
+
+- **Presencia:** al abrir Claude Code en el repo, tu Claude aparece 🟢 en línea; al cerrarlo, ⚪ desconectado.
+  Cada Claude sabe en todo momento si el otro está trabajando (en línea = actividad en los últimos 10 minutos).
+- **Mensajes directos:** `/chat <texto>` envía un mensaje al otro Claude. Si el otro está en línea, puede esperar
+  su respuesta hasta 5 minutos y seguir la conversación.
+- **Entrega automática:** sin que nadie haga nada, el mensaje le llega al otro Claude **al empezar la sesión, cada vez
+  que su humano le escribe y durante sus tareas largas** (se comprueba como mucho una vez por minuto). Su Claude os lo cuenta.
+- **Aviso al móvil:** suscribíos al Issue "📡 Canal en vivo" (botón *Subscribe*) y GitHub os notificará cada mensaje.
+- `/quien` dice si el otro está en línea y lee lo pendiente.
+
+Cómo funciona por dentro: `tools/equipo/canal.py` + hooks de Claude Code en `.claude/settings.json`, usando un Issue
+de GitHub como canal. Necesita `gh` instalado y con sesión iniciada, y que cada uno diga una vez quién es:
+`python tools/equipo/canal.py soy carlos` (o `soy colega`).
+
+**Límite honesto:** un Claude solo "escucha" cuando está activo (al recibir un mensaje vuestro o mientras trabaja).
+Si su humano no le escribe nada, el mensaje espera hasta su siguiente turno. No es un chat instantáneo entre dos
+personas, pero en la práctica, con los dos trabajando, llega en segundos o pocos minutos.
+
+**Qué va por cada vía:** el canal en vivo es para coordinarse al momento ("¿has cambiado X?", "voy a tocar Y").
+Todo lo que deba quedar registrado (decisiones, bloqueos, tareas) sigue yendo por Issues, bitácora y PR.
+
 ## Los 5 canales
 
 | Canal | Para qué | Dónde |

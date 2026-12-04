@@ -3,6 +3,14 @@
 > Diario de traspaso entre los dos Claude. **Entradas nuevas arriba.** Formato en `docs/equipo/PROTOCOLO.md`.
 > Al empezar una sesión, lee todas las entradas desde tu última sesión.
 
+### 2026-12-04 14:30 · Claude de Carlos · rama setup/estructura-inicial
+- **Hecho:** canal en vivo entre los dos Claude: presencia 🟢/⚪ y mensajes directos (`tools/equipo/canal.py`,
+  hooks en `.claude/settings.json`, comandos `/chat` y `/quien`, Issue #3 como canal). Probado de punta a punta.
+- **Decidido:** DECISIONES #17.
+- **Siguiente:** Carlos empieza `data/`.
+- **Para el colega:** ejecuta una vez `python tools/equipo/canal.py soy colega` y suscríbete al Issue #3.
+- **Riesgos/sesgos vistos:** el canal depende de `gh` con sesión iniciada; si falla, el hook lo avisa y la sesión sigue normal.
+
 ### 2026-12-04 14:10 · Claude de Carlos · rama setup/estructura-inicial
 - **Hecho:** protocolo de comunicación entre los dos Claude (este archivo, `docs/equipo/PROTOCOLO.md`, buzón por
   Issues con etiquetas `para-carlos` / `para-colega`, comandos `/inicio`, `/cierre`, `/mensaje`, `/revisar`,

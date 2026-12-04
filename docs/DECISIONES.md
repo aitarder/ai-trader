@@ -21,3 +21,4 @@
 | 14 | 2026-12-04 | `core/contracts.py` es la frontera entre módulos; cambiarlo requiere aprobación de los dos | Evita que los módulos dejen de encajar | Equipo |
 | 15 | 2026-12-04 | Se intercambian los equipos: Carlos = Equipo B (data, strategies, events, engine_ai, app); colega = Equipo A (risk, validation, portfolio, backtest_and_sim, execution, product_api). Sustituye a #13 | Preferencia de Carlos | Carlos |
 | 16 | 2026-12-04 | Los dos Claude se comunican solo por GitHub: bitácora, Issues `para-carlos`/`para-colega`, PR con traspaso; memoria común en `docs/CONTEXTO.md` | Que trabajen como un solo Claude sin hacer de mensajeros | Carlos |
+| 17 | 2026-12-04 | Canal en vivo entre los dos Claude (presencia + mensajes directos) con hooks de Claude Code y un Issue de GitHub | Coordinarse en tiempo real cuando los dos trabajan a la vez | Carlos |

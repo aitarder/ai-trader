@@ -30,3 +30,6 @@ app/src-tauri/target/
 # Identidad local de cada Claude (no se sube)
 CLAUDE.local.md
 .claude/settings.local.json
+
+# Estado local del canal en vivo (identidad y mensajes leídos)
+.equipo/
