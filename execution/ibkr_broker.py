@@ -1,0 +1,707 @@
+"""``IbkrBroker``: cumple ``core.interfaces.Broker`` contra la cuenta PAPER de IBKR (TWS/Gateway).
+
+Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
+
+- ``submit`` ENVÍA la orden (acciones/ETF a mercado DAY; cripto LMT IOC "marcable", ver config) y no devuelve
+  nada. BLOCK no hace nada. FLAT cierra la posición que tiene el libro (si no hay, no hace nada). Abrir en contra
+  de una posición, una orden con otra aún viva en el mismo activo o una entrada con el sistema detenido se
+  ignoran con aviso en el log (el riesgo ya debería haberlas bloqueado: esto es una segunda barrera).
+- ``fills(now)`` devuelve las ejecuciones de NUESTRAS órdenes desde la última llamada. ``Fill.price`` = precio
+  real de IBKR (ya incluye spread y slippage reales) y ``Fill.costs`` = comisión real de IBKR; solo si no llega
+  en ``commission_timeout_s`` se usa ``CostEstimator.estimate``. Así no se cuentan costes dos veces.
+  ``Fill.filled_at`` = hora real de la ejecución.
+- ``state(now)``: cash y posiciones del libro propio (``execution.ledger``), precios de IBKR, pico y equity de
+  inicio de día UTC (primer ``state`` de cada día). ``kill_switch_active`` = copia de ``configure`` O sistema
+  detenido por descuadre, para que ``risk/`` bloquee entradas nuevas y deje cerrar.
+- ``configure`` solo fija capital asignado y copia del kill-switch (no mueve cash).
+
+Seguridad: rechaza puertos y cuentas de dinero real; reconcilia posiciones al arrancar (descuadre → no arranca,
+salvo ``on_startup_mismatch: adopt``) y tras cada reconexión; nunca reenvía una orden por su cuenta; las
+ejecuciones se cuentan una sola vez (por ``execId``) aunque IBKR las repita al reconectar.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from core.config import load_config
+from core.contracts import AssetClass, Direction, Fill, Instrument, PortfolioState, Position, RiskDecision, RiskVerdict
+from core.interfaces import CostEstimator
+from execution.ibkr_client import (
+    BrokerConnectionError,
+    BrokerError,
+    ContractSpec,
+    ExecutionReport,
+    IbkrClient,
+    LiveTradingRefusedError,
+    OrderAction,
+    OrderRequest,
+    OrderStatus,
+    SecType,
+    contract_to_instrument,
+    instrument_to_contract,
+)
+from execution.ledger import Ledger, OrderRecord, PendingFill
+from execution.settings import IbkrSettings
+
+log = logging.getLogger(__name__)
+
+# IBKR usa Double.MAX_VALUE como "sin valor" en comisiones y precios.
+_IB_UNSET = 1e300
+
+
+class ReconciliationError(BrokerError):
+    """Las posiciones del libro no cuadran con IBKR al arrancar: hace falta que una persona lo revise."""
+
+    def __init__(self, report: ReconciliationReport) -> None:
+        super().__init__(report.describe())
+        self.report = report
+
+
+@dataclass(frozen=True, slots=True)
+class PositionMismatch:
+    key: str
+    instrument: Instrument
+    contract: ContractSpec
+    ledger_quantity: float
+    broker_quantity: float
+    broker_avg_cost: float
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationReport:
+    checked_at: datetime
+    account: str
+    mismatches: tuple[PositionMismatch, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.mismatches
+
+    def describe(self) -> str:
+        if self.ok:
+            return f"posiciones cuadradas con IBKR ({self.account})"
+        parts = [f"{m.key}: libro {m.ledger_quantity:g} vs IBKR {m.broker_quantity:g}" for m in self.mismatches]
+        return f"descuadre de posiciones con IBKR ({self.account}): " + "; ".join(parts)
+
+
+def _valid_number(value: float | None) -> bool:
+    return value is not None and math.isfinite(value) and abs(value) < _IB_UNSET
+
+
+class IbkrBroker:
+    """Broker IBKR paper. Ver el docstring del módulo."""
+
+    def __init__(
+        self,
+        client: IbkrClient,
+        costs: CostEstimator,
+        settings: IbkrSettings | None = None,
+        *,
+        initial_cash: float | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._client = client
+        self._costs = costs
+        self._settings = settings if settings is not None else IbkrSettings.load()
+        self._sleep = sleep
+        self._ledger = Ledger.load(self._settings.ledger_path)
+        if self._ledger.cash is None:
+            cash = initial_cash if initial_cash is not None else float(load_config("risk_limits")["allocated_capital"])
+            if not (math.isfinite(cash) and cash > 0):
+                raise ValueError("el cash inicial debe ser positivo")
+            self._ledger.cash = cash
+            self._save()
+        self._allocated: float | None = None
+        self._kill_switch = False
+        self._account: str | None = None
+        self._ready = False  # conectado, cuenta comprobada y posiciones reconciliadas
+        self._ever_ready = False
+        self._mismatch_strikes = 0
+        self._foreign_execs: set[str] = set()
+        self.last_reconciliation: ReconciliationReport | None = None
+
+    # --- Broker -------------------------------------------------------------------------------------------
+
+    def configure(self, *, allocated_capital: float, kill_switch_active: bool) -> None:
+        if not (math.isfinite(allocated_capital) and allocated_capital > 0):
+            raise ValueError("allocated_capital debe ser positivo")
+        self._allocated = allocated_capital
+        self._kill_switch = kill_switch_active
+        if kill_switch_active and self._ready and self._client.is_connected():
+            for order in list(self._ledger.orders.values()):
+                if not order.status.is_terminal and not order.is_exit:
+                    self._request_cancel(order, "kill-switch activo")
+            self._save()
+
+    def submit(self, verdict: RiskVerdict, now: datetime) -> None:
+        _require_utc(now)
+        if verdict.decision is RiskDecision.BLOCK:
+            return
+        proposal = verdict.proposal
+        instrument = proposal.instrument
+        direction = proposal.direction
+        contract = self._contract(instrument)
+        self._ensure_ready(now)
+        self._sync(now)
+        if direction is not Direction.FLAT:
+            if self._ledger.halted_reason is not None:
+                log.error(
+                    "orden ignorada (%s %s): sistema detenido: %s",
+                    direction,
+                    instrument.symbol,
+                    self._ledger.halted_reason,
+                )
+                return
+            if self._kill_switch:
+                log.error("orden ignorada (%s %s): kill-switch activo", direction, instrument.symbol)
+                return
+        live = self._live_orders(contract.key)
+        if direction is Direction.FLAT:
+            if contract.key in self._ledger.pending_flats or any(o.is_exit for o in live):
+                log.warning("FLAT %s ignorado: ya hay un cierre en curso", instrument.symbol)
+                return
+            if live:
+                # Un FLAT nunca se descarta: anula las entradas vivas y cierra cuando IBKR confirme la
+                # cancelación (lo que se haya ejecutado entretanto también se cierra).
+                for order in live:
+                    self._request_cancel(order, "anulada por un FLAT")
+                self._ledger.pending_flats[contract.key] = instrument
+                self._save()
+                log.warning(
+                    "FLAT %s: anulando %d entrada(s) viva(s); se cerrará al confirmarse", instrument.symbol, len(live)
+                )
+                return
+            self._send_close(instrument, contract, now, verdict.approved_quantity)
+            return
+
+        if live or contract.key in self._ledger.pending_flats:
+            log.warning("orden ignorada (%s %s): ya hay una orden viva en el activo", direction, instrument.symbol)
+            return
+        tol = self._settings.quantity_tolerance
+        held = self._position_qty(contract)
+        if (direction is Direction.LONG and held < -tol) or (direction is Direction.SHORT and held > tol):
+            log.error(
+                "orden ignorada (%s %s): abre en contra de una posición de %g; primero FLAT",
+                direction,
+                instrument.symbol,
+                held,
+            )
+            return
+        action = OrderAction.BUY if direction is Direction.LONG else OrderAction.SELL
+        quantity = verdict.approved_quantity
+        _check_quantity(instrument, quantity)
+        self._send(instrument, contract, action, quantity, now, is_exit=False)
+
+    def _send_close(
+        self, instrument: Instrument, contract: ContractSpec, now: datetime, approved: float | None
+    ) -> None:
+        """Envía la orden que cierra toda la posición del libro (si la hay)."""
+        tol = self._settings.quantity_tolerance
+        held = self._position_qty(contract)
+        if abs(held) <= tol:
+            log.info("FLAT %s: nada que cerrar", instrument.symbol)
+            return
+        quantity = abs(held)
+        if approved is not None and abs(quantity - approved) > tol:
+            log.warning(
+                "FLAT %s: el riesgo aprobó %g pero el libro tiene %g; se cierra lo del libro",
+                instrument.symbol,
+                approved,
+                quantity,
+            )
+        action = OrderAction.SELL if held > 0 else OrderAction.BUY
+        self._send(instrument, contract, action, quantity, now, is_exit=True)
+
+    def _send(
+        self,
+        instrument: Instrument,
+        contract: ContractSpec,
+        action: OrderAction,
+        quantity: float,
+        now: datetime,
+        *,
+        is_exit: bool,
+    ) -> None:
+        request = self._build_request(instrument, contract, action, quantity)
+        record = OrderRecord(
+            order_ref=request.order_ref,
+            instrument=instrument,
+            contract=contract,
+            action=action,
+            quantity=quantity,
+            submitted_at=now,
+            is_exit=is_exit,
+        )
+        # Se guarda ANTES de enviar: si el proceso cae a mitad, al volver se busca por order_ref en IBKR.
+        self._ledger.orders[record.order_ref] = record
+        self._save()
+        try:
+            order_id = self._client.place_order(request)
+        except Exception as exc:
+            if self._client.is_connected():
+                record.status = OrderStatus.REJECTED
+                record.message = f"no enviada: {exc}"
+                self._save()
+                raise BrokerError(f"IBKR no aceptó la orden {record.order_ref}: {exc}") from exc
+            self._ready = False  # estado desconocido: se resuelve al reconectar (por order_ref)
+            self._save()
+            raise BrokerConnectionError(f"conexión perdida al enviar {record.order_ref}") from exc
+        record.order_id = order_id
+        record.status = OrderStatus.SUBMITTED
+        self._save()
+        log.info(
+            "orden %s enviada: %s %g %s (%s)",
+            record.order_ref,
+            action.value,
+            quantity,
+            instrument.symbol,
+            request.order_type,
+        )
+
+    def _live_orders(self, key: str) -> list[OrderRecord]:
+        return [o for o in self._ledger.orders.values() if o.contract.key == key and not o.status.is_terminal]
+
+    def _request_cancel(self, order: OrderRecord, why: str) -> None:
+        if order.cancel_requested:
+            return
+        try:
+            self._client.cancel_order(order.order_ref)
+        except BrokerConnectionError:
+            raise
+        except Exception as exc:  # p. ej. ya ejecutada: IBKR confirmará el estado real en el siguiente sync
+            log.warning("no se pudo cancelar %s: %s", order.order_ref, exc)
+            return
+        order.cancel_requested = True
+        log.warning("cancelación pedida para %s (%s)", order.order_ref, why)
+
+    def _process_cancellations(self, now: datetime) -> None:
+        """Kill-switch o sistema detenido → anula entradas vivas. FLAT pendientes → reintenta anular lo vivo y
+        se envían cuando no queda nada vivo."""
+        if self._kill_switch or self._ledger.halted_reason is not None:
+            why = "kill-switch activo" if self._kill_switch else "sistema detenido"
+            for order in list(self._ledger.orders.values()):
+                if not order.status.is_terminal and not order.is_exit:
+                    self._request_cancel(order, why)
+        for key, instrument in list(self._ledger.pending_flats.items()):
+            live = self._live_orders(key)
+            if live:
+                for order in live:  # reintenta si la petición anterior falló (no repite si ya se pidió)
+                    self._request_cancel(order, "anulada por un FLAT")
+                continue
+            del self._ledger.pending_flats[key]
+            self._save()
+            self._send_close(instrument, self._contract(instrument), now, None)
+
+    def fills(self, now: datetime) -> list[Fill]:
+        _require_utc(now)
+        self._ensure_ready(now)
+        self._sync(now)
+        out = sorted(self._ledger.outbox, key=lambda f: f.filled_at)
+        self._ledger.outbox.clear()
+        self._save()
+        return out
+
+    def state(self, now: datetime) -> PortfolioState:
+        _require_utc(now)
+        if self._allocated is None:
+            raise RuntimeError("falta configure(allocated_capital=..., kill_switch_active=...)")
+        self._ensure_ready(now)
+        self._sync(now)
+        self._runtime_reconcile(now)
+
+        ledger = self._ledger
+        assert ledger.cash is not None
+        positions: list[Position] = []
+        for pos in ledger.positions.values():
+            price = self._client.market_price(pos.contract)
+            if price is not None and _valid_number(price) and price > 0:
+                pos.last_price = price
+            positions.append(Position(pos.instrument, pos.quantity, pos.avg_price, pos.last_price))
+        equity = ledger.cash + sum(p.quantity * p.last_price for p in positions)
+        day = now.astimezone(UTC).date().isoformat()
+        if ledger.day != day or ledger.day_start_equity is None:
+            ledger.day = day
+            ledger.day_start_equity = equity
+        ledger.peak_equity = equity if ledger.peak_equity is None else max(ledger.peak_equity, equity)
+        ledger.last_state_at = now
+        self._save()
+        return PortfolioState(
+            as_of=now,
+            allocated_capital=self._allocated,
+            cash=ledger.cash,
+            equity=equity,
+            peak_equity=ledger.peak_equity,
+            day_start_equity=ledger.day_start_equity,
+            positions=tuple(positions),
+            kill_switch_active=self._kill_switch or self._ledger.halted_reason is not None,
+        )
+
+    # --- Extras para el motor y la app ---------------------------------------------------------------------
+
+    @property
+    def halted_reason(self) -> str | None:
+        """Motivo por el que el broker no abre posiciones nuevas (descuadre o corrección), o None.
+
+        Se guarda en el libro: un reinicio NO lo borra; solo ``adopt_broker_positions`` (decisión humana)."""
+        return self._ledger.halted_reason
+
+    @property
+    def account(self) -> str | None:
+        return self._account
+
+    def open_orders(self) -> list[OrderRecord]:
+        return [o for o in self._ledger.orders.values() if not o.status.is_terminal]
+
+    def connect(self, now: datetime) -> None:
+        """Conecta, comprueba que la cuenta es paper y reconcilia. Lo hacen solas las demás llamadas."""
+        _require_utc(now)
+        self._ensure_ready(now)
+
+    def disconnect(self) -> None:
+        self._ready = False
+        if self._client.is_connected():
+            self._client.disconnect()
+
+    def reconcile(self, now: datetime) -> ReconciliationReport:
+        """Compara posiciones del libro con IBKR (no cambia nada)."""
+        _require_utc(now)
+        self._ensure_ready(now)
+        self._sync(now)
+        return self._reconcile(now)
+
+    def adopt_broker_positions(self, now: datetime, note: str) -> ReconciliationReport:
+        """Decisión HUMANA tras revisar un descuadre: el libro toma las posiciones de IBKR y se reanuda.
+
+        El cash absorbe la diferencia al coste medio de IBKR; queda anotado en el libro con ``note``.
+        """
+        _require_utc(now)
+        if not note.strip():
+            raise ValueError("explica por qué se adoptan las posiciones de IBKR")
+        if not self._client.is_connected():
+            self._connect_with_retries()
+            self._check_account()
+            self._client.refresh()
+        self._sync(now)
+        report = self._reconcile(now)
+        self._adopt(report, note)
+        self._ledger.halted_reason = None
+        self._mismatch_strikes = 0
+        self._ready = True
+        self._ever_ready = True
+        return report
+
+    # --- Conexión -----------------------------------------------------------------------------------------
+
+    def _ensure_ready(self, now: datetime) -> None:
+        if self._ready and self._client.is_connected():
+            return
+        if self._ready:
+            log.warning("conexión con IBKR perdida; reconectando")
+        self._ready = False
+        if not self._client.is_connected():
+            self._connect_with_retries()
+        self._check_account()
+        self._client.refresh()
+        self._sync(now)
+        self._mark_lost_orders()
+        report = self._reconcile(now)
+        if not report.ok:
+            if not self._ever_ready:
+                if self._settings.on_startup_mismatch == "adopt":
+                    self._adopt(report, "adopción automática al arrancar (on_startup_mismatch: adopt)")
+                else:
+                    log.error("%s", report.describe())
+                    raise ReconciliationError(report)
+            else:
+                self._halt(report.describe() + " (tras reconectar)")
+        else:
+            log.info("%s", report.describe())
+        self._ready = True
+        self._ever_ready = True
+        self._save()
+
+    def _connect_with_retries(self) -> None:
+        s = self._settings
+        last: Exception | None = None
+        for attempt in range(s.reconnect_attempts):
+            try:
+                self._client.connect(s.host, s.port, s.client_id, s.connect_timeout_s)
+            except Exception as exc:
+                last = exc
+                log.warning("conexión con IBKR fallida (intento %d/%d): %s", attempt + 1, s.reconnect_attempts, exc)
+                if attempt + 1 < s.reconnect_attempts:
+                    self._sleep(s.reconnect_backoff_s * 2**attempt)
+                continue
+            if self._client.is_connected():
+                return
+        raise BrokerConnectionError(f"sin conexión con IBKR en {s.host}:{s.port}: {last}")
+
+    def _check_account(self) -> None:
+        accounts = self._client.managed_accounts()
+        wanted = self._settings.account
+        if wanted:
+            if wanted not in accounts:
+                self.disconnect()
+                raise BrokerError(f"la sesión de IBKR no gestiona la cuenta {wanted} (gestiona {accounts})")
+            account = wanted
+        elif len(accounts) == 1:
+            account = accounts[0]
+        else:
+            self.disconnect()
+            raise BrokerError(f"la sesión gestiona {len(accounts)} cuentas ({accounts}): fija IBKR_ACCOUNT")
+        if not account.startswith(self._settings.paper_account_prefixes):
+            self.disconnect()
+            raise LiveTradingRefusedError(f"la cuenta {account} no es paper: S4 solo opera en paper")
+        if self._ledger.account is None:
+            self._ledger.account = account
+        elif self._ledger.account != account:
+            self.disconnect()
+            raise BrokerError(f"el libro es de la cuenta {self._ledger.account}, no de {account}")
+        self._account = account
+
+    # --- Sincronización -----------------------------------------------------------------------------------
+
+    def _sync(self, now: datetime) -> None:
+        """Procesa estados de orden, ejecuciones nuevas y comisiones. Idempotente."""
+        self._client.pump()
+        prefix = self._settings.order_ref_prefix + "-"
+        updates = {u.order_ref: u for u in self._client.order_updates() if u.order_ref.startswith(prefix)}
+        for record in self._ledger.orders.values():
+            update = updates.get(record.order_ref)
+            if update is None:
+                continue
+            record.order_id = update.order_id
+            record.filled = update.filled
+            if record.status.is_terminal or update.status is record.status:
+                continue
+            record.status = update.status
+            if update.status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
+                record.message = update.message
+                log.warning(
+                    "orden %s %s: %s (ejecutado %g de %g)",
+                    record.order_ref,
+                    update.status.value,
+                    update.message or "sin motivo",
+                    update.filled,
+                    record.quantity,
+                )
+
+        for execution in self._client.executions():
+            if not execution.order_ref.startswith(prefix) or execution.account != self._account:
+                continue
+            if execution.order_ref not in self._ledger.orders:
+                # Nuestro prefijo pero de otro libro (borrado, otra ruta, otra sesión): no es de este libro. Si
+                # deja posición, la reconciliación lo detecta; contarla aquí inventaría cash (o una posición).
+                if execution.exec_id not in self._foreign_execs:
+                    self._foreign_execs.add(execution.exec_id)
+                    log.warning(
+                        "ejecución %s de la orden %s ignorada: no es de este libro",
+                        execution.exec_id,
+                        execution.order_ref,
+                    )
+                continue
+            self._ingest(execution)
+
+        timeout = self._settings.commission_timeout_s
+        for exec_id, pending in list(self._ledger.awaiting_commission.items()):
+            if (now - pending.filled_at).total_seconds() >= timeout:
+                log.warning("ejecución %s sin comisión de IBKR tras %gs: se usa el CostEstimator", exec_id, timeout)
+                estimate = self._costs.estimate(pending.instrument, abs(pending.quantity), pending.price)
+                self._finalize(pending, estimate)
+        self._save()
+        if self._ready:
+            self._process_cancellations(now)
+
+    def _ingest(self, execution: ExecutionReport) -> None:
+        ledger = self._ledger
+        exec_id = execution.exec_id
+        commission = execution.commission if _valid_number(execution.commission) else None
+        if exec_id in ledger.seen_exec_ids:
+            pending = ledger.awaiting_commission.get(exec_id)
+            if pending is not None and commission is not None:
+                self._finalize_with_commission(pending, commission, execution.commission_currency)
+            return
+        base = exec_id.rsplit(".", 1)[0]
+        if "." in exec_id and any(seen.rsplit(".", 1)[0] == base for seen in ledger.seen_exec_ids):
+            ledger.seen_exec_ids.add(exec_id)
+            self._halt(f"IBKR corrigió la ejecución {exec_id}: revisar posiciones antes de seguir")
+            return
+        if not (execution.shares > 0 and execution.price > 0 and _valid_number(execution.price)):
+            log.error(
+                "ejecución %s inválida (cantidad %s, precio %s): ignorada", exec_id, execution.shares, execution.price
+            )
+            ledger.seen_exec_ids.add(exec_id)
+            return
+        record = ledger.orders.get(execution.order_ref)
+        if record is not None:
+            instrument = record.instrument
+        elif execution.contract.key in ledger.positions:
+            instrument = ledger.positions[execution.contract.key].instrument
+        else:
+            instrument = contract_to_instrument(execution.contract)
+        signed = execution.shares if execution.side is OrderAction.BUY else -execution.shares
+        ledger.apply_trade(instrument, execution.contract, signed, execution.price, self._settings.quantity_tolerance)
+        ledger.seen_exec_ids.add(exec_id)
+        pending = PendingFill(exec_id, instrument, execution.time, signed, execution.price)
+        log.info("ejecución %s: %+g %s a %g", exec_id, signed, instrument.symbol, execution.price)
+        if commission is not None:
+            self._finalize_with_commission(pending, commission, execution.commission_currency)
+        else:
+            ledger.awaiting_commission[exec_id] = pending
+
+    def _finalize_with_commission(self, pending: PendingFill, commission: float, currency: str) -> None:
+        if currency and currency.upper() != pending.instrument.currency.upper():
+            log.warning(
+                "comisión de %s en %s (activo en %s): se usa el CostEstimator",
+                pending.exec_id,
+                currency,
+                pending.instrument.currency,
+            )
+            commission = self._costs.estimate(pending.instrument, abs(pending.quantity), pending.price)
+        self._finalize(pending, commission)
+
+    def _finalize(self, pending: PendingFill, costs: float) -> None:
+        """Descuenta los costes del cash y deja el ``Fill`` listo para ``fills``. Una devolución (comisión
+        negativa) entra en el cash pero el ``Fill`` lleva 0, porque ``Fill.costs`` no puede ser negativo."""
+        ledger = self._ledger
+        assert ledger.cash is not None
+        ledger.cash -= costs
+        ledger.awaiting_commission.pop(pending.exec_id, None)
+        ledger.outbox.append(
+            Fill(pending.instrument, pending.filled_at, pending.quantity, pending.price, max(0.0, costs))
+        )
+
+    def _mark_lost_orders(self) -> None:
+        """Tras (re)conectar: una orden nuestra que IBKR no conoce y sin ejecuciones no llegó a enviarse."""
+        known = {u.order_ref for u in self._client.order_updates()}
+        for record in self._ledger.orders.values():
+            if record.status.is_terminal or record.order_ref in known or record.filled > 0:
+                continue
+            record.status = OrderStatus.LOST
+            record.message = "IBKR no la conoce tras reconectar"
+            log.error(
+                "orden %s (%s %g %s) perdida: IBKR no la conoce",
+                record.order_ref,
+                record.action.value,
+                record.quantity,
+                record.instrument.symbol,
+            )
+
+    # --- Reconciliación -----------------------------------------------------------------------------------
+
+    def _reconcile(self, now: datetime) -> ReconciliationReport:
+        assert self._account is not None
+        tol = self._settings.quantity_tolerance
+        broker = {
+            p.contract.key: p
+            for p in self._client.positions(self._account)
+            if p.account == self._account and abs(p.quantity) > tol
+        }
+        mismatches: list[PositionMismatch] = []
+        for key in sorted(set(broker) | set(self._ledger.positions)):
+            mine = self._ledger.positions.get(key)
+            theirs = broker.get(key)
+            ledger_qty = 0.0 if mine is None else mine.quantity
+            broker_qty = 0.0 if theirs is None else theirs.quantity
+            if abs(ledger_qty - broker_qty) <= tol:
+                continue
+            if mine is not None:
+                instrument, contract = mine.instrument, mine.contract
+            else:
+                assert theirs is not None
+                instrument, contract = contract_to_instrument(theirs.contract), theirs.contract
+            avg = theirs.avg_cost if theirs is not None else (mine.avg_price if mine is not None else 0.0)
+            mismatches.append(PositionMismatch(key, instrument, contract, ledger_qty, broker_qty, avg))
+        report = ReconciliationReport(now, self._account, tuple(mismatches))
+        self.last_reconciliation = report
+        return report
+
+    def _runtime_reconcile(self, now: datetime) -> None:
+        """En marcha: solo sin órdenes vivas ni comisiones pendientes (si no, hay carreras normales entre
+        posiciones y ejecuciones). Un descuadre debe repetirse dos veces seguidas para detener el sistema."""
+        if self._ledger.halted_reason is not None or self.open_orders():
+            return
+        report = self._reconcile(now)
+        if report.ok:
+            self._mismatch_strikes = 0
+            return
+        self._mismatch_strikes += 1
+        log.warning("%s (aviso %d/2)", report.describe(), self._mismatch_strikes)
+        if self._mismatch_strikes >= 2:
+            self._halt(report.describe())
+
+    def _halt(self, reason: str) -> None:
+        if self._ledger.halted_reason is None:
+            log.error("SISTEMA DETENIDO (no abre posiciones; sí deja cerrar): %s", reason)
+            self._ledger.halted_reason = reason
+            self._ledger.audit.append(f"detenido: {reason}")
+
+    def _adopt(self, report: ReconciliationReport, note: str) -> None:
+        tol = self._settings.quantity_tolerance
+        for m in report.mismatches:
+            avg = m.broker_avg_cost if m.broker_avg_cost > 0 else self._last_known_price(m.contract)
+            self._ledger.set_position(m.instrument, m.contract, m.broker_quantity, avg, tol)
+            entry = f"adoptada {m.key}: libro {m.ledger_quantity:g} → IBKR {m.broker_quantity:g} a {avg:g} ({note})"
+            self._ledger.audit.append(entry)
+            log.warning("%s", entry)
+        self._save()
+
+    # --- Utilidades ---------------------------------------------------------------------------------------
+
+    def _last_known_price(self, contract: ContractSpec) -> float:
+        price = self._client.market_price(contract)
+        if price is not None and _valid_number(price) and price > 0:
+            return price
+        pos = self._ledger.positions.get(contract.key)
+        if pos is not None:
+            return pos.last_price
+        raise BrokerError(f"sin precio para {contract.key}")
+
+    def _contract(self, instrument: Instrument) -> ContractSpec:
+        s = self._settings
+        return instrument_to_contract(instrument, base_currency=s.base_currency, crypto_exchange=s.crypto_exchange)
+
+    def _position_qty(self, contract: ContractSpec) -> float:
+        pos = self._ledger.positions.get(contract.key)
+        return 0.0 if pos is None else pos.quantity
+
+    def _build_request(
+        self, instrument: Instrument, contract: ContractSpec, action: OrderAction, quantity: float
+    ) -> OrderRequest:
+        assert self._account is not None
+        ref = self._ledger.next_order_ref(self._settings.order_ref_prefix)
+        if contract.sec_type is SecType.CRYPTO:
+            # IBKR no acepta compras a mercado en cripto por cantidad (exige cashQty): LMT IOC marcable.
+            price = self._last_known_price(contract)
+            tick = self._client.min_tick(contract)
+            if not (_valid_number(tick) and tick > 0):
+                raise BrokerError(f"tick mínimo inválido para {contract.key}: {tick}")
+            slip = self._settings.crypto_limit_slippage
+            if action is OrderAction.BUY:
+                limit = math.ceil(price * (1 + slip) / tick) * tick
+            else:
+                limit = max(tick, math.floor(price * (1 - slip) / tick) * tick)
+            return OrderRequest(ref, self._account, contract, action, quantity, "LMT", "IOC", round(limit, 10))
+        return OrderRequest(ref, self._account, contract, action, quantity, "MKT", self._settings.stock_tif)
+
+    def _save(self) -> None:
+        self._ledger.save(self._settings.ledger_path)
+
+
+def _require_utc(now: datetime) -> None:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now debe llevar zona horaria (UTC)")
+
+
+def _check_quantity(instrument: Instrument, quantity: float) -> None:
+    if not (math.isfinite(quantity) and quantity > 0):
+        raise ValueError(f"cantidad aprobada inválida para {instrument.symbol}: {quantity}")
+    whole = instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF)
+    if whole and abs(quantity - round(quantity)) > 1e-9:
+        raise ValueError(f"{instrument.symbol}: acciones y ETF van en unidades enteras, recibido {quantity}")

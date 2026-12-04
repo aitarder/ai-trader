@@ -1,0 +1,106 @@
+"""Ajustes de ``IbkrBroker``: conexión desde ``.env`` y comportamiento desde ``config/execution.example.yaml``."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from core.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Guardas fijas de dinero real: la config solo puede AÑADIR puertos prohibidos o RESTRINGIR prefijos, nunca
+# quitarlas (un YAML mal copiado no debe poder abrir la puerta a la cuenta real).
+REAL_MONEY_PORTS: frozenset[int] = frozenset({7496, 4001})  # TWS y Gateway en real
+PAPER_ACCOUNT_PREFIXES: frozenset[str] = frozenset({"DU", "DF"})  # cuentas paper de IBKR
+
+
+def read_dotenv(path: Path) -> dict[str, str]:
+    """Lee ``KEY=valor`` de un ``.env`` (ignora líneas vacías, comentarios y comentarios al final de línea)."""
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.split(" #", 1)[0].split("\t#", 1)[0].strip().strip('"').strip("'")
+        values[key.strip()] = value
+    return values
+
+
+@dataclass(frozen=True, slots=True)
+class IbkrSettings:
+    host: str = "127.0.0.1"
+    port: int = 7497
+    client_id: int = 1
+    account: str = ""  # vacío = la única cuenta que gestione la sesión
+    base_currency: str = "USD"
+    crypto_exchange: str = "PAXOS"
+    order_ref_prefix: str = "aitrader"
+    connect_timeout_s: float = 10.0
+    reconnect_attempts: int = 3
+    reconnect_backoff_s: float = 2.0
+    commission_timeout_s: float = 60.0
+    quantity_tolerance: float = 1e-6
+    live_ports: tuple[int, ...] = (7496, 4001)
+    paper_account_prefixes: tuple[str, ...] = ("DU", "DF")
+    on_startup_mismatch: str = "halt"
+    stock_tif: str = "DAY"
+    crypto_limit_slippage: float = 0.01
+    ledger_path: Path | None = None  # None = libro solo en memoria (tests)
+
+    def __post_init__(self) -> None:
+        if self.on_startup_mismatch not in ("halt", "adopt"):
+            raise ValueError("on_startup_mismatch debe ser 'halt' o 'adopt'")
+        if self.port in REAL_MONEY_PORTS or self.port in self.live_ports:
+            raise ValueError(f"el puerto {self.port} es de dinero REAL: S4 solo opera en paper (7497 o 4002)")
+        if self.reconnect_attempts < 1:
+            raise ValueError("reconnect_attempts debe ser al menos 1")
+        if not 0 < self.crypto_limit_slippage < 0.1:
+            raise ValueError("crypto_limit_slippage debe estar entre 0 y 0,1")
+        if not self.order_ref_prefix or "-" in self.order_ref_prefix:
+            raise ValueError("order_ref_prefix no puede estar vacío ni llevar '-'")
+        if not self.paper_account_prefixes:
+            raise ValueError("hace falta al menos un prefijo de cuenta paper")
+        extra = [p for p in self.paper_account_prefixes if p not in PAPER_ACCOUNT_PREFIXES]
+        if extra:
+            raise ValueError(f"prefijos de cuenta no paper: {extra} (solo {sorted(PAPER_ACCOUNT_PREFIXES)})")
+
+    @classmethod
+    def load(
+        cls,
+        env: Mapping[str, str] | None = None,
+        config: Mapping[str, Any] | None = None,
+        root: Path = ROOT,
+    ) -> IbkrSettings:
+        """Variables de entorno (o ``.env``) para la conexión + sección ``ibkr`` de la config ``execution``."""
+        merged: dict[str, str] = read_dotenv(root / ".env")
+        merged.update(os.environ if env is None else env)
+        cfg = dict((load_config("execution") if config is None else config).get("ibkr") or {})
+        ledger = cfg.get("ledger_path")
+        ledger_path = None if ledger is None else (root / str(ledger))
+        return cls(
+            host=merged.get("IBKR_HOST") or "127.0.0.1",
+            port=int(merged.get("IBKR_PORT") or 7497),
+            client_id=int(merged.get("IBKR_CLIENT_ID") or 1),
+            account=merged.get("IBKR_ACCOUNT") or "",
+            base_currency=str(cfg.get("base_currency", "USD")).upper(),
+            crypto_exchange=str(cfg.get("crypto_exchange", "PAXOS")),
+            order_ref_prefix=str(cfg.get("order_ref_prefix", "aitrader")),
+            connect_timeout_s=float(cfg.get("connect_timeout_s", 10.0)),
+            reconnect_attempts=int(cfg.get("reconnect_attempts", 3)),
+            reconnect_backoff_s=float(cfg.get("reconnect_backoff_s", 2.0)),
+            commission_timeout_s=float(cfg.get("commission_timeout_s", 60.0)),
+            quantity_tolerance=float(cfg.get("quantity_tolerance", 1e-6)),
+            live_ports=tuple(int(p) for p in cfg.get("live_ports", (7496, 4001))),
+            paper_account_prefixes=tuple(str(p) for p in cfg.get("paper_account_prefixes", ("DU", "DF"))),
+            on_startup_mismatch=str(cfg.get("on_startup_mismatch", "halt")),
+            stock_tif=str(cfg.get("stock_tif", "DAY")),
+            crypto_limit_slippage=float(cfg.get("crypto_limit_slippage", 0.01)),
+            ledger_path=ledger_path,
+        )

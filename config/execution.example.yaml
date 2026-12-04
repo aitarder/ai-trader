@@ -1,0 +1,27 @@
+# execution/ — broker IBKR en paper (bloque S4). Copiar a config/execution.yaml para cambiarlo.
+# Host, puerto, client id y cuenta van en .env (IBKR_HOST, IBKR_PORT, IBKR_CLIENT_ID, IBKR_ACCOUNT).
+
+ibkr:
+  base_currency: USD              # el libro lleva una sola divisa: solo se operan activos en esta divisa
+  crypto_exchange: PAXOS          # PAXOS o ZEROHASH, según la cuenta
+  order_ref_prefix: aitrader      # marca nuestras órdenes; lo que no la lleve es ajeno al sistema
+  connect_timeout_s: 10
+  reconnect_attempts: 3           # intentos al detectar desconexión antes de lanzar BrokerConnectionError
+  reconnect_backoff_s: 2.0        # espera entre intentos (se duplica en cada uno)
+  commission_timeout_s: 60        # si la comisión real no llega en este tiempo, se usa CostEstimator
+  quantity_tolerance: 1.0e-6      # diferencia de cantidad que se considera cuadre (cripto fraccionaria)
+  # Seguridad: S4 es SOLO paper. Puertos de dinero real (TWS 7496, Gateway 4001) se rechazan siempre,
+  # y la cuenta debe empezar por uno de estos prefijos (las cuentas paper de IBKR empiezan por DU/DF).
+  # 7496/4001 y DU/DF están fijos en el código: aquí solo se pueden añadir puertos o quitar prefijos.
+  live_ports: [7496, 4001]
+  paper_account_prefixes: [DU, DF]
+  # Qué hacer si al arrancar las posiciones del libro no cuadran con IBKR:
+  #   halt  → no arranca (ReconciliationError) hasta que una persona lo revise (recomendado)
+  #   adopt → toma las posiciones de IBKR como buenas y lo deja registrado
+  on_startup_mismatch: halt
+  # Órdenes: acciones y ETF a mercado (DAY: fuera de horario esperan a la apertura, como el simulador).
+  # Cripto: IBKR exige cashQty en compras a mercado, así que se envía LMT IOC "marcable" con la cantidad
+  # exacta aprobada por risk/ y un límite = último precio ± crypto_limit_slippage (tope de deslizamiento).
+  stock_tif: DAY
+  crypto_limit_slippage: 0.01
+  ledger_path: var/ibkr_paper_ledger.json   # libro propio del sistema (cash, posiciones, órdenes); no se sube

@@ -33,3 +33,6 @@ CLAUDE.local.md
 
 # Estado local del canal en vivo (identidad y mensajes leídos)
 .equipo/
+
+# Estado local del broker (libro de IBKR paper)
+var/
