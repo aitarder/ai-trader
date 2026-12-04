@@ -1,0 +1,117 @@
+"""Carga de ``config/data.yaml`` (o del ejemplo si no existe) con validación.
+
+Los parámetros viven en YAML, nunca dentro de la lógica (regla de ``CLAUDE.md``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from core.contracts import AssetClass
+from data.sessions import SessionCalendar, SessionClose
+from data.splits import DateSplit
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG = REPO_ROOT / "config" / "data.yaml"
+EXAMPLE_CONFIG = REPO_ROOT / "config" / "data.example.yaml"
+
+
+@dataclass(frozen=True, slots=True)
+class DataConfig:
+    """Configuración completa de ``data/``."""
+
+    store_path: Path
+    availability_delay: Mapping[AssetClass, timedelta]
+    sessions: SessionCalendar
+    max_abs_return: float
+    split: DateSplit
+
+    def delay_for(self, asset_class: AssetClass) -> timedelta:
+        return self.availability_delay[asset_class]
+
+
+def _section(raw: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = raw.get(key)
+    if not isinstance(value, Mapping):
+        raise ValueError(f"config de datos: falta la sección '{key}'")
+    return value
+
+
+def _utc_day(value: object, name: str) -> datetime:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise ValueError(f"splits.{name}: usa solo la fecha (AAAA-MM-DD) o una fecha con zona horaria")
+        return value.astimezone(UTC)
+    if isinstance(value, date):
+        return datetime.combine(value, time(0), tzinfo=UTC)
+    if isinstance(value, str):
+        return datetime.combine(date.fromisoformat(value), time(0), tzinfo=UTC)
+    raise ValueError(f"splits.{name}: fecha no válida ({value!r})")
+
+
+def _session(raw: object, name: str) -> SessionClose:
+    if not isinstance(raw, Mapping) or "timezone" not in raw or "time" not in raw:
+        raise ValueError(f"session_close.{name}: necesita 'timezone' y 'time'")
+    return SessionClose(str(raw["timezone"]), time.fromisoformat(str(raw["time"])))
+
+
+def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> DataConfig:
+    """Convierte el diccionario del YAML en ``DataConfig`` validada."""
+    delays_raw = _section(raw, "availability_delay_minutes")
+    delays: dict[AssetClass, timedelta] = {}
+    for asset_class in AssetClass:
+        minutes = delays_raw.get(asset_class.value)
+        if not isinstance(minutes, int | float) or minutes < 0:
+            raise ValueError(f"availability_delay_minutes.{asset_class.value}: falta o es negativo")
+        delays[asset_class] = timedelta(minutes=minutes)
+
+    sessions_raw = _section(raw, "session_close")
+    if "default" not in sessions_raw:
+        raise ValueError("session_close: falta 'default'")
+    sessions = SessionCalendar(
+        default=_session(sessions_raw["default"], "default"),
+        by_exchange={str(k): _session(v, str(k)) for k, v in sessions_raw.items() if k != "default"},
+    )
+
+    cleaning = _section(raw, "cleaning")
+    max_abs_return = float(cleaning.get("max_abs_return", 0))
+    if max_abs_return <= 0:
+        raise ValueError("cleaning.max_abs_return debe ser positivo")
+
+    splits = _section(raw, "splits")
+    split = DateSplit(
+        train_start=_utc_day(splits.get("train_start"), "train_start"),
+        train_end=_utc_day(splits.get("train_end"), "train_end"),
+        validation_end=_utc_day(splits.get("validation_end"), "validation_end"),
+        oos_end=_utc_day(splits.get("oos_end"), "oos_end"),
+        embargo=timedelta(days=int(splits.get("embargo_days", 0))),
+    )
+
+    store_path = Path(str(raw.get("store_path", "data_store/bars")))
+    if not store_path.is_absolute():
+        store_path = base_dir / store_path
+
+    return DataConfig(
+        store_path=store_path,
+        availability_delay=delays,
+        sessions=sessions,
+        max_abs_return=max_abs_return,
+        split=split,
+    )
+
+
+def load_data_config(path: Path | None = None) -> DataConfig:
+    """Lee ``config/data.yaml``; si no existe, ``config/data.example.yaml``."""
+    if path is None:
+        path = DEFAULT_CONFIG if DEFAULT_CONFIG.exists() else EXAMPLE_CONFIG
+    with path.open(encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh)
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{path}: el archivo de configuración debe ser un diccionario YAML")
+    return parse_data_config(raw)

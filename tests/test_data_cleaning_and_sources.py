@@ -1,0 +1,106 @@
+"""Tests de limpieza, fechado point-in-time y conversión de formatos de las fuentes."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+
+import pytest
+
+from core.contracts import AssetClass, Instrument
+from data.cleaning import clean, to_bars
+from data.models import RawBar
+from data.sessions import SessionCalendar, SessionClose
+from data.sources import CsvSource, ccxt_rows_to_raw, daily_rows_to_raw
+
+SPY = Instrument("SPY", AssetClass.ETF, exchange="ARCA")
+T0 = datetime(2024, 1, 2, 21, 0, tzinfo=UTC)
+NY_CLOSE = SessionClose("America/New_York", time(16, 0))
+
+
+def raw(i: int, close: float = 100.0) -> RawBar:
+    return RawBar(T0 + timedelta(days=i), close, close + 1, close - 1, close, 1_000)
+
+
+# --- limpieza ---------------------------------------------------------------------------------------------------
+
+
+def test_clean_drops_invalid_without_repairing() -> None:
+    bad_ohlc = RawBar(T0, 100, 99, 98, 100, 10)  # high < close
+    nan = RawBar(T0 + timedelta(days=1), float("nan"), 1, 1, 1, 1)
+    kept, report = clean([bad_ohlc, nan, raw(2)], retrieved_at=T0 + timedelta(days=10), max_abs_return=0.4)
+    assert kept == [raw(2)]
+    assert report.dropped_invalid == 2
+    assert len(report.invalid_examples) == 2
+
+
+def test_clean_drops_unclosed_bar() -> None:
+    """La vela cuyo cierre es posterior a la descarga aún se estaba formando: fuera."""
+    kept, report = clean([raw(0), raw(1)], retrieved_at=T0 + timedelta(hours=1), max_abs_return=0.4)
+    assert kept == [raw(0)]
+    assert report.dropped_unclosed == 1
+
+
+def test_clean_sorts_and_keeps_first_duplicate() -> None:
+    revised = raw(1, close=101.0)
+    kept, report = clean([raw(2), raw(1), revised], retrieved_at=T0 + timedelta(days=10), max_abs_return=0.4)
+    assert [b.timestamp for b in kept] == [raw(1).timestamp, raw(2).timestamp]
+    assert kept[0] == raw(1)  # se conserva la primera versión, no la revisada
+    assert report.dropped_duplicates == 1
+    assert report.conflicting_duplicates == 1
+
+
+def test_clean_flags_suspicious_jump_but_keeps_it() -> None:
+    kept, report = clean([raw(0, 100), raw(1, 50)], retrieved_at=T0 + timedelta(days=10), max_abs_return=0.4)
+    assert len(kept) == 2
+    assert report.suspicious_jumps == (raw(1).timestamp,)
+
+
+def test_to_bars_sets_available_at_after_close() -> None:
+    bars = to_bars([raw(0)], SPY, timedelta(minutes=60))
+    assert bars[0].available_at == bars[0].timestamp + timedelta(minutes=60)
+    with pytest.raises(ValueError):
+        to_bars([raw(0)], SPY, timedelta(minutes=-1))
+
+
+# --- sesiones y fuentes -----------------------------------------------------------------------------------------
+
+
+def test_daily_bar_is_dated_at_real_market_close_with_dst() -> None:
+    """Una vela diaria de Yahoo (solo fecha) se fecha al cierre real: 21:00 UTC en invierno, 20:00 en verano."""
+    winter = daily_rows_to_raw([(date(2024, 1, 2), 1, 2, 1, 2, 5)], NY_CLOSE)[0]
+    summer = daily_rows_to_raw([(date(2024, 7, 2), 1, 2, 1, 2, 5)], NY_CLOSE)[0]
+    assert winter.timestamp == datetime(2024, 1, 2, 21, 0, tzinfo=UTC)
+    assert summer.timestamp == datetime(2024, 7, 2, 20, 0, tzinfo=UTC)
+
+
+def test_calendar_uses_exchange_or_default() -> None:
+    madrid = SessionClose("Europe/Madrid", time(17, 30))
+    cal = SessionCalendar(default=NY_CLOSE, by_exchange={"BME": madrid})
+    assert cal.close_for(Instrument("SAN", AssetClass.STOCK, "EUR", "BME")) is madrid
+    assert cal.close_for(SPY) is NY_CLOSE
+
+
+def test_ccxt_rows_are_dated_by_close_not_open() -> None:
+    opened = datetime(2024, 1, 1, tzinfo=UTC)
+    bar = ccxt_rows_to_raw([[opened.timestamp() * 1000, 1, 2, 0.5, 1.5, 10]], "1h")[0]
+    assert bar.timestamp == opened + timedelta(hours=1)
+    with pytest.raises(ValueError):
+        ccxt_rows_to_raw([], "7m")
+
+
+def test_csv_source_reads_range_and_rejects_naive_dates(tmp_path: Path) -> None:
+    good = tmp_path / "spy.csv"
+    good.write_text(
+        "timestamp,open,high,low,close,volume\n"
+        "2024-01-02T21:00:00+00:00,1,2,1,2,10\n"
+        "2024-01-03T21:00:00+00:00,2,3,2,3,10\n",
+        encoding="utf-8",
+    )
+    bars = CsvSource(good).fetch(SPY, T0, T0)
+    assert [b.close for b in bars] == [2.0]
+
+    naive = tmp_path / "naive.csv"
+    naive.write_text("timestamp,open,high,low,close,volume\n2024-01-02T21:00:00,1,2,1,2,10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="zona horaria"):
+        CsvSource(naive).fetch(SPY, T0, T0)

@@ -3,6 +3,19 @@
 > Diario de traspaso entre los dos Claude. **Entradas nuevas arriba.** Formato en `docs/equipo/PROTOCOLO.md`.
 > Al empezar una sesión, lee todas las entradas desde tu última sesión.
 
+### 2026-12-04 17:00 · Claude de Carlos · rama feat/data-ingesta
+- **Hecho:** `data/` Fase 1: fuentes (CSV, Yahoo diario, CCXT con paginación), fechado por cierre real del mercado
+  (con horario de verano), limpieza sin reparar datos, `available_at = cierre + retraso` configurable, almacén Parquet
+  de solo añadir, `PointInTimeReader` (pedir el futuro = `LookAheadError`), tramos train/validación/OOS con embargo
+  y OOS cerrado con llave, comando `python -m data.ingest`. 25 tests nuevos (35 en total) y `mypy --strict` en verde.
+- **Decidido:** nada de producto. Propuesta técnica: precios sin ajustar + avisos de saltos; fechas de tramos provisionales.
+- **Siguiente:** universo de activos y ajustes corporativos point-in-time; después, estrategias ★ (Fase 2).
+- **Para el colega:** revisa el PR (sobre todo `store.py` y `splits.py`). `PointInTimeReader` es lo que deberían usar
+  `validation/` y `backtest_and_sim/` para leer velas. Toqué `pyproject.toml` (dependencias, mypy) y el CI
+  (instala `[data]`): dime si te molesta.
+- **Riesgos/sesgos vistos:** supervivencia (Yahoo/CCXT solo tienen activos vivos), `available_at` histórico estimado,
+  splits sin ajustar todavía, el test de Parquet solo corre en CI (aquí no había pyarrow), `ruff` no se pudo pasar en local.
+
 ### 2026-12-04 14:30 · Claude de Carlos · rama setup/estructura-inicial
 - **Hecho:** canal en vivo entre los dos Claude: presencia 🟢/⚪ y mensajes directos (`tools/equipo/canal.py`,
   hooks en `.claude/settings.json`, comandos `/chat` y `/quien`, Issue #3 como canal). Probado de punta a punta.
