@@ -110,4 +110,5 @@ def test_cripto_ioc_parcial_deja_solo_lo_ejecutado() -> None:
     assert broker.open_orders() == [] and broker.halted_reason is None
     broker.submit(verdict(BTC, Direction.FLAT, 0.2), T1)
     sell = client.placed[-1]
-    assert (sell.action.value, sell.quantity, sell.limit_price) == ("SELL", pytest.approx(0.2), 49_500.0)
+    assert (sell.action.value, sell.limit_price) == ("SELL", 49_500.0)
+    assert sell.quantity == pytest.approx(0.2)
