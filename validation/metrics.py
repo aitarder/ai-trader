@@ -134,9 +134,14 @@ def cagr(equity_curve: EquityCurve) -> float:
     years = (end - start) / timedelta(days=_DAYS_PER_YEAR)
     if first <= 0 or years <= 0:
         return math.nan
-    if last <= 0:
+    if _ruined(equity_curve):
         return -1.0
     return float((last / first) ** (1.0 / years) - 1.0)
+
+
+def _ruined(equity_curve: EquityCurve) -> bool:
+    """La cuenta llegó a 0 o menos en algún momento: después no hay nada que medir (igual que ``simple_returns``)."""
+    return any(equity <= 0 for _, equity in equity_curve)
 
 
 def observed_periods_per_year(equity_curve: EquityCurve) -> float:
@@ -358,7 +363,7 @@ def metrics_from_parts(
         end=equity_curve[-1][0],
         periods_per_year=periods_per_year,
         n_periods=len(returns),
-        total_return=(max(last, 0.0) / first - 1.0) if first > 0 else math.nan,
+        total_return=(-1.0 if _ruined(equity_curve) else last / first - 1.0) if first > 0 else math.nan,
         cagr=cagr(equity_curve),
         annual_volatility=annualized_volatility(returns, periods_per_year),
         sharpe=sharpe_ratio(returns, periods_per_year),

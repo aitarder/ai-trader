@@ -56,6 +56,12 @@ def test_simple_returns_stop_at_ruin() -> None:
     assert simple_returns(curve([100, -5, 10])) == pytest.approx([-1.0])  # nunca peor que -100 %
 
 
+def test_total_return_and_cagr_stay_at_ruin_even_if_equity_comes_back() -> None:
+    m = compute_metrics(curve([100, 50, -10, 5]), [], 252)
+    assert m.total_return == -1.0
+    assert m.cagr == -1.0
+
+
 @pytest.mark.parametrize("points", [[(T0, 1.0), (T0, 2.0)], [(T0 + DAY, 1.0), (T0, 2.0)]])
 def test_curve_must_be_strictly_increasing(points: list[tuple[datetime, float]]) -> None:
     with pytest.raises(ValueError, match="creciente"):
