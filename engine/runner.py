@@ -240,6 +240,7 @@ class Engine:
         """Botón de parada: bloquea toda entrada nueva (los cierres siguen permitidos)."""
         self.kill_switch.activate(reason, now)
         self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
+        self._apply_kill_switch(now)
         self._save()
 
     def deactivate_kill_switch(self, now: datetime, who: str) -> None:
@@ -304,6 +305,11 @@ class Engine:
             if pending is not None and pending.submitted_at == now:
                 projected = self._project(projected, {instrument: pending})
 
+        if self.kill_switch.active and not kill_active:
+            # risk/ lo ha activado en este paso (drawdown): las entradas aún pendientes no deben ejecutarse en la
+            # próxima apertura, que llega antes del siguiente ``configure``.
+            self._apply_kill_switch(now)
+
         self._state.last_now = now
         self._save()
         return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
@@ -336,6 +342,12 @@ class Engine:
             raise RuntimeError(
                 f"el broker no aplicó el capital asignado: {state.allocated_capital} != {self._state.allocated_capital}"
             )
+
+    def _apply_kill_switch(self, now: datetime) -> None:
+        """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
+        en la próxima apertura una entrada enviada antes del botón."""
+        self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=True)
+        self._drop_pending_entries(now)
 
     def _drop_pending_entries(self, now: datetime) -> None:
         """Con el kill-switch activo el broker anula las entradas pendientes (los FLAT siguen): el motor igual."""

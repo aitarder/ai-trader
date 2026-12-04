@@ -258,6 +258,25 @@ class JsonlJournal:
         self.durable = durable
         path.parent.mkdir(parents=True, exist_ok=True)
         self._fh: IO[str] | None = None
+        self._drop_cut_tail()
+
+    def _drop_cut_tail(self) -> None:
+        """Si un corte dejó la última línea a medias, se quita antes de añadir nada: si no, la siguiente entrada
+        se pegaría a ella y se perdería (o dejaría una línea corrupta en medio que impide leer el diario)."""
+        if not self.path.exists():
+            return
+        with self.path.open("rb+") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            if size == 0:
+                return
+            fh.seek(size - 1)
+            if fh.read(1) == b"\n":
+                return
+            fh.seek(0)
+            data = fh.read()
+            fh.truncate(data.rfind(b"\n") + 1)
+            fh.flush()
+            os.fsync(fh.fileno())
 
     def _append(self, entry: dict[str, Any]) -> None:
         line = json.dumps(entry, ensure_ascii=False, sort_keys=True)
