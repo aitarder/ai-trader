@@ -30,6 +30,7 @@ Decisiones de diseño (ver el PR de S5):
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -374,6 +375,12 @@ class Engine:
         return fills
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
+        numbers = (state.cash, state.equity, state.peak_equity, state.day_start_equity)
+        if not all(math.isfinite(v) for v in numbers):
+            # ``PortfolioState.drawdown`` con equity NaN da 0 (``max(0, nan)``): el kill-switch no saltaría nunca.
+            raise RuntimeError(
+                f"el broker devolvió un estado no finito (cash, equity, pico, inicio de día) = {numbers}"
+            )
         if state.as_of > now:
             raise LookAheadError(f"el broker devolvió un estado futuro ({state.as_of.isoformat()})")
         if abs(state.allocated_capital - self._state.allocated_capital) > CAPITAL_TOLERANCE:

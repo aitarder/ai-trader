@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -487,3 +488,59 @@ def test_kill_switch_por_drawdown_salta_aunque_no_haya_propuestas() -> None:
     assert len(w.journal.decisions) == 1  # solo la entrada: ninguna propuesta pasa por risk/ tras la caída
     assert w.kill.active
     assert any("kill-switch activado" in n.message for n in w.journal.notes)
+
+
+def test_kill_switch_por_drawdown_con_risk_engine_real_se_guarda_y_sobrevive_al_reinicio(tmp_path: Path) -> None:
+    """Revisión adversarial con ``RiskEngine`` y ``KillSwitch`` reales: la caída activa el kill-switch en el mismo
+    paso en que se ve (sin propuestas), el broker lo recibe en el acto y queda guardado en disco para el reinicio."""
+    from risk.kill_switch import KillSwitch
+    from risk.risk_engine import RiskEngine
+    from tests.helpers_risk import ZeroCosts, limits
+
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, enforce_stops=False, state_path=path)
+    kill = KillSwitch()
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=cfg, fraction=0.05)
+    w.engine.kill_switch = kill
+    w.engine.risk = RiskEngine(limits(risk_per_trade=0.05, max_exposure_per_asset=1.0), ZeroCosts(), kill)
+    w.engine.step(avail(2))
+    w.engine.step(avail(3))  # compra ejecutada
+    assert w.broker.qty.get(AAA, 0) > 0 and not kill.active
+    w.engine.step(avail(4))
+    w.engine.step(avail(5))  # el cierre de 60 se conoce aquí: drawdown ≈ 40 % sin ninguna propuesta
+    assert kill.active and "drawdown" in kill.reason
+    assert w.broker.kill  # el broker lo sabe ya en este paso, no en el siguiente configure
+    assert len(w.journal.decisions) == 1
+    saved = load_state(path)
+    assert saved is not None and saved.kill_switch["active"]
+    kill2 = KillSwitch()
+    Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=RiskEngine(limits(risk_per_trade=0.05, max_exposure_per_asset=1.0), ZeroCosts(), kill2),
+        broker=w.broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    assert kill2.active  # solo lo quita una persona
+
+
+def test_estado_con_equity_nan_para_el_motor_en_vez_de_esconder_el_drawdown() -> None:
+    """Revisión adversarial: ``max(0, nan)`` = 0, así que una equity NaN daría drawdown 0 y el kill-switch nunca
+    saltaría. El motor se para (y lo anota) en lugar de seguir operando a ciegas."""
+    w = World({AAA: [100.0] * 5})
+    orig_state = w.broker.state
+
+    def nan_state(now: datetime) -> PortfolioState:
+        return replace(orig_state(now), equity=float("nan"))
+
+    w.broker.state = nan_state  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="no finito"):
+        w.engine.step(avail(1))
+    assert any("no finito" in n.message for n in w.journal.notes)
