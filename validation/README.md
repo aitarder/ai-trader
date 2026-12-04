@@ -1,6 +1,6 @@
 # `validation/`
 
-**Dueño:** Carlos · **Revisor:** Sebastián · **Fase:** 1
+**Dueño:** Carlos · **Revisor:** Sebastián · **Bloque:** C4 (ver `docs/TAREAS.md`)
 
 Walk-forward con purga, CPCV, Sharpe deflactado y registro de todas las pruebas.
 

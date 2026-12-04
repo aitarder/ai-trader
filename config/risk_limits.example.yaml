@@ -7,10 +7,12 @@ risk_per_trade: 0.005           # máximo a perder por operación si salta el st
 max_daily_loss: 0.02            # pérdida diaria que bloquea nuevas entradas (2 %)
 max_total_drawdown: 0.10        # drawdown que activa el kill-switch (10 %)
 max_exposure_per_asset: 0.20    # valor de una posición / capital asignado
-max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado
+max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado (máximo 1: sin apalancamiento)
 allow_short: false              # decisión pendiente; mientras sea false, una propuesta SHORT se bloquea
 
-# Costes pesimistas por clase de activo. Fracciones del valor de la operación salvo donde se indica.
+# Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
+# O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
+# Futuros: el multiplicador del contrato no se modela todavía.
 costs:
   stock:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0005, slippage: 0.0005}
   etf:    {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0005}

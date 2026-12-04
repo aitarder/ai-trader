@@ -1,6 +1,6 @@
 # `data/`
 
-**Dueño:** Carlos · **Revisor:** Sebastián · **Fase:** 1
+**Dueño:** Carlos · **Revisor:** Sebastián · **Bloque:** C1, C3 (ver `docs/TAREAS.md`)
 
 Descarga, limpieza y almacenamiento point-in-time de velas OHLCV. Entrega `core.contracts.Bar` a los demás módulos.
 

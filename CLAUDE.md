@@ -6,22 +6,29 @@
 ## Tu trabajo: construir el siguiente bloque
 
 1. Si no te lo han dicho, pregunta: **¿trabajo para Carlos o para Sebastián?**
-2. Prepara el entorno sin pedir nada al humano: `pip install -e ".[dev,data]"` (si no hay red, sigue con lo
-   que haya). Comandos de calidad: `python -m pytest`, `ruff check .` (o `python -m ruff check .`), `python -m mypy`.
-3. `git fetch` y lee `docs/TAREAS.md` (el único plan). Tu bloque es **el primero de tu humano que no esté ✅**.
-4. Mira si su rama (columna "Rama") ya existe con `git branch -r`:
-   - **No existe** → créala y **resérvala ya**: `git checkout -b <rama>`, `git commit --allow-empty -m "WIP <bloque>: empezado"`,
-     `git push -u origin <rama>`. Si el push falla porque la rama ya apareció, ve al caso siguiente.
-   - **Ya existe** → es trabajo de tu humano empezado en otra conversación. Pregúntale: *"¿Tienes otra conversación
-     trabajando ahora en <bloque>?"*. Si dice que sí, **no la toques** y pasa a su siguiente bloque. Si dice que no,
-     haz `git checkout <rama>`, lee `git log` y **continúa desde ahí** (nunca empieces de cero).
-5. Cuenta el plan en 3 líneas y programa. Puedes crear los archivos auxiliares que necesites **dentro de tus
-   módulos**. No hagas bloques de la otra persona ni cambies `core/` sin avisarlo en el PR.
-6. Haz commits pequeños y **explicativos** ("risk: costes con spread y slippage; falta kill-switch"), y `git push`
-   tras cada uno. Si un push es rechazado: `git pull --rebase`; si hay conflicto con trabajo ajeno, **no fuerces**
-   (`--force` prohibido): para y explícaselo a tu humano.
-7. Al terminar el bloque: tests, ruff y mypy en verde → en la **misma rama** cambia su casilla a ✅ en
-   `docs/TAREAS.md` (solo tu fila) → commit y push → abre el PR (qué hace, cómo probarlo, riesgos/sesgos).
+2. Entorno: intenta `pip install -e ".[dev,data]"`; si falla (sin red o no permitido), sigue con lo que haya.
+   Calidad: `python -m pytest`, `ruff check .` (o `python -m ruff check .`), `python -m mypy`.
+3. **Elige tu bloque** (`git fetch` primero). Recorre los bloques de tu humano en `docs/TAREAS.md` en orden y
+   quédate con el primero que cumpla esto:
+   - Si existe `docs/hechos/<ID>.md` en `origin/main` → **hecho**, sáltalo.
+   - Si su rama existe y en ella existe `docs/hechos/<ID>.md` (`git show origin/<rama>:docs/hechos/<ID>.md`) →
+     **terminado, falta el Merge**: recuérdaselo a tu humano y sáltalo.
+   - Si su rama existe sin ese archivo → **a medias**. Pregunta: *"¿Tienes otra conversación trabajando ahora en
+     <ID>?"*. Si dice que sí, sáltalo. Si dice que no, `git checkout <rama>`, lee `git log` y **continúa desde ahí**.
+   - Si su rama no existe → **es tu bloque**. Resérvalo ya: `git checkout -b <rama> origin/main`,
+     `git commit --allow-empty -m "WIP <ID>: empezado"`, `git push -u origin <rama>`.
+     Si el push falla porque la rama acaba de aparecer, vuelve a evaluar este bloque.
+4. Cuenta el plan en 3 líneas y **empieza sin esperar confirmación** (solo para si hace falta una decisión de
+   producto). Puedes crear los archivos auxiliares que necesites **dentro de tus módulos**. No hagas bloques de la
+   otra persona ni cambies `core/` sin avisarlo en el PR.
+5. Commits pequeños y **explicativos** ("risk: costes con spread y slippage; falta kill-switch") y `git push` tras
+   cada uno. Si un push es rechazado: `git pull --rebase`; si choca con trabajo ajeno, **nunca `--force`**: para y
+   explícaselo a tu humano.
+6. Si dependes de un bloque del otro que aún no está en `main`, no lo copies ni lo esperes: usa en tus tests un
+   objeto falso que cumpla la interfaz de `core/interfaces.py`.
+7. **Al terminar:** tests, ruff y mypy en verde → crea `docs/hechos/<ID>.md` con una línea (qué hace y cómo
+   probarlo) → commit y push → abre el PR hacia `main` (qué hace, cómo probarlo, riesgos/sesgos vistos).
+   No edites `docs/TAREAS.md` para marcar nada (así nunca hay conflictos entre los dos).
 8. Dile a tu humano en 2 líneas: qué está hecho, que pulse **Merge** en el PR, y cuál es su siguiente bloque.
 
 Tu humano es principiante: haz tú todo lo técnico. Español, directo, pocas líneas.
@@ -35,7 +42,7 @@ Tu humano es principiante: haz tú todo lo técnico. Español, directo, pocas l�
 - Si tu humano te pide un bloque del otro: no lo hagas; dile de quién es y ofrécele su siguiente bloque.
   Solo se cambia el reparto si los dos lo deciden y se edita `docs/TAREAS.md`.
 - Los módulos se conectan solo por `core/interfaces.py` y `core/contracts.py` (lee sus docstrings: ahí están
-  las reglas de tamaño, cierre de posiciones, kill-switch y signos).
+  las reglas de tamaño, cierre de posiciones, kill-switch y signos). Configuración: `core.config.load_config("nombre")`.
 
 ## El proyecto (documento oficial: `docs/ARQUITECTURA.md` = `docs/AI_Trader_arquitectura_del_sistema.pdf`)
 

@@ -1,6 +1,6 @@
 # `backtest_and_sim/`
 
-**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
+**Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S3 (ver `docs/TAREAS.md`)
 
 Backtest vela a vela con NautilusTrader, estrés y paper trading.
 

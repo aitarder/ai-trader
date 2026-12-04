@@ -1,6 +1,6 @@
 # `events/`
 
-**Dueño:** Carlos · **Revisor:** Sebastián · **Fase:** 1
+**Dueño:** Carlos · **Revisor:** Sebastián · **Bloque:** C5 (ver `docs/TAREAS.md`)
 
 Noticias, VIX, sentimiento, resultados, IPOs y geopolítica. Entrega MarketEvent.
 

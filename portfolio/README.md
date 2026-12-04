@@ -1,6 +1,6 @@
 # `portfolio/`
 
-**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
+**Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S2 (ver `docs/TAREAS.md`)
 
 El director: votación ponderada por ML + contraste con Monte Carlo. Entrega TradeProposal.
 

@@ -116,8 +116,8 @@ class Signal:
     instrument: Instrument
     generated_at: datetime
     direction: Direction
-    strength: float  # 0..1: intensidad de la señal (p. ej. distancia entre medias normalizada)
-    confidence: float  # 0..1: fiabilidad según la propia estrategia (sin calibrar; la calibra portfolio/)
+    strength: float  # 0..1: intensidad (0 = nada, 1 = señal extrema según los parámetros de la estrategia)
+    confidence: float  # 0..1: fiabilidad según la propia estrategia (0,5 = normal; sin calibrar, lo hace portfolio/)
     horizon: Horizon
     reason: str  # explicación corta para el diario de decisiones
 
@@ -181,6 +181,18 @@ class RiskVerdict:
     - ``Direction.FLAT`` = cerrar toda la posición de ese activo; se aprueba SIEMPRE (también con kill-switch),
       con ``approved_quantity`` = tamaño absoluto de la posición.
     - Con el kill-switch activo, o pérdida diaria / drawdown en el límite, se bloquea toda entrada nueva.
+      Llegar al drawdown máximo ACTIVA el kill-switch, que sigue activo hasta que una persona lo desactive.
+      Manda ``risk.kill_switch.KillSwitch``; ``PortfolioState.kill_switch_active`` es su copia (la rellena el motor).
+      Se bloquea si cualquiera de los dos está activo.
+    - SHORT se bloquea mientras ``allow_short`` sea false. Abrir en contra de una posición abierta se bloquea
+      (primero hay que cerrarla con FLAT). FLAT sin posición se bloquea con motivo "nada que cerrar".
+    - Acciones, ETF y futuros se redondean hacia abajo a unidades enteras; cripto y forex admiten fracciones.
+      Si la cantidad redondeada es 0 → BLOCK.
+    - REDUCE = la cantidad final es menor que la calculada con ``proposed_fraction``.
+    - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
+      ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento), así que no hace falta mirar el cash.
+    - Claves fijas de ``checks``: kill_switch, daily_loss, drawdown, exposure_per_asset, gross_exposure,
+      short_not_allowed, opposite_position, nothing_to_close.
     """
 
     proposal: TradeProposal

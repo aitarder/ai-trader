@@ -1,5 +1,4 @@
-## Bloque de docs/TAREAS.md
-<!-- p. ej. S1 risk/ -->
+## Bloque (ID de docs/TAREAS.md)
 
 ## Qué hace y cómo probarlo
 
