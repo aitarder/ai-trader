@@ -219,7 +219,8 @@ def test_valuation_between_ex_date_and_first_new_bar() -> None:
     before = broker.state(at(2))
     window = broker.state(ex(3) + timedelta(hours=1))
     (pos,) = window.positions
-    assert (pos.quantity, pos.last_price) == (400, pytest.approx(102.0))  # 408 / 4
+    assert pos.quantity == 400
+    assert pos.last_price == pytest.approx(102.0)  # 408 / 4
     assert window.equity == pytest.approx(before.equity)
     assert window.peak_equity == pytest.approx(before.peak_equity)
 
