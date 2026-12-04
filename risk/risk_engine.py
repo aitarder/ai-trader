@@ -1,0 +1,208 @@
+"""Motor de riesgo determinista: aprueba, reduce o bloquea cada ``TradeProposal``.
+
+Cumple ``core.interfaces.RiskGate``. Implementa tal cual las reglas del docstring de
+``core.contracts.RiskVerdict`` (tamaño, FLAT, SHORT, redondeo, REDUCE, kill-switch y claves de ``checks``).
+Sin IA ni azar: misma propuesta + mismo estado (incluido el kill-switch) → mismo veredicto.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+
+from core.contracts import (
+    AssetClass,
+    Direction,
+    Instrument,
+    PortfolioState,
+    Position,
+    RiskDecision,
+    RiskVerdict,
+    TradeProposal,
+)
+from core.interfaces import CostEstimator
+from risk.kill_switch import KillSwitch
+from risk.limits import RiskLimits
+
+EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
+FRACTION_DECIMALS = 8  # cripto y forex: se redondea hacia abajo a 8 decimales
+WHOLE_UNIT_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
+
+CHECK_KEYS = (
+    "kill_switch",
+    "daily_loss",
+    "drawdown",
+    "exposure_per_asset",
+    "gross_exposure",
+    "short_not_allowed",
+    "opposite_position",
+    "nothing_to_close",
+)
+
+
+def round_quantity(instrument: Instrument, quantity: float) -> float:
+    """Redondea hacia abajo: unidades enteras (acciones, ETF, índices, futuros) o 8 decimales (cripto, forex)."""
+    if quantity <= 0:
+        return 0.0
+    if instrument.asset_class in WHOLE_UNIT_CLASSES:
+        return float(math.floor(quantity + EPS))
+    scale = 10.0**FRACTION_DECIMALS
+    return math.floor(quantity * scale + EPS) / scale
+
+
+def _at_limit(value: float, limit: float) -> bool:
+    return value >= limit - EPS
+
+
+def _position_of(state: PortfolioState, instrument: Instrument) -> Position | None:
+    for position in state.positions:
+        if position.instrument == instrument and position.quantity != 0:
+            return position
+    return None
+
+
+class RiskEngine:
+    """Implementación de ``RiskGate``.
+
+    ``limits``: límites de ``config/``. ``costs``: el ``CostModel`` (o cualquier ``CostEstimator``).
+    ``kill_switch``: el botón de parada compartido con el motor; si se omite se crea uno inactivo.
+    """
+
+    def __init__(self, limits: RiskLimits, costs: CostEstimator, kill_switch: KillSwitch | None = None) -> None:
+        self.limits = limits
+        self.costs = costs
+        self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
+
+    def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict:
+        """Veredicto para ``proposal`` con el estado ``state`` y el último cierre conocido ``price``."""
+        if not price > 0 or not math.isfinite(price):
+            raise ValueError(f"el precio debe ser positivo y finito, recibido {price}")
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now debe llevar zona horaria (UTC)")
+
+        checks = dict.fromkeys(CHECK_KEYS, False)
+        reasons: list[str] = []
+
+        # Llegar al drawdown máximo ACTIVA el kill-switch (y sigue activo hasta que lo quite una persona).
+        if _at_limit(state.drawdown, self.limits.max_total_drawdown):
+            checks["drawdown"] = True
+            self.kill_switch.activate(
+                f"drawdown {state.drawdown:.2%} >= máximo {self.limits.max_total_drawdown:.2%}", now
+            )
+        checks["kill_switch"] = self.kill_switch.active or state.kill_switch_active
+        checks["daily_loss"] = _at_limit(state.daily_loss, self.limits.max_daily_loss)
+
+        position = _position_of(state, proposal.instrument)
+        if proposal.direction is Direction.FLAT:
+            return self._close(proposal, position, price, checks)
+
+        # --- Entrada nueva (LONG o SHORT) ---
+        if checks["kill_switch"]:
+            reason = self.kill_switch.reason or "activado en el estado de la cuenta"
+            reasons.append(f"kill-switch activo ({reason}): no se abren posiciones")
+        if checks["daily_loss"]:
+            reasons.append(f"pérdida diaria {state.daily_loss:.2%} en el límite de {self.limits.max_daily_loss:.2%}")
+        if proposal.direction is Direction.SHORT and not self.limits.allow_short:
+            checks["short_not_allowed"] = True
+            reasons.append("cortos no permitidos (allow_short: false)")
+        if position is not None and (position.quantity > 0) != (proposal.direction is Direction.LONG):
+            checks["opposite_position"] = True
+            reasons.append("hay una posición abierta en sentido contrario: primero hay que cerrarla con FLAT")
+        if reasons:
+            return self._block(proposal, reasons, checks)
+
+        return self._size(proposal, state, position, price, checks)
+
+    # ------------------------------------------------------------------ cierres
+
+    def _close(
+        self, proposal: TradeProposal, position: Position | None, price: float, checks: dict[str, bool]
+    ) -> RiskVerdict:
+        """FLAT: se aprueba siempre que haya algo que cerrar; ``checks`` solo informa."""
+        if position is None:
+            checks["nothing_to_close"] = True
+            return self._block(proposal, ["nada que cerrar: no hay posición abierta en este activo"], checks)
+        quantity = abs(position.quantity)
+        return RiskVerdict(
+            proposal=proposal,
+            decision=RiskDecision.APPROVE,
+            approved_quantity=quantity,
+            reasons=(f"cierre de toda la posición ({quantity:g} unidades); cerrar siempre está permitido",),
+            estimated_costs=self.costs.estimate(proposal.instrument, quantity, price),
+            checks=checks,
+        )
+
+    # ------------------------------------------------------------------ tamaño
+
+    def _size(
+        self,
+        proposal: TradeProposal,
+        state: PortfolioState,
+        position: Position | None,
+        price: float,
+        checks: dict[str, bool],
+    ) -> RiskVerdict:
+        """Cantidad = capital × min(fraction, risk_per_trade) / (precio × stop), recortada por exposición."""
+        capital = state.allocated_capital
+        risk_unit = price * proposal.stop_distance
+        requested = round_quantity(proposal.instrument, capital * proposal.proposed_fraction / risk_unit)
+        if requested <= 0:
+            return self._block(proposal, ["la cantidad pedida redondeada es 0"], checks)
+
+        limited_by: list[str] = []
+        quantity = capital * proposal.proposed_fraction / risk_unit
+        if proposal.proposed_fraction > self.limits.risk_per_trade + EPS:
+            quantity = capital * self.limits.risk_per_trade / risk_unit
+            limited_by.append(
+                f"riesgo por operación recortado de {proposal.proposed_fraction:.2%} a {self.limits.risk_per_trade:.2%}"
+            )
+
+        own_value = abs(position.quantity) * price if position is not None else 0.0
+        asset_room = self.limits.max_exposure_per_asset * capital - own_value
+        if quantity * price > asset_room + EPS:
+            checks["exposure_per_asset"] = True
+            quantity = max(0.0, asset_room / price)
+            limited_by.append(f"exposición por activo limitada a {self.limits.max_exposure_per_asset:.0%}")
+
+        others_value = sum(
+            abs(p.quantity) * p.last_price for p in state.positions if p.instrument != proposal.instrument
+        )
+        gross_room = self.limits.max_gross_exposure * capital - others_value - own_value
+        if quantity * price > gross_room + EPS:
+            checks["gross_exposure"] = True
+            quantity = max(0.0, gross_room / price)
+            limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
+
+        approved = round_quantity(proposal.instrument, quantity)
+        if approved <= 0:
+            return self._block(proposal, [*limited_by, "la cantidad aprobada redondeada es 0"], checks)
+
+        costs = self.costs.estimate(proposal.instrument, approved, price)
+        if approved < requested - EPS:
+            return RiskVerdict(
+                proposal=proposal,
+                decision=RiskDecision.REDUCE,
+                approved_quantity=approved,
+                reasons=(f"reducida de {requested:g} a {approved:g} unidades", *limited_by),
+                estimated_costs=costs,
+                checks=checks,
+            )
+        return RiskVerdict(
+            proposal=proposal,
+            decision=RiskDecision.APPROVE,
+            approved_quantity=approved,
+            reasons=(f"aprobada: {approved:g} unidades dentro de todos los límites",),
+            estimated_costs=costs,
+            checks=checks,
+        )
+
+    @staticmethod
+    def _block(proposal: TradeProposal, reasons: list[str], checks: dict[str, bool]) -> RiskVerdict:
+        return RiskVerdict(
+            proposal=proposal,
+            decision=RiskDecision.BLOCK,
+            approved_quantity=0.0,
+            reasons=tuple(reasons),
+            estimated_costs=0.0,
+            checks=checks,
+        )
