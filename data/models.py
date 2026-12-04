@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 
-class DataSourceUnavailable(RuntimeError):
+class DataSourceUnavailableError(RuntimeError):
     """La fuente de datos no se puede usar (falta la librería o el proveedor no responde)."""
 
 

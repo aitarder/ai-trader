@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from core.contracts import Instrument
-from data.models import DataSourceUnavailable, RawBar
+from data.models import DataSourceUnavailableError, RawBar
 from data.sessions import SessionCalendar, SessionClose
 
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
@@ -40,7 +40,7 @@ class YahooSource:
         try:
             import yfinance
         except ImportError as exc:
-            raise DataSourceUnavailable('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
+            raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
 
         # yfinance trata "end" como exclusivo: pedimos un día más y filtramos después.
         frame: Any = yfinance.Ticker(instrument.symbol).history(

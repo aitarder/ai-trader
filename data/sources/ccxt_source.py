@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from core.contracts import Instrument
-from data.models import DataSourceUnavailable, RawBar
+from data.models import DataSourceUnavailableError, RawBar
 
 TIMEFRAMES: dict[str, timedelta] = {
     "1m": timedelta(minutes=1),
@@ -55,7 +55,7 @@ class CcxtSource:
         try:
             import ccxt
         except ImportError as exc:
-            raise DataSourceUnavailable('falta ccxt: ejecuta  pip install -e ".[sources]"') from exc
+            raise DataSourceUnavailableError('falta ccxt: ejecuta  pip install -e ".[sources]"') from exc
 
         exchange: Any = getattr(ccxt, self._exchange_id)({"enableRateLimit": True})
         step_ms = int(self._step.total_seconds() * 1000)
