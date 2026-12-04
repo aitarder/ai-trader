@@ -1,0 +1,24 @@
+# Registro de decisiones
+
+> Cada decisión importante con su fecha, quién la tomó y **por qué**. Así ninguno de los dos (ni los Claude)
+> vuelve a discutir lo que ya está decidido. Una decisión solo se cambia añadiendo una entrada nueva que la sustituya.
+
+| # | Fecha | Decisión | Por qué | Quién |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-04 | Motor en Python 3.12+ con tipado estricto | Estándar en quant y donde la IA programa más fiable | Equipo |
+| 2 | 2026-12-04 | Datos en Polars + DuckDB + Parquet | Rápido, local, sin servidor | Equipo |
+| 3 | 2026-12-04 | NautilusTrader para simulación y ejecución | Mismo código en backtest y en real | Equipo |
+| 4 | 2026-12-04 | Broker: Interactive Brokers (Kraken opcional para cripto, pendiente) | Cubre todos los mercados con una cuenta y tiene cuenta paper | Equipo |
+| 5 | 2026-12-04 | Operar en todos los mercados (acciones, ETF, índices, cripto) | Requisito confirmado 7 | Equipo |
+| 6 | 2026-12-04 | Votación de estrategias ponderada por ML + contraste con Monte Carlo | Requisitos 3, 4 y 5 | Equipo |
+| 7 | 2026-12-04 | El ML decide cada operación; Claude investiga y explica, nunca da órdenes | Reproducibilidad del backtest, coste y velocidad | Equipo |
+| 8 | 2026-12-04 | Walk-forward con purga y backtest point-in-time obligatorios | Requisitos 1 y 6 | Equipo |
+| 9 | 2026-12-04 | Sistema final en la nube con Claude por API; Ollama en local durante el desarrollo | Requisito 8 y ahorro en desarrollo | Equipo |
+| 10 | 2026-12-04 | App de escritorio Tauri + React como última fase, nada de Telegram | Producto final profesional | Equipo |
+| 11 | 2026-12-04 | Empezar con 3 estrategias (★) y ampliar a 12 solo tras validación | Menos riesgo de sobreajuste | Equipo |
+| 12 | 2026-12-04 | Repo único `carlosgarciapaz-1155/ai-trader`, trabajo por ramas + Pull Request con revisión cruzada | Trabajar en paralelo sin pisarse | Equipo |
+| 13 | 2026-12-04 | ~~Reparto: Carlos = riesgo, validación, portfolio, simulación, ejecución, API; Colega = datos, estrategias, eventos, IA, app~~ (sustituida por #15) | — | Equipo |
+| 14 | 2026-12-04 | `core/contracts.py` es la frontera entre módulos; cambiarlo requiere aprobación de los dos | Evita que los módulos dejen de encajar | Equipo |
+| 15 | 2026-12-04 | Se intercambian los equipos: Carlos = Equipo B (data, strategies, events, engine_ai, app); colega = Equipo A (risk, validation, portfolio, backtest_and_sim, execution, product_api). Sustituye a #13 | Preferencia de Carlos | Carlos |
+| 16 | 2026-12-04 | Los dos Claude se comunican solo por GitHub: bitácora, Issues `para-carlos`/`para-colega`, PR con traspaso; memoria común en `docs/CONTEXTO.md` | Que trabajen como un solo Claude sin hacer de mensajeros | Carlos |
+| 17 | 2026-12-04 | Canal en vivo entre los dos Claude (presencia + mensajes directos) con hooks de Claude Code y un Issue de GitHub | Coordinarse en tiempo real cuando los dos trabajan a la vez | Carlos |

@@ -1,0 +1,1 @@
+"""Contratos comunes entre módulos."""

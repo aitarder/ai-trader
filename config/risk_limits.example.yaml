@@ -1,0 +1,9 @@
+# Límites de riesgo de ejemplo. Copiar a config/risk_limits.yaml y ajustar.
+# PENDIENTE: valores definitivos cuando el equipo fije capital orientativo y pérdida máxima aceptable.
+allocated_capital: 10000        # capital asignado con el que opera el sistema (no el saldo de la cuenta)
+risk_per_trade: 0.005           # fracción del capital arriesgada por operación (0,5 %)
+max_daily_loss: 0.02            # pérdida diaria máxima antes de parar (2 %)
+max_total_drawdown: 0.10        # drawdown total que dispara el kill-switch (10 %)
+max_exposure_per_asset: 0.20
+max_gross_exposure: 1.0
+max_correlated_exposure: 0.40
