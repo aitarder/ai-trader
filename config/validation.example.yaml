@@ -1,0 +1,36 @@
+# Configuración de validation/ (bloques C4 y C6). Para cambiarla, copia este archivo a config/validation.yaml.
+# PROVISIONAL: los umbrales de aprobado y el tamaño de las ventanas los deciden Carlos y Sebastián.
+# Son puntos de partida conservadores, no valores optimizados.
+
+# Periodos por año para anualizar Sharpe, Sortino y volatilidad. La curva de equity debe estar muestreada a
+# esa frecuencia (una equity por día de mercado). Bolsa: 252 sesiones; forex: 5 días × 52 semanas; cripto: 365.
+# Cartera mixta: se usa el MAYOR de sus activos (con cripto → 365, con equity diaria de todos los días).
+periods_per_year:
+  stock: 252
+  etf: 252
+  index: 252
+  future: 252
+  forex: 260
+  crypto: 365
+
+# PROVISIONAL: umbrales de aprobado (todos sobre resultados NETOS de costes y fuera de muestra).
+thresholds:
+  require_walk_forward: true  # sin walk-forward un backtest no se aprueba (principio 2 de CLAUDE.md)
+  min_folds: 3                # ventanas de walk-forward mínimas para que cuente
+  min_positive_folds: 0.5     # fracción mínima de ventanas de prueba con resultado neto positivo
+  min_trades: 30              # operaciones cerradas mínimas (con menos, las métricas son ruido)
+  min_sharpe: 0.5             # Sharpe anualizado mínimo
+  max_drawdown: 0.25          # caída máxima permitida desde el pico (0.25 = 25 %)
+  min_profit_factor: 1.1      # ganancias brutas / pérdidas brutas de las operaciones (netas de costes)
+  min_expectancy: 0.0         # beneficio medio por operación (moneda): debe ser ESTRICTAMENTE mayor
+  min_deflated_sharpe: 0.95   # probabilidad de que el Sharpe real sea > 0 tras corregir por nº de pruebas
+
+# PROVISIONAL: walk-forward con purga y embargo, dentro del tramo de desarrollo de config/data (train +
+# validación). El tramo fuera de muestra (OOS) nunca entra aquí: sigue cerrado con llave.
+walk_forward:
+  train_days: 730      # tamaño de la ventana de entrenamiento (días naturales)
+  test_days: 182       # tamaño de cada ventana de prueba; las de prueba no se solapan
+  step_days: 182       # avance entre ventanas (>= test_days)
+  purge_days: 30       # horizonte máximo de una operación/etiqueta: no se entrena con datos cuyo resultado cae en la prueba
+  embargo_days: null   # hueco extra entre entrenamiento y prueba; null = el embargo de config/data (splits)
+  anchored: false      # false = ventana móvil; true = el entrenamiento empieza siempre al principio
