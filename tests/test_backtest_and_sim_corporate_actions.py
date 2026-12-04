@@ -182,34 +182,85 @@ def test_action_of_other_instrument_does_not_touch_position() -> None:
     assert broker.state(at(4)).positions[0].quantity == 10
 
 
-def test_late_dividend_uses_quantity_held_on_ex_date() -> None:
+def test_late_published_dividend_is_paid_on_ex_date() -> None:
+    """El broker (el mundo real) paga en el ex-date aunque nuestra fuente se entere dos días después."""
     bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (100.0, 100.0), (98.0, 98.0), (98.0, 98.0), (99.0, 99.0)])
-    broker = make(bars, [dividend(3, 2.0, available=at(5))])  # se publica dos días tarde
+    broker = make(bars, [dividend(3, 2.0, available=at(5))])
     broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
     broker.fills(at(1))
-    broker.submit(verdict(AAPL, Direction.FLAT, 0), at(3))
-    broker.fills(at(4))  # vende las 10 después del ex-date: el dividendo sigue siendo suyo
-    cash = broker.state(at(4)).cash
-    assert broker.state(at(5)).cash == pytest.approx(cash + 20.0)
+    cash = broker.state(at(2)).cash
+    assert broker.state(at(3)).cash == pytest.approx(cash + 20.0)
+    assert broker.state(at(5)).cash == pytest.approx(cash + 20.0)  # una sola vez
 
 
-def test_late_split_with_fills_after_ex_date_raises() -> None:
-    broker = make(SPLIT_BARS, [split(3, 4.0, available=at(4))])
-    broker.submit(verdict(AAPL, Direction.LONG, 10), at(2))
-    broker.fills(at(3))  # se ejecuta tras el ex-date, cuando aún no se sabía del split
-    with pytest.raises(CorporateActionError, match="conocido tarde"):
-        broker.state(at(4))
+def test_late_published_split_is_applied_on_ex_date_without_fake_crash() -> None:
+    broker = make(SPLIT_BARS, [split(3, 4.0, available=at(4) + timedelta(hours=1))])
+    broker.submit(verdict(AAPL, Direction.LONG, 100), at(0))
+    broker.fills(at(1))
+    before = broker.state(at(2))
+    after = broker.state(at(3))
+    assert after.positions[0].quantity == 400
+    assert after.equity / before.equity - 1 > -0.02  # sin desplome falso del −75 % de la posición
 
 
-def test_late_split_without_fills_after_ex_date_is_applied() -> None:
-    broker = make(SPLIT_BARS, [split(3, 4.0, available=at(4))])
+def test_buy_after_late_published_split_works() -> None:
+    broker = make(SPLIT_BARS, [split(3, 4.0, available=at(4) + timedelta(hours=1))])
+    broker.submit(verdict(AAPL, Direction.LONG, 10), at(3))  # decidida ya con precios post-split
+    (fill,) = broker.fills(at(4))
+    assert fill.quantity == 10
+    assert broker.state(at(4) + timedelta(hours=2)).positions[0].quantity == 10
+
+
+def test_valuation_between_ex_date_and_first_new_bar() -> None:
+    """Entre el ex-date y la primera vela posterior, el último cierre conocido es pre-split: se convierte."""
+    broker = make(SPLIT_BARS, [split(3, 4.0)])
+    broker.submit(verdict(AAPL, Direction.LONG, 100), at(0))
+    broker.fills(at(1))
+    before = broker.state(at(2))
+    window = broker.state(ex(3) + timedelta(hours=1))
+    (pos,) = window.positions
+    assert (pos.quantity, pos.last_price) == (400, pytest.approx(102.0))  # 408 / 4
+    assert window.equity == pytest.approx(before.equity)
+    assert window.peak_equity == pytest.approx(before.peak_equity)
+
+
+def test_dividend_valuation_between_ex_date_and_first_new_bar() -> None:
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (100.0, 100.0), (98.0, 98.0)])
+    broker = make(bars, [dividend(3, 2.0)])
     broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
     broker.fills(at(1))
-    assert broker.state(at(3)).positions[0].quantity == 10  # aún no se sabe
-    assert broker.state(at(4)).positions[0].quantity == 40
+    before = broker.state(at(2))
+    window = broker.state(ex(3) + timedelta(hours=1))
+    assert window.positions[0].last_price == pytest.approx(98.0)
+    assert window.equity == pytest.approx(before.equity)  # el dividendo no se cuenta dos veces
 
 
-def test_announced_split_is_not_applied_early() -> None:
+def test_split_added_after_the_fact_with_later_fills_raises() -> None:
+    source = MemoryCorporateActions()
+    store = BarStore(MemoryBackend())
+    store.write(SPLIT_BARS)
+    broker = SimBroker(PointInTimeReader(store), NO_COSTS, initial_cash=CASH, actions=source)
+    broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
+    broker.fills(at(1))
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(3))
+    broker.fills(at(4))  # compra tras el ex-date sin saber nada del split
+    source.add([split(3, 4.0)])  # alguien lo añade a mano después
+    with pytest.raises(CorporateActionError, match="reconstruir"):
+        broker.state(at(4) + timedelta(hours=2))
+
+
+def test_split_added_after_the_fact_without_position_at_ex_is_ignored() -> None:
+    source = MemoryCorporateActions()
+    store = BarStore(MemoryBackend())
+    store.write(SPLIT_BARS)
+    broker = SimBroker(PointInTimeReader(store), NO_COSTS, initial_cash=CASH, actions=source)
+    broker.submit(verdict(AAPL, Direction.LONG, 10), at(3))
+    broker.fills(at(4))
+    source.add([split(3, 4.0)])
+    assert broker.state(at(4) + timedelta(hours=2)).positions[0].quantity == 10
+
+
+def test_announced_split_is_not_applied_before_ex_date() -> None:
     broker = make(SPLIT_BARS, [split(3, 4.0, available=at(0))])
     broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
     broker.fills(at(1))

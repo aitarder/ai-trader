@@ -33,13 +33,18 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
     cantidad se redondea hacia cero a unidades enteras y la fracción se cobra en efectivo ("cash in lieu") al
     último precio conocido ya convertido (sin costes).
   - Dividendo ``D``: ``cash += cantidad × D`` (una posición corta lo paga). Sin retenciones fiscales.
-  - Se aplican cuando son aplicables point-in-time (ya ocurrieron y ya se conocían), en orden cronológico con las
-    ejecuciones (la acción con ``effective_at`` anterior a la vela de ejecución va antes).
+  - Se aplican en su ``effective_at`` (el ex-date), aunque nuestra fuente de datos se entere más tarde: el
+    simulador hace de mundo real y un broker real convierte la posición ese mismo día. No es mirar al futuro: es la
+    cuenta tal como se vería en el broker. Las estrategias sí esperan a ``available_at`` (lector ajustado).
+    Van en orden cronológico con las ejecuciones (la acción con ``effective_at`` anterior a la vela de ejecución
+    va antes).
+  - Valoración: entre el ex-date y la primera vela posterior, el último cierre conocido aún es el de antes; se pasa
+    a las unidades nuevas (÷ ratio, − dividendo) para que la equity no salte ni falsee el pico y el kill-switch.
   - Una orden pendiente que cruza un split se ejecuta con la cantidad convertida (``approved_quantity`` × ``r``,
     redondeada igual); si queda en 0 no se ejecuta.
-  - Si una acción se publica tarde (después de su ex-date) y entretanto hubo ejecuciones de ese activo, un split
-    da ``CorporateActionError`` (no se puede reconstruir la posición sin inventar); el dividendo se calcula con la
-    cantidad que había en el ex-date. Con datos históricos (``available_at`` = ex-date) no pasa nunca.
+  - Si alguien añade a la fuente, con el simulador ya en marcha, una acción con efecto ya pasado: el dividendo se
+    calcula con la cantidad que había en el ex-date; un split da ``CorporateActionError`` si hubo ejecuciones
+    posteriores a su efecto con posición en el ex-date (no se puede reconstruir sin inventar).
 """
 
 from __future__ import annotations
@@ -68,13 +73,13 @@ from data.corporate_actions import (
     CorporateAction,
     CorporateActionError,
     CorporateActionSource,
-    applicable_actions,
-    newly_applicable,
+    adjust_bars,
 )
 
 _LOG = logging.getLogger(__name__)
 _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar la vela de ejecución
 _ZERO_TOLERANCE = 1e-9  # cantidades por debajo (relativas a la posición previa) se consideran 0
+_END_OF_TIME = datetime.max.replace(tzinfo=UTC)
 _WHOLE_UNITS = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
 
 
@@ -142,7 +147,7 @@ class SimBroker:
         self._equity_curve: list[tuple[datetime, float]] = []
         self._fill_history: list[Fill] = []
         self._actions = actions
-        self._actions_checked_until: datetime | None = None
+        self._seen_actions: set[CorporateAction] = set()
         self._applied_actions: list[CorporateAction] = []
 
     # ------------------------------------------------------------------ interfaz Broker
@@ -208,7 +213,7 @@ class SimBroker:
         for instrument, holding in self._holdings.items():
             known = self._read(instrument, now, 1)
             if known:
-                holding.last_price = known[-1].close
+                holding.last_price = self._value_price(known[-1], now)
             market_value += holding.quantity * holding.last_price
             positions.append(Position(instrument, holding.quantity, holding.avg_price, holding.last_price))
         equity = self._cash + market_value
@@ -340,29 +345,55 @@ class SimBroker:
 
     # ------------------------------------------------------------------ acciones corporativas
 
-    def _new_actions(self, now: datetime, *, extra: set[Instrument]) -> list[CorporateAction]:
-        """Acciones que pasan a ser aplicables desde la última comprobación, de los activos que importan (alguna
-        vez operados, incluidos los ya cerrados por si un dividendo llega tarde, o con orden que se va a ejecutar
-        ahora), ordenadas por ``effective_at``."""
+    def _world_actions(self, instrument: Instrument, now: datetime) -> list[CorporateAction]:
+        """Acciones del activo que YA OCURRIERON en ``now`` (``effective_at <= now``), se supieran o no.
+
+        El simulador hace de mundo real: un broker convierte la posición el mismo ex-date aunque nuestra fuente de
+        datos se entere más tarde. No es mirar al futuro: lo que ve el motor es la cuenta tal como la vería en el
+        broker real ese día. Las estrategias, en cambio, solo ven lo ya conocido (``AdjustedReader``).
+        """
         if self._actions is None:
             return []
-        after = self._actions_checked_until
-        self._actions_checked_until = now
+        occurred = [a for a in self._actions.actions(instrument, as_of=_END_OF_TIME) if a.effective_at <= now]
+        for action in occurred:
+            if action.instrument != instrument:
+                raise ValueError(
+                    f"la fuente devolvió una acción de {action.instrument.symbol} pidiendo {instrument.symbol}"
+                )
+        return sorted(occurred, key=lambda a: (a.effective_at, a.kind.value))
+
+    def _new_actions(self, now: datetime, *, extra: set[Instrument]) -> list[CorporateAction]:
+        """Acciones ya ocurridas que aún no se han tratado, de los activos que importan (con posición, alguna vez
+        operados o con orden que se va a ejecutar ahora), ordenadas por ``effective_at``.
+
+        Se recuerda cada acción tratada (no un cursor de tiempo): así una acción añadida a la fuente con efecto ya
+        pasado no se pierde en silencio.
+        """
+        if self._actions is None:
+            return []
         found: list[CorporateAction] = []
         traded = {f.instrument for f in self._fill_history}
         for instrument in sorted(set(self._holdings) | traded | extra, key=lambda i: (i.symbol, i.asset_class)):
-            found += newly_applicable(self._actions, instrument, after=after, as_of=now)
+            found += [a for a in self._world_actions(instrument, now) if a not in self._seen_actions]
+        self._seen_actions.update(found)
         return sorted(found, key=lambda a: (a.effective_at, a.instrument.symbol, a.kind.value))
 
     def _split_ratio(self, instrument: Instrument, submitted_at: datetime, bar: Bar, now: datetime) -> float:
         """Producto de los splits con efecto entre el envío y la vela de ejecución (1 si no hay)."""
-        if self._actions is None:
-            return 1.0
         ratio = 1.0
-        for action in applicable_actions(self._actions, instrument, as_of=now):
+        for action in self._world_actions(instrument, now):
             if action.kind is ActionKind.SPLIT and submitted_at < action.effective_at <= bar.timestamp:
                 ratio *= action.value
         return ratio
+
+    def _value_price(self, last: Bar, now: datetime) -> float:
+        """Precio para valorar la posición: el último cierre real, pasado a las unidades de hoy si desde entonces
+        hubo un split o un dividendo (entre el ex-date y la primera vela posterior el cierre conocido aún es el de
+        antes; sin esto la posición ya convertida se valoraría ×ratio y falsearía equity, pico y kill-switch)."""
+        if self._actions is None or last.instrument.asset_class not in _WHOLE_UNITS:
+            return last.close
+        later = [a for a in self._world_actions(last.instrument, now) if a.effective_at > last.timestamp]
+        return adjust_bars([last], later)[0].close if later else last.close
 
     def _apply_action(self, action: CorporateAction) -> None:
         instrument = action.instrument
@@ -377,14 +408,15 @@ class SimBroker:
                 self._applied_actions.append(action)
                 _LOG.info("dividendo de %s: %g × %g = %g", instrument.symbol, held, action.value, held * action.value)
             return
-        if any(f.instrument == instrument and f.filled_at > action.effective_at for f in self._fill_history):
+        held_at_ex = (holding.quantity if holding is not None else 0.0) - after_ex
+        if held_at_ex == 0:
+            return  # no había posición en el ex-date: lo comprado después ya va en unidades nuevas
+        if after_ex != 0 or holding is None:
+            # Solo pasa si alguien añade a la fuente un split con efecto ya pasado mientras el simulador corre.
             raise CorporateActionError(
-                f"split de {instrument.symbol} con efecto {action.effective_at.isoformat()} conocido tarde "
-                f"({action.available_at.isoformat()}) y con ejecuciones posteriores a su efecto: el simulador no "
-                "puede reconstruir la posición"
+                f"split de {instrument.symbol} con efecto {action.effective_at.isoformat()} añadido después de "
+                "ejecutar órdenes posteriores a su efecto: el simulador no puede reconstruir la posición"
             )
-        if holding is None:
-            return
         ratio = action.value
         quantity = holding.quantity * ratio
         price = holding.last_price / ratio

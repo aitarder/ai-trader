@@ -176,7 +176,8 @@ class MemoryCorporateActions:
             if old is not None and old != action:
                 raise ValueError(
                     f"{action.instrument.symbol}: ya hay un {action.kind.value} con efecto "
-                    f"{action.effective_at.isoformat()} distinto ({old.value} frente a {action.value})"
+                    f"{action.effective_at.isoformat()} distinto ({old.value} frente a {action.value}); si son dos "
+                    "dividendos del mismo día (ordinario + extraordinario), súmalos en uno"
                 )
             bucket[key] = action
         self._by_instrument = staged
@@ -360,7 +361,7 @@ def load_actions_csv(
     for instrument in instruments:
         by_symbol.setdefault(instrument.symbol, []).append(instrument)
     actions: list[CorporateAction] = []
-    with path.open(encoding="utf-8", newline="") as fh:
+    with path.open(encoding="utf-8-sig", newline="") as fh:  # -sig: CSV guardados con Excel (BOM)
         reader = csv.DictReader(fh)
         missing = [c for c in CSV_COLUMNS if c not in (reader.fieldnames or [])]
         if missing:

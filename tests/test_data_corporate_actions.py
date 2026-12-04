@@ -551,3 +551,10 @@ def test_data_config_corporate_actions_path() -> None:
     assert config.corporate_actions_path is not None
     assert config.corporate_actions_path.is_absolute()
     assert config.corporate_actions_path.name == "corporate_actions.csv"
+
+
+def test_load_actions_csv_saved_by_excel_with_bom(tmp_path: Path) -> None:
+    path = tmp_path / "acciones.csv"
+    path.write_bytes("symbol,ex_date,kind,value\r\nAAPL,2024-06-10,split,10\r\n".encode("utf-8-sig"))
+    source = load_actions_csv(path, [AAPL], sessions=CAL)
+    assert len(source.actions(AAPL, as_of=datetime(2030, 1, 1, tzinfo=UTC))) == 1

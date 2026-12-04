@@ -223,3 +223,36 @@ def test_cli_uses_actions_csv(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     bad.write_text("symbol,ex_date,kind,value\nZZZ,2024-05-01,split,2\n", encoding="utf-8")
     assert main([*base, "--salida", str(tmp_path / "mal"), "--acciones", str(bad)]) == 2
     assert "ZZZ" in capsys.readouterr().err
+
+
+def test_other_market_publishing_between_ex_date_and_next_bar() -> None:
+    """Un activo de otro mercado publica entre el ex-date (≈09:00 UTC aquí) y la vela del ex-date (21:00 UTC):
+    hay pasos del motor en ese hueco. La cuenta no puede saltar ×ratio ni activar el kill-switch."""
+    eu = stock("EEE")
+    eu_bars = make_bars(eu, random_walk(N, seed=99, vol=0.01), start=T0 - timedelta(hours=8))  # cierra 13:00 UTC
+    universe = [*UNIVERSE, eu]
+
+    def run(bars: list[Bar], source: MemoryCorporateActions | None) -> BacktestResult:
+        return run_backtest(
+            base_reader=memory_reader(bars + eu_bars),
+            universe=universe,
+            start=START,
+            end=END,
+            capital=CAPITAL,
+            costs=ZeroCosts(),
+            actions=source,
+        )
+
+    plain_mixed, adjusted_mixed = run(market_a(), None), run(market_b(), actions())
+    in_window = [
+        t
+        for t, _ in adjusted_mixed.equity_curve
+        for i, _ in SPLITS.values()
+        if T0 + timedelta(days=i) - timedelta(hours=12) <= t < T0 + timedelta(days=i) + timedelta(hours=1)
+    ]
+    assert in_window, "el escenario debe tener pasos entre el ex-date y la vela del ex-date"
+    assert not adjusted_mixed.kill_switch_active
+    assert decisions(adjusted_mixed) == decisions(plain_mixed)
+    a, b = dict(plain_mixed.equity_curve), dict(adjusted_mixed.equity_curve)
+    assert a.keys() == b.keys()
+    assert max(abs(b[t] / a[t] - 1) for t in a) < 2e-3

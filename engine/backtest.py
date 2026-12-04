@@ -354,7 +354,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Acciones corporativas: {actions_path}", file=sys.stderr)
     else:
         actions = MemoryCorporateActions()
-        print("Acciones corporativas: ninguna (sin archivo); los precios no se ajustan.", file=sys.stderr)
+        print(
+            f"AVISO: no hay archivo de acciones corporativas ({actions_path}): los precios NO se ajustan por splits "
+            "ni dividendos; con acciones que hayan tenido splits el backtest no es fiable.",
+            file=sys.stderr,
+        )
     reader = PointInTimeReader(store)
     end = args.hasta.replace(hour=23, minute=59, second=59) if args.hasta else datetime.now(UTC)
     limits = load_risk_limits()
