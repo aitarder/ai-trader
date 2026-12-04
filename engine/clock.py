@@ -27,6 +27,11 @@ class GuardedReader:
         self._now: datetime | None = None
 
     @property
+    def adjusted(self) -> bool:
+        """True si el lector de abajo da precios ajustados por splits/dividendos (``data/``, bloque C3)."""
+        return getattr(self._inner, "adjusted", False) is True
+
+    @property
     def now(self) -> datetime | None:
         """Ahora fijado por el motor (None antes del primer paso)."""
         return self._now

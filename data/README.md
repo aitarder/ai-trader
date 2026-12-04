@@ -12,6 +12,8 @@ fuente (Yahoo / CCXT / CSV) → RawBar fechada por CIERRE en UTC
    → Bar con available_at = cierre + retraso del tipo de activo
    → BarStore (Parquet, solo añadir: nunca sobrescribe)
    → PointInTimeReader (único modo de leer: con "ahora"; pedir el futuro = LookAheadError)
+        · adjusted=False → precios reales (broker / simulador)
+        · adjusted=True  → splits y dividendos conocidos en "ahora" aplicados (estrategias / director)
 ```
 
 | Archivo | Qué hace |
@@ -19,7 +21,8 @@ fuente (Yahoo / CCXT / CSV) → RawBar fechada por CIERRE en UTC
 | `sources/` | Adaptadores: `CsvSource`, `YahooSource` (diario), `CcxtSource` (cripto, con paginación) |
 | `sessions.py` | Hora real de cierre de cada mercado (con horario de verano) para fechar velas diarias |
 | `cleaning.py` | Validación, duplicados, velas sin cerrar, saltos sospechosos y `available_at` |
-| `store.py` | `BarStore` de solo añadir, backends Memoria/Parquet y `PointInTimeReader` |
+| `store.py` | `BarStore` de solo añadir, backends Memoria/Parquet y `PointInTimeReader` (opción `adjusted=True`) |
+| `corporate_actions.py` | C3: `CorporateAction` (split, contra-split, dividendo), fuente en memoria, CSV, ajuste point-in-time y `AdjustedReader` |
 | `splits.py` | Tramos train / validación / fuera de muestra con embargo; el OOS va cerrado con llave |
 | `config.py` | Carga `config/data.yaml` (o `config/data.example.yaml`) |
 | `ingest.py` | Tubería completa y comando de terminal |
@@ -35,18 +38,32 @@ python -m data.ingest --symbol BTC/USDT --asset crypto --currency USDT --source 
 Los datos quedan en `data_store/bars/` (ignorado por git). Para leerlos desde código:
 
 ```python
+from data.config import load_data_config
+from data.corporate_actions import load_actions_csv
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 
-reader = PointInTimeReader(BarStore(ParquetBackend(config.store_path)))
-bars = reader.latest(instrument, as_of=ahora, count=200)  # listo para BaseStrategy.on_bars
+config = load_data_config()
+store = BarStore(ParquetBackend(config.store_path))
+reader = PointInTimeReader(store)
+bars = reader.latest(instrument, as_of=ahora, count=200)  # precios reales (para el broker)
+
+acciones = load_actions_csv(config.corporate_actions_path, store.instruments(), sessions=config.sessions)
+ajustado = PointInTimeReader(store, adjusted=True, actions=acciones)
+bars = ajustado.latest(instrument, as_of=ahora, count=200)  # listo para BaseStrategy.on_bars
 ```
 
 ## Sesgos y límites conocidos (léelos antes de fiarte de un backtest)
 
 - **Supervivencia:** Yahoo y los exchanges solo listan lo que existe hoy. Un universo elegido "hoy" excluye empresas
   quebradas o deslistadas y sobrevalora resultados. Pendiente: universo histórico point-in-time (fuente de pago o IBKR).
-- **Precios sin ajustar:** se guardan así a propósito (los ajustados filtran el futuro). Los splits aparecen como
-  saltos sospechosos en el informe; falta aplicar ajustes corporativos point-in-time antes de las estrategias.
+- **Precios sin ajustar:** se guardan así a propósito (los ajustados "de hoy" filtran el futuro). El ajuste se hace
+  al leer y solo con lo conocido en ese momento (`adjusted=True`, bloque C3): una acción se aplica cuando ya ocurrió
+  (`effective_at`) y ya se sabía (`available_at`). Cada día del backtest ve la serie que habría visto ese día.
+- **Acciones corporativas:** de momento se cargan a mano (`config/data`: `corporate_actions_path`, un CSV con
+  `symbol,ex_date,kind,value[,available_at]`). Sin `available_at` se usa el propio ex-date. Los dividendos van en
+  acciones de antes del ex-date (Yahoo los da ya ajustados por splits posteriores: hay que deshacerlo). Fuente real
+  pendiente de I2. Sin retenciones fiscales, spin-offs ni cambios de símbolo. Cripto, forex, futuros e índices no
+  tienen acciones corporativas.
 - **`available_at` estimado:** para datos históricos no sabemos cuándo los publicó el proveedor; usamos cierre +
   retraso conservador (`config/data.example.yaml`). Los días de cierre anticipado se fechan a la hora normal (lado seguro).
 - **Revisiones del proveedor:** se conserva la primera versión y se cuentan los conflictos.
