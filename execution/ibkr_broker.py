@@ -358,6 +358,11 @@ class IbkrBroker:
     def open_orders(self) -> list[OrderRecord]:
         return [o for o in self._ledger.orders.values() if not o.status.is_terminal]
 
+    def pending_instruments(self) -> frozenset[Instrument]:
+        """Activos con alguna orden viva en IBKR. Una cancelada o rechazada deja de contar: así el motor sabe que
+        no llegará su ``Fill`` y puede volver a decidir sobre el activo."""
+        return frozenset(o.instrument for o in self.open_orders())
+
     def connect(self, now: datetime) -> None:
         """Conecta, comprueba que la cuenta es paper y reconcilia. Lo hacen solas las demás llamadas."""
         _require_utc(now)

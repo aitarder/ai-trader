@@ -1,0 +1,21 @@
+# Configuración de engine/ (bloque S5). Para cambiarla, copia este archivo a config/engine.yaml.
+
+# Capital asignado inicial. null = el de config/risk_limits (allocated_capital). En marcha se cambia desde la API.
+allocated_capital: null
+
+# Velas que se pasan a cada estrategia en cada paso. Debe cubrir la historia mínima de todas
+# (momentum_v1 necesita lookback + skip + 1 = 148). Si es menor, el motor da error al arrancar.
+lookback_bars: 300
+
+# Stop por cierre: si el último cierre cruza precio_medio × (1 ∓ stop_distance) de la propuesta que abrió la
+# posición, el motor propone FLAT (pasa por risk/ como todo) y se ejecuta en la apertura de la vela siguiente.
+# Sin esto el tamaño de risk/ (que supone que el stop salta) no se cumple.
+enforce_stops: true
+
+# Una orden enviada sin ejecución pasado este tiempo se avisa en el diario (no se olvida: el broker la sigue
+# teniendo). Mientras está pendiente, el activo no recibe órdenes nuevas (evita duplicados).
+pending_order_timeout_hours: 120
+
+# Estado del motor (kill-switch, stops, órdenes pendientes) y diario en modo paper/live. Ignorado por git.
+state_path: engine_state/engine_state.json
+journal_path: engine_state/journal.jsonl

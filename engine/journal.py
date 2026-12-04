@@ -1,0 +1,375 @@
+"""Diario de decisiones del motor: qué se decidió, por qué, qué se ejecutó y cómo iba la cuenta.
+
+Formato: JSON Lines (una línea JSON por entrada, solo de añadir). Se puede consultar con DuckDB sin convertir nada:
+``duckdb -c "select * from read_json_auto('engine_state/journal.jsonl') where type = 'decision'"``.
+
+Tipos de entrada (campo ``type``):
+- ``decision``: un ``DecisionRecord`` completo (propuesta, señales, veredicto de riesgo con motivos y ``checks``).
+- ``fill``: una ejecución (``Fill``) con su coste.
+- ``equity``: foto de la cuenta al empezar un paso (para la curva de equity y el informe de ``validation/``).
+- ``note``: aviso del motor (orden caducada, stop sin datos, cambio de capital o de kill-switch...).
+
+Cumple ``core.interfaces.Journal`` (``record``) y añade ``record_fill``, ``record_equity`` y ``record_note``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import IO, Any, Protocol
+
+from core.contracts import (
+    AssetClass,
+    DecisionRecord,
+    Direction,
+    Fill,
+    Horizon,
+    Instrument,
+    PortfolioState,
+    RiskDecision,
+    RiskVerdict,
+    Signal,
+    TradeProposal,
+)
+
+# ---------------------------------------------------------------------------------------------- serialización
+
+
+def _dt(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _parse_dt(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError(f"fecha no válida en el diario: {value!r}")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError(f"fecha sin zona horaria en el diario: {value!r}")
+    return parsed
+
+
+def instrument_to_dict(instrument: Instrument) -> dict[str, Any]:
+    return {
+        "symbol": instrument.symbol,
+        "asset_class": instrument.asset_class.value,
+        "currency": instrument.currency,
+        "exchange": instrument.exchange,
+    }
+
+
+def instrument_from_dict(data: dict[str, Any]) -> Instrument:
+    return Instrument(str(data["symbol"]), AssetClass(data["asset_class"]), str(data["currency"]), data["exchange"])
+
+
+def signal_to_dict(signal: Signal) -> dict[str, Any]:
+    return {
+        "strategy_id": signal.strategy_id,
+        "instrument": instrument_to_dict(signal.instrument),
+        "generated_at": _dt(signal.generated_at),
+        "direction": signal.direction.value,
+        "strength": signal.strength,
+        "confidence": signal.confidence,
+        "horizon": signal.horizon.value,
+        "reason": signal.reason,
+    }
+
+
+def signal_from_dict(data: dict[str, Any]) -> Signal:
+    return Signal(
+        strategy_id=str(data["strategy_id"]),
+        instrument=instrument_from_dict(data["instrument"]),
+        generated_at=_parse_dt(data["generated_at"]),
+        direction=Direction(data["direction"]),
+        strength=float(data["strength"]),
+        confidence=float(data["confidence"]),
+        horizon=Horizon(data["horizon"]),
+        reason=str(data["reason"]),
+    )
+
+
+def proposal_to_dict(proposal: TradeProposal) -> dict[str, Any]:
+    return {
+        "instrument": instrument_to_dict(proposal.instrument),
+        "created_at": _dt(proposal.created_at),
+        "direction": proposal.direction.value,
+        "probability": proposal.probability,
+        "proposed_fraction": proposal.proposed_fraction,
+        "stop_distance": proposal.stop_distance,
+        "contributing_signals": [signal_to_dict(s) for s in proposal.contributing_signals],
+        "reason": proposal.reason,
+    }
+
+
+def proposal_from_dict(data: dict[str, Any]) -> TradeProposal:
+    return TradeProposal(
+        instrument=instrument_from_dict(data["instrument"]),
+        created_at=_parse_dt(data["created_at"]),
+        direction=Direction(data["direction"]),
+        probability=float(data["probability"]),
+        proposed_fraction=float(data["proposed_fraction"]),
+        stop_distance=float(data["stop_distance"]),
+        contributing_signals=tuple(signal_from_dict(s) for s in data["contributing_signals"]),
+        reason=str(data["reason"]),
+    )
+
+
+def verdict_to_dict(verdict: RiskVerdict) -> dict[str, Any]:
+    return {
+        "proposal": proposal_to_dict(verdict.proposal),
+        "decision": verdict.decision.value,
+        "approved_quantity": verdict.approved_quantity,
+        "reasons": list(verdict.reasons),
+        "estimated_costs": verdict.estimated_costs,
+        "checks": dict(verdict.checks),
+    }
+
+
+def verdict_from_dict(data: dict[str, Any]) -> RiskVerdict:
+    return RiskVerdict(
+        proposal=proposal_from_dict(data["proposal"]),
+        decision=RiskDecision(data["decision"]),
+        approved_quantity=float(data["approved_quantity"]),
+        reasons=tuple(str(r) for r in data["reasons"]),
+        estimated_costs=float(data["estimated_costs"]),
+        checks={str(k): bool(v) for k, v in data["checks"].items()},
+    )
+
+
+def decision_to_dict(record: DecisionRecord) -> dict[str, Any]:
+    return {
+        "decided_at": _dt(record.decided_at),
+        "verdict": verdict_to_dict(record.verdict),
+        "mode": record.mode,
+        "notes": record.notes,
+    }
+
+
+def decision_from_dict(data: dict[str, Any]) -> DecisionRecord:
+    return DecisionRecord(
+        decided_at=_parse_dt(data["decided_at"]),
+        verdict=verdict_from_dict(data["verdict"]),
+        mode=str(data["mode"]),
+        notes=str(data["notes"]),
+    )
+
+
+def fill_to_dict(fill: Fill) -> dict[str, Any]:
+    return {
+        "instrument": instrument_to_dict(fill.instrument),
+        "filled_at": _dt(fill.filled_at),
+        "quantity": fill.quantity,
+        "price": fill.price,
+        "costs": fill.costs,
+    }
+
+
+def fill_from_dict(data: dict[str, Any]) -> Fill:
+    return Fill(
+        instrument=instrument_from_dict(data["instrument"]),
+        filled_at=_parse_dt(data["filled_at"]),
+        quantity=float(data["quantity"]),
+        price=float(data["price"]),
+        costs=float(data["costs"]),
+    )
+
+
+# ---------------------------------------------------------------------------------------------- diarios
+
+
+@dataclass(frozen=True, slots=True)
+class EquityPoint:
+    """Foto de la cuenta en un paso del motor."""
+
+    at: datetime
+    equity: float
+    cash: float
+    allocated_capital: float
+    drawdown: float
+    kill_switch_active: bool
+
+    @classmethod
+    def from_state(cls, state: PortfolioState) -> EquityPoint:
+        return cls(
+            at=state.as_of,
+            equity=state.equity,
+            cash=state.cash,
+            allocated_capital=state.allocated_capital,
+            drawdown=state.drawdown,
+            kill_switch_active=state.kill_switch_active,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    """Aviso del motor que no es una decisión ni una ejecución."""
+
+    at: datetime
+    message: str
+    instrument: Instrument | None = None
+
+
+class EngineJournal(Protocol):
+    """Lo que el motor necesita de un diario (``core.interfaces.Journal`` + ejecuciones, equity y avisos)."""
+
+    def record(self, record: DecisionRecord) -> None: ...
+
+    def record_fill(self, fill: Fill, mode: str) -> None: ...
+
+    def record_equity(self, point: EquityPoint, mode: str) -> None: ...
+
+    def record_note(self, note: Note, mode: str) -> None: ...
+
+
+@dataclass
+class MemoryJournal:
+    """Diario en memoria (backtests y tests). Guarda los objetos tal cual."""
+
+    decisions: list[DecisionRecord] = field(default_factory=list)
+    fills: list[Fill] = field(default_factory=list)
+    equity: list[EquityPoint] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
+
+    def record(self, record: DecisionRecord) -> None:
+        self.decisions.append(record)
+
+    def record_fill(self, fill: Fill, mode: str) -> None:
+        self.fills.append(fill)
+
+    def record_equity(self, point: EquityPoint, mode: str) -> None:
+        self.equity.append(point)
+
+    def record_note(self, note: Note, mode: str) -> None:
+        self.notes.append(note)
+
+
+class JsonlJournal:
+    """Diario en disco, una línea JSON por entrada.
+
+    ``durable=True`` (paper/live): cada línea se escribe y se fuerza a disco (``fsync``); si el proceso se corta,
+    como mucho se pierde la última línea. ``durable=False`` (backtest): archivo abierto con búfer, más rápido;
+    hay que llamar a ``close`` al terminar.
+    """
+
+    def __init__(self, path: Path, *, durable: bool = True) -> None:
+        self.path = path
+        self.durable = durable
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh: IO[str] | None = None
+        self._drop_cut_tail()
+
+    def _drop_cut_tail(self) -> None:
+        """Si un corte dejó la última línea a medias, se quita antes de añadir nada: si no, la siguiente entrada
+        se pegaría a ella y se perdería (o dejaría una línea corrupta en medio que impide leer el diario)."""
+        if not self.path.exists():
+            return
+        with self.path.open("rb+") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            if size == 0:
+                return
+            fh.seek(size - 1)
+            if fh.read(1) == b"\n":
+                return
+            fh.seek(0)
+            data = fh.read()
+            fh.truncate(data.rfind(b"\n") + 1)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _append(self, entry: dict[str, Any]) -> None:
+        line = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+        if self.durable:
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            return
+        if self._fh is None:
+            self._fh = self.path.open("a", encoding="utf-8")
+        self._fh.write(line + "\n")
+
+    def close(self) -> None:
+        """Vacía y cierra el archivo (solo hace falta con ``durable=False``, p. ej. en backtests)."""
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+
+    def record(self, record: DecisionRecord) -> None:
+        self._append(
+            {"type": "decision", "mode": record.mode, "at": _dt(record.decided_at), **decision_to_dict(record)}
+        )
+
+    def record_fill(self, fill: Fill, mode: str) -> None:
+        self._append({"type": "fill", "mode": mode, "at": _dt(fill.filled_at), **fill_to_dict(fill)})
+
+    def record_equity(self, point: EquityPoint, mode: str) -> None:
+        self._append(
+            {
+                "type": "equity",
+                "mode": mode,
+                "at": _dt(point.at),
+                "equity": point.equity,
+                "cash": point.cash,
+                "allocated_capital": point.allocated_capital,
+                "drawdown": point.drawdown,
+                "kill_switch_active": point.kill_switch_active,
+            }
+        )
+
+    def record_note(self, note: Note, mode: str) -> None:
+        self._append(
+            {
+                "type": "note",
+                "mode": mode,
+                "at": _dt(note.at),
+                "message": note.message,
+                "instrument": instrument_to_dict(note.instrument) if note.instrument else None,
+            }
+        )
+
+
+def read_journal(path: Path) -> MemoryJournal:
+    """Lee un diario JSONL y lo devuelve como objetos (para la API, la app y los tests).
+
+    Una última línea cortada (proceso interrumpido a mitad de escritura) se ignora; cualquier otra línea
+    corrupta es un error.
+    """
+    out = MemoryJournal()
+    if not path.exists():
+        return out
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            entry: dict[str, Any] = json.loads(line)
+        except json.JSONDecodeError:
+            if i == len(lines) - 1:
+                break
+            raise
+        kind = entry.get("type")
+        if kind == "decision":
+            out.decisions.append(decision_from_dict(entry))
+        elif kind == "fill":
+            out.fills.append(fill_from_dict(entry))
+        elif kind == "equity":
+            out.equity.append(
+                EquityPoint(
+                    at=_parse_dt(entry["at"]),
+                    equity=float(entry["equity"]),
+                    cash=float(entry["cash"]),
+                    allocated_capital=float(entry["allocated_capital"]),
+                    drawdown=float(entry["drawdown"]),
+                    kill_switch_active=bool(entry["kill_switch_active"]),
+                )
+            )
+        elif kind == "note":
+            raw = entry.get("instrument")
+            out.notes.append(
+                Note(_parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None)
+            )
+        else:
+            raise ValueError(f"tipo de entrada desconocido en el diario: {kind!r}")
+    return out

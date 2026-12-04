@@ -1,0 +1,588 @@
+"""Motor: en cada paso de tiempo junta datos → estrategias → director → riesgo → broker → diario.
+
+El mismo código sirve para backtest (``SimBroker``), paper y real (``IbkrBroker``): solo cambia el ``Broker`` y
+quién marca el reloj (el backtest recorre las fechas de las velas; en vivo, el reloj de pared).
+
+Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
+
+1. ``reader.set_now(now)``: a partir de aquí nadie puede leer velas posteriores a ``now``.
+2. ``broker.fills(now)`` → diario; las órdenes ejecutadas dejan de estar pendientes y las entradas guardan su stop.
+3. ``broker.configure(capital asignado, copia del kill-switch)`` → ``broker.state(now)`` → equity al diario.
+4. Para cada activo del universo **con una vela nueva** desde el último paso y **sin orden pendiente**:
+   velas point-in-time → stop (si el cierre lo cruza, FLAT directo) o estrategias → ``Director`` →
+   ``RiskGate`` (con el último cierre conocido) → ``broker.submit`` si no es BLOCK → diario (siempre).
+5. Guardar el estado (kill-switch, capital, stops, pendientes, última vela vista) si hay ``state_path``.
+
+Decisiones de diseño (ver el PR de S5):
+- Solo se decide sobre velas nuevas: la misma vela no genera dos órdenes (ni tras reiniciar). Si una vela se
+  publica tan tarde que ya ha pasado otro periodo entero desde su cierre, no se decide sobre ella (se ejecutaría
+  a un precio anterior a la decisión). Retraso normal (minutos en cripto) se acepta: la decisión no ve nada de
+  ese hueco, así que el error de precio no tiene sesgo.
+- Un activo con orden pendiente no recibe otra (evita duplicados si el broker tarda en ejecutar). La orden no se
+  olvida aunque tarde (se avisa en el diario); con el kill-switch activo, las entradas pendientes se anulan
+  (el broker hace lo mismo en ``configure``) y los FLAT siguen.
+- Riesgo y director ven un estado **proyectado**: las órdenes aprobadas en este mismo paso (o aún pendientes)
+  cuentan ya como posición. Sin esto, dos compras en el mismo paso podrían saltarse ``max_gross_exposure``.
+- Stop por cierre: el tamaño de ``risk/`` supone que el stop salta; el motor lo hace cumplir proponiendo FLAT
+  (que también pasa por ``risk/``) y se ejecuta en la apertura siguiente, con su gap.
+- Todo error de un módulo se propaga: un backtest con un fallo silencioso es peor que uno que se para.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from core.config import load_config
+from core.contracts import (
+    DecisionRecord,
+    Direction,
+    Fill,
+    Instrument,
+    LookAheadError,
+    MarketEvent,
+    PortfolioState,
+    Position,
+    RiskDecision,
+    RiskVerdict,
+    Signal,
+    TradeProposal,
+)
+from core.interfaces import Broker, Director, EventSource, RiskGate
+from engine.clock import GuardedReader, require_utc
+from engine.journal import EngineJournal, EquityPoint, Note
+from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
+from strategies.base_strategy import BaseStrategy
+
+MODES = ("backtest", "paper", "live")
+CAPITAL_TOLERANCE = 1e-6
+
+
+@runtime_checkable
+class ReportsPendingOrders(Protocol):
+    """Extra opcional del broker (``SimBroker`` e ``IbkrBroker`` lo cumplen): activos con órdenes aún vivas.
+
+    Sin esto, una orden cancelada o rechazada por el broker (que nunca da ``Fill``) dejaría el activo bloqueado
+    para siempre en el motor.
+    """
+
+    def pending_instruments(self) -> frozenset[Instrument]: ...
+
+
+class KillSwitchLike(Protocol):
+    """Lo que el motor usa del kill-switch (``risk.kill_switch.KillSwitch`` lo cumple)."""
+
+    @property
+    def active(self) -> bool: ...
+
+    @property
+    def reason(self) -> str: ...
+
+    def activate(self, reason: str, now: datetime) -> None: ...
+
+    def deactivate(self) -> None: ...
+
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class EngineConfig:
+    """Parámetros de ``config/engine.example.yaml``."""
+
+    lookback_bars: int = 300
+    enforce_stops: bool = True
+    pending_order_timeout: timedelta = timedelta(hours=120)
+    allocated_capital: float | None = None  # None = el de config/risk_limits
+    state_path: Path | None = None
+    journal_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.lookback_bars < 1:
+            raise ValueError("lookback_bars debe ser positivo")
+        if self.pending_order_timeout <= timedelta(0):
+            raise ValueError("pending_order_timeout debe ser positivo")
+        if self.allocated_capital is not None and not self.allocated_capital > 0:
+            raise ValueError("allocated_capital debe ser positivo")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EngineConfig:
+        capital = data.get("allocated_capital")
+        lookback = data.get("lookback_bars", 300)
+        stops = data.get("enforce_stops", True)
+        timeout = data.get("pending_order_timeout_hours", 120)
+        if isinstance(lookback, bool) or not isinstance(lookback, int):
+            raise ValueError(f"lookback_bars debe ser un entero, recibido {lookback!r}")
+        if not isinstance(stops, bool):
+            raise ValueError(f"enforce_stops debe ser true o false, recibido {stops!r}")
+        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+            raise ValueError(f"pending_order_timeout_hours debe ser un número, recibido {timeout!r}")
+        if capital is not None and (isinstance(capital, bool) or not isinstance(capital, int | float)):
+            raise ValueError(f"allocated_capital debe ser un número o null, recibido {capital!r}")
+        state_path = data.get("state_path")
+        journal_path = data.get("journal_path")
+        return cls(
+            lookback_bars=lookback,
+            enforce_stops=stops,
+            pending_order_timeout=timedelta(hours=float(timeout)),
+            allocated_capital=float(capital) if capital is not None else None,
+            state_path=Path(state_path) if state_path else None,
+            journal_path=Path(journal_path) if journal_path else None,
+        )
+
+    @classmethod
+    def from_config(cls) -> EngineConfig:
+        return cls.from_dict(load_config("engine"))
+
+
+@dataclass(frozen=True, slots=True)
+class StepResult:
+    """Lo que pasó en un paso (para la API, la app y los tests)."""
+
+    now: datetime
+    state: PortfolioState  # estado de la cuenta al empezar el paso (tras las ejecuciones)
+    fills: tuple[Fill, ...]
+    decisions: tuple[DecisionRecord, ...]
+
+
+class Engine:
+    """Conecta todos los módulos. Ver el docstring del módulo para el orden exacto de cada paso.
+
+    ``reader`` es el ``GuardedReader`` que también deben usar las estrategias, el director y el simulador
+    (constrúyelos con él); así cualquier lectura del futuro, venga de donde venga, da ``LookAheadError``.
+    ``kill_switch`` es el mismo objeto que usa el ``RiskEngine``. ``other_readers``: otros lectores vigilados a
+    los que el motor también marca el reloj (p. ej. el lector SIN ajustar del broker, que debe ejecutar a precios
+    reales mientras las estrategias leen precios ajustados por splits/dividendos).
+    """
+
+    def __init__(
+        self,
+        *,
+        reader: GuardedReader,
+        universe: Sequence[Instrument],
+        strategies: Sequence[BaseStrategy],
+        director: Director,
+        risk: RiskGate,
+        broker: Broker,
+        journal: EngineJournal,
+        kill_switch: KillSwitchLike,
+        allocated_capital: float,
+        mode: str,
+        config: EngineConfig | None = None,
+        event_sources: Sequence[EventSource] = (),
+        other_readers: Sequence[GuardedReader] = (),
+    ) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode debe ser uno de {MODES}, recibido {mode!r}")
+        if not universe:
+            raise ValueError("el universo está vacío")
+        if len(set(universe)) != len(universe):
+            raise ValueError("el universo tiene activos repetidos")
+        if not strategies:
+            raise ValueError("hace falta al menos una estrategia")
+        ids = [s.strategy_id for s in strategies]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"ids de estrategia repetidos: {ids}")
+        self.config = config or EngineConfig()
+        needed = max(s.metadata.min_history for s in strategies)
+        if self.config.lookback_bars < needed:
+            raise ValueError(
+                f"lookback_bars={self.config.lookback_bars} es menor que la historia mínima de las estrategias "
+                f"({needed})"
+            )
+        if not allocated_capital > 0:
+            raise ValueError("allocated_capital debe ser positivo")
+
+        self.reader = reader
+        self.universe = tuple(universe)
+        self.strategies = tuple(strategies)
+        self.director = director
+        self.risk = risk
+        self.broker = broker
+        self.journal = journal
+        self.kill_switch = kill_switch
+        self.mode = mode
+        self.event_sources = tuple(event_sources)
+        self.other_readers = tuple(other_readers)
+        self._warned_no_stop: set[Instrument] = set()
+        self._warned_stale: set[Instrument] = set()
+        # Entradas soltadas sin ejecución (canceladas/rechazadas o anuladas por el kill-switch): en IBKR la
+        # ejecución puede llegar DESPUÉS del 'Cancelled'; si llega, la posición recupera su stop.
+        self._released: dict[Instrument, PendingOrder] = {}
+
+        saved = load_state(self.config.state_path) if self.config.state_path else None
+        if saved is None:
+            self._state = EngineState(allocated_capital=allocated_capital)
+        else:
+            # Lo guardado manda: el capital se ajustó desde la app y el kill-switch solo lo quita una persona.
+            self._state = saved
+            restored = saved.kill_switch
+            if restored.get("active") and not kill_switch.active:
+                raw = restored.get("activated_at")
+                at = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+                if at is None:
+                    raise ValueError("estado guardado: kill-switch activo sin 'activated_at'")
+                kill_switch.activate(str(restored.get("reason") or "restaurado tras reinicio"), at)
+
+    # ------------------------------------------------------------------------------------------ controles
+
+    @property
+    def allocated_capital(self) -> float:
+        return self._state.allocated_capital
+
+    @property
+    def pending(self) -> Mapping[Instrument, PendingOrder]:
+        return dict(self._state.pending)
+
+    @property
+    def stops(self) -> Mapping[Instrument, StopInfo]:
+        return dict(self._state.stops)
+
+    def set_allocated_capital(self, capital: float, now: datetime) -> None:
+        """Cambia el capital asignado (desde la app). Se aplica en el siguiente paso y queda en el diario."""
+        require_utc("now", now)
+        if not capital > 0:
+            raise ValueError("allocated_capital debe ser positivo")
+        old = self._state.allocated_capital
+        self._state.allocated_capital = float(capital)
+        self.journal.record_note(Note(now, f"capital asignado cambiado de {old:g} a {capital:g}"), self.mode)
+        self._save()
+
+    def activate_kill_switch(self, reason: str, now: datetime) -> None:
+        """Botón de parada: bloquea toda entrada nueva (los cierres siguen permitidos)."""
+        self.kill_switch.activate(reason, now)
+        self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
+        self._apply_kill_switch(now)
+        self._save()
+
+    def deactivate_kill_switch(self, now: datetime, who: str) -> None:
+        """Solo por orden de una persona (``who`` queda en el diario)."""
+        require_utc("now", now)
+        if not who.strip():
+            raise ValueError("hay que indicar quién desactiva el kill-switch")
+        self.kill_switch.deactivate()
+        self.journal.record_note(Note(now, f"kill-switch desactivado por {who}"), self.mode)
+        self._save()
+
+    # ------------------------------------------------------------------------------------------ paso
+
+    def step(self, now: datetime) -> StepResult:
+        """Un paso completo del motor en el instante ``now`` (UTC).
+
+        En paper/live ``now`` es la hora real UTC. Cualquier error (p. ej. conexión o descuadre del broker) se
+        anota en el diario con su tipo y se vuelve a lanzar: quien llama decide si reintentar; el estado guardado
+        es el del último paso completo.
+        """
+        try:
+            return self._step(now)
+        except Exception as exc:
+            if now.tzinfo is not None:
+                self.journal.record_note(Note(now, f"error en el paso: {type(exc).__name__}: {exc}"), self.mode)
+            raise
+
+    def _step(self, now: datetime) -> StepResult:
+        require_utc("now", now)
+        last_now = self._state.last_now
+        if last_now is not None and now < last_now:
+            raise ValueError(f"el reloj no puede retroceder: {now.isoformat()} < {last_now.isoformat()}")
+        self.reader.set_now(now)
+        for other in self.other_readers:
+            other.set_now(now)
+
+        fills = tuple(self._collect_fills(now))
+        if fills:
+            self._save()  # las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar
+
+        kill_active = self.kill_switch.active
+        self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=kill_active)
+        if kill_active:
+            self._drop_pending_entries(now)
+        state = self.broker.state(now)
+        self._check_state(state, now)
+        self.journal.record_equity(EquityPoint.from_state(state), self.mode)
+
+        positions = {p.instrument: p for p in state.positions if p.quantity != 0}
+        self._warn_stale_pending(now)
+        self._reconcile_pending(now, positions)
+        self._drop_closed_stops(positions)
+        events = self._collect_events(now)
+
+        projected = self._project(state, self._state.pending)
+        decisions: list[DecisionRecord] = []
+        for instrument in self.universe:
+            record = self._decide(instrument, now, positions, projected, events)
+            if record is None:
+                continue
+            decisions.append(record)
+            pending = self._state.pending.get(instrument)
+            if pending is not None and pending.submitted_at == now:
+                projected = self._project(projected, {instrument: pending})
+
+        if self.kill_switch.active and not kill_active:
+            # risk/ lo ha activado en este paso (drawdown): las entradas aún pendientes no deben ejecutarse en la
+            # próxima apertura, que llega antes del siguiente ``configure``.
+            self._apply_kill_switch(now)
+
+        self._state.last_now = now
+        self._save()
+        return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
+
+    # ------------------------------------------------------------------------------------------ piezas del paso
+
+    def _collect_fills(self, now: datetime) -> list[Fill]:
+        fills = self.broker.fills(now)
+        for fill in fills:
+            if fill.filled_at > now:
+                raise LookAheadError(f"el broker devolvió una ejecución futura ({fill.filled_at.isoformat()})")
+            self.journal.record_fill(fill, self.mode)
+            pending = self._state.pending.pop(fill.instrument, None)
+            if pending is None:
+                released = self._released.pop(fill.instrument, None)
+                if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
+                    self._state.stops[fill.instrument] = StopInfo(released.direction, released.stop_distance)
+                    self.journal.record_note(
+                        Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
+                        self.mode,
+                    )
+                    continue
+                self.journal.record_note(
+                    Note(now, "ejecución sin orden pendiente de este motor (¿orden manual?)", fill.instrument),
+                    self.mode,
+                )
+                continue
+            if pending.direction is Direction.FLAT:
+                self._state.stops.pop(fill.instrument, None)
+            else:
+                self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+        return fills
+
+    def _check_state(self, state: PortfolioState, now: datetime) -> None:
+        if state.as_of > now:
+            raise LookAheadError(f"el broker devolvió un estado futuro ({state.as_of.isoformat()})")
+        if abs(state.allocated_capital - self._state.allocated_capital) > CAPITAL_TOLERANCE:
+            raise RuntimeError(
+                f"el broker no aplicó el capital asignado: {state.allocated_capital} != {self._state.allocated_capital}"
+            )
+
+    def _apply_kill_switch(self, now: datetime) -> None:
+        """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
+        en la próxima apertura una entrada enviada antes del botón."""
+        self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=True)
+        self._drop_pending_entries(now)
+
+    def _reconcile_pending(self, now: datetime, positions: Mapping[Instrument, Position]) -> None:
+        """Suelta las órdenes que el broker ya no tiene vivas y de las que no llegó ``Fill``.
+
+        - Entrada y ya hay posición en ese sentido (ejecutada, o en parte, con el ``Fill`` aún por llegar): se
+          guarda su stop.
+        - FLAT y ya no hay posición: cerrada.
+        - Si no: cancelada o rechazada; se anota y el activo vuelve a decidirse con la siguiente vela.
+        """
+        if not isinstance(self.broker, ReportsPendingOrders) or not self._state.pending:
+            return
+        alive = self.broker.pending_instruments()
+        for instrument, pending in list(self._state.pending.items()):
+            if instrument in alive:
+                continue
+            del self._state.pending[instrument]
+            position = positions.get(instrument)
+            if pending.direction is Direction.FLAT:
+                if position is None:
+                    self._state.stops.pop(instrument, None)
+                    continue
+                message = "cierre (FLAT) cancelado o rechazado por el broker: la posición sigue abierta"
+            else:
+                same_side = position is not None and (position.quantity > 0) == (pending.direction is Direction.LONG)
+                if same_side:
+                    self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    continue
+                message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
+                self._released[instrument] = pending
+            self.journal.record_note(Note(now, message, instrument), self.mode)
+
+    def _drop_pending_entries(self, now: datetime) -> None:
+        """Con el kill-switch activo el broker anula las entradas pendientes (los FLAT siguen): el motor igual."""
+        for instrument, pending in list(self._state.pending.items()):
+            if pending.direction is not Direction.FLAT:
+                del self._state.pending[instrument]
+                self._released[instrument] = pending
+                self.journal.record_note(
+                    Note(now, f"entrada {pending.direction.value} pendiente anulada por el kill-switch", instrument),
+                    self.mode,
+                )
+
+    def _warn_stale_pending(self, now: datetime) -> None:
+        """Una orden que tarda demasiado se avisa (una vez) pero NO se olvida: el broker la sigue teniendo y, si
+        el motor la soltara, podría enviar otra o perder su stop cuando por fin se ejecute."""
+        for instrument, pending in self._state.pending.items():
+            if now - pending.submitted_at > self.config.pending_order_timeout and instrument not in self._warned_stale:
+                self._warned_stale.add(instrument)
+                self.journal.record_note(
+                    Note(
+                        now,
+                        f"orden {pending.direction.value} de {pending.quantity:g} enviada el "
+                        f"{pending.submitted_at.isoformat()} sigue sin ejecutarse (¿mercado cerrado o suspendido?)",
+                        instrument,
+                    ),
+                    self.mode,
+                )
+        self._warned_stale &= set(self._state.pending)
+
+    def _drop_closed_stops(self, positions: Mapping[Instrument, Position]) -> None:
+        for instrument in list(self._state.stops):
+            if instrument not in positions and instrument not in self._state.pending:
+                del self._state.stops[instrument]
+
+    def _collect_events(self, now: datetime) -> list[MarketEvent]:
+        events: list[MarketEvent] = []
+        for source in self.event_sources:
+            for event in source.events(as_of=now):
+                if event.detected_at > now:
+                    raise LookAheadError(f"evento {event.event_id} detectado en el futuro")
+                events.append(event)
+        return events
+
+    def _decide(
+        self,
+        instrument: Instrument,
+        now: datetime,
+        positions: Mapping[Instrument, Position],
+        projected: PortfolioState,
+        events: Sequence[MarketEvent],
+    ) -> DecisionRecord | None:
+        """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
+        bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
+        if not bars:
+            return None
+        last = bars[-1]
+        seen = self._state.last_seen.get(instrument)
+        if seen is not None and last.timestamp <= seen:
+            return None  # ninguna vela nueva: misma información → no se vuelve a decidir
+        self._state.last_seen[instrument] = last.timestamp
+        if instrument in self._state.pending:
+            return None  # hay una orden en curso; se decide de nuevo cuando se ejecute
+        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+            # La vela llegó tan tarde que la siguiente ya ha abierto: el simulador ejecutaría a una apertura
+            # ANTERIOR a esta decisión, que además ve otros activos publicados a tiempo (fuga entre activos).
+            self.journal.record_note(
+                Note(now, f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide", instrument),
+                self.mode,
+            )
+            return None
+
+        proposal = self._stop_proposal(instrument, now, positions.get(instrument), last.close)
+        if proposal is None:
+            signals = [strategy.on_bars(instrument, bars, now) for strategy in self.strategies]
+            self._check_signals(instrument, signals, now)
+            relevant = [e for e in events if not e.instruments or instrument in e.instruments]
+            proposal = self.director.propose(instrument, signals, relevant, projected, now)
+            if proposal is None:
+                return None
+        self._check_proposal(instrument, proposal, now)
+
+        verdict = self.risk.evaluate(proposal, projected, last.close, now)
+        if verdict.proposal != proposal:
+            raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
+        if verdict.decision is not RiskDecision.BLOCK:
+            self.broker.submit(verdict, now)
+            self._released.pop(instrument, None)
+            self._state.pending[instrument] = PendingOrder(
+                submitted_at=now,
+                direction=proposal.direction,
+                quantity=verdict.approved_quantity,
+                price=last.close,
+                stop_distance=proposal.stop_distance,
+            )
+            self._save()  # enviada = pendiente también en disco: tras un corte no se reenvía
+        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
+        self.journal.record(record)
+        return record
+
+    def _stop_proposal(
+        self, instrument: Instrument, now: datetime, position: Position | None, close: float
+    ) -> TradeProposal | None:
+        if not self.config.enforce_stops or position is None:
+            return None
+        stop = self._state.stops.get(instrument)
+        direction = Direction.LONG if position.quantity > 0 else Direction.SHORT
+        if stop is None or stop.direction is not direction:
+            if instrument not in self._warned_no_stop:
+                self._warned_no_stop.add(instrument)
+                self.journal.record_note(
+                    Note(now, "posición abierta sin stop conocido (no la abrió este motor)", instrument), self.mode
+                )
+            return None
+        if not stop.hit(position.avg_price, close):
+            return None
+        level = stop.level(position.avg_price)
+        return TradeProposal(
+            instrument=instrument,
+            created_at=now,
+            direction=Direction.FLAT,
+            probability=1.0,  # salida forzada, no es una apuesta
+            proposed_fraction=0.0,
+            stop_distance=0.0,
+            contributing_signals=(),
+            reason=(
+                f"stop: cierre {close:g} cruza {level:g} (precio medio {position.avg_price:g}, "
+                f"distancia {stop.stop_distance:.2%})"
+            ),
+        )
+
+    def _check_signals(self, instrument: Instrument, signals: Sequence[Signal], now: datetime) -> None:
+        for signal in signals:
+            if signal.instrument != instrument:
+                raise RuntimeError(f"{signal.strategy_id} votó sobre otro activo")
+            if signal.generated_at > now:
+                raise LookAheadError(f"{signal.strategy_id}: señal fechada en el futuro")
+
+    def _check_proposal(self, instrument: Instrument, proposal: TradeProposal, now: datetime) -> None:
+        if proposal.instrument != instrument:
+            raise RuntimeError("el director propuso sobre otro activo")
+        if proposal.created_at > now:
+            raise LookAheadError("propuesta fechada en el futuro")
+
+    @staticmethod
+    def _project(state: PortfolioState, pending: Mapping[Instrument, PendingOrder]) -> PortfolioState:
+        """Estado como si las órdenes pendientes ya se hubieran ejecutado al último cierre (sin costes).
+
+        Solo afecta a posiciones y cash; equity, pico y pérdida diaria no cambian.
+        """
+        if not pending:
+            return state
+        positions = {p.instrument: p for p in state.positions}
+        cash = state.cash
+        for instrument, order in pending.items():
+            current = positions.get(instrument)
+            current_qty = current.quantity if current is not None else 0.0
+            if order.direction is Direction.FLAT:
+                if current is not None:
+                    cash += current_qty * order.price
+                    del positions[instrument]
+                continue
+            signed = order.quantity if order.direction is Direction.LONG else -order.quantity
+            new_qty = current_qty + signed
+            cash -= signed * order.price
+            if current is None:
+                avg = order.price
+            else:
+                avg = (current.avg_price * current_qty + order.price * signed) / new_qty if new_qty else order.price
+            positions[instrument] = Position(instrument, new_qty, avg, order.price)
+        return replace(state, cash=cash, positions=tuple(positions.values()))
+
+    def _save(self) -> None:
+        self._state.kill_switch = self.kill_switch.to_dict()
+        if self.config.state_path is not None:
+            save_state(self._state, self.config.state_path)
+
+
+def _notes(verdict: RiskVerdict, price: float) -> str:
+    """Resumen de una línea para el diario y las notificaciones."""
+    p = verdict.proposal
+    return (
+        f"{p.instrument.symbol} {p.direction.value} → {verdict.decision.value} "
+        f"{verdict.approved_quantity:g} @ ~{price:g} (p={p.probability:.2f}); {p.reason}; "
+        f"riesgo: {'; '.join(verdict.reasons)}"
+    )
