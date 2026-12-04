@@ -1,0 +1,28 @@
+# Parámetros de las 3 estrategias ★ (bloque C2). Para cambiarlos, copia este archivo a config/strategies.yaml.
+# Si config/strategies.yaml no existe, el sistema usa este ejemplo.
+# Valores de partida habituales en la literatura; los rangos buenos (mesetas) los propondrá la investigación I3.
+# Todas las ventanas se cuentan en velas.
+
+trend_v1:
+  fast_ma: 20            # media rápida
+  slow_ma: 50            # media lenta
+  donchian_window: 20    # canal de máximos/mínimos de las últimas N velas
+  min_gap: 0.002         # separación mínima entre medias (fracción del precio) para votar; por debajo, FLAT
+  full_gap: 0.05         # separación con la que strength llega a 1
+
+mean_reversion_v1:
+  rsi_period: 14
+  rsi_oversold: 30       # RSI por debajo = caída extrema
+  rsi_overbought: 70     # RSI por encima = subida extrema
+  bb_window: 20          # ventana de las bandas de Bollinger
+  bb_std: 2.0            # nº de desviaciones típicas de las bandas
+  trend_window: 50       # ventana para medir si hay tendencia fuerte
+  max_efficiency: 0.5    # eficiencia de Kaufman (0 = lateral, 1 = tendencia pura) por encima de la cual vota FLAT
+
+momentum_v1:
+  lookback: 126          # ~6 meses de velas diarias
+  skip: 21               # se salta el último mes (reversión de corto plazo)
+  top_fraction: 0.3      # 30 % mejor del universo → LONG
+  bottom_fraction: 0.3   # 30 % peor del universo → SHORT
+  min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
+  full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
