@@ -13,7 +13,8 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
 - ``state(now)``: cash y posiciones del libro propio (``execution.ledger``), precios de IBKR, pico y equity de
   inicio de día UTC (primer ``state`` de cada día). ``kill_switch_active`` = copia de ``configure`` O sistema
   detenido por descuadre, para que ``risk/`` bloquee entradas nuevas y deje cerrar.
-- ``configure`` solo fija capital asignado y copia del kill-switch (no mueve cash).
+- ``configure`` fija capital asignado y copia del kill-switch; un capital distinto ingresa o retira la diferencia
+  en el libro (cash, pico y equity de inicio de día).
 
 Seguridad: rechaza puertos y cuentas de dinero real; reconcilia posiciones al arrancar (descuadre → no arranca,
 salvo ``on_startup_mismatch: adopt``) y tras cada reconexión; nunca reenvía una orden por su cuenta; las
@@ -133,11 +134,32 @@ class IbkrBroker:
             raise ValueError("allocated_capital debe ser positivo")
         self._allocated = allocated_capital
         self._kill_switch = kill_switch_active
+        self._fund(allocated_capital)
         if kill_switch_active and self._ready and self._client.is_connected():
             for order in list(self._ledger.orders.values()):
                 if not order.status.is_terminal and not order.is_exit:
                     self._request_cancel(order, "kill-switch activo")
             self._save()
+
+    def _fund(self, allocated_capital: float) -> None:
+        """Un capital asignado nuevo ingresa o retira la diferencia en el libro (no es ganancia ni pérdida)."""
+        ledger = self._ledger
+        if ledger.funded_capital is None:  # primer configure del libro (o libro antiguo): solo fija la referencia
+            ledger.funded_capital = allocated_capital
+            self._save()
+            return
+        delta = allocated_capital - ledger.funded_capital
+        if not delta:
+            return
+        assert ledger.cash is not None
+        ledger.cash += delta
+        if ledger.peak_equity is not None:
+            ledger.peak_equity += delta
+        if ledger.day_start_equity is not None:
+            ledger.day_start_equity += delta
+        ledger.funded_capital = allocated_capital
+        ledger.audit.append(f"capital asignado {allocated_capital - delta:g} → {allocated_capital:g}: cash {delta:+g}")
+        self._save()
 
     def submit(self, verdict: RiskVerdict, now: datetime) -> None:
         _require_utc(now)

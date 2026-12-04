@@ -523,8 +523,8 @@ def test_ejecuciones_ajenas_no_son_fills() -> None:
 
 
 def test_estado_inicial() -> None:
-    broker, _ = make_broker(cash=25_000)
-    broker.configure(allocated_capital=5_000, kill_switch_active=False)
+    broker, _ = make_broker(cash=25_000, configure=False)
+    broker.configure(allocated_capital=5_000, kill_switch_active=False)  # el primero no mueve el cash
     s = broker.state(T0)
     assert (s.allocated_capital, s.cash, s.equity, s.peak_equity, s.day_start_equity) == (
         5_000,
@@ -536,11 +536,23 @@ def test_estado_inicial() -> None:
     assert s.positions == () and not s.kill_switch_active
 
 
-def test_configure_no_mueve_el_cash() -> None:
+def test_configure_con_otro_capital_ingresa_la_diferencia() -> None:
     broker, _ = make_broker()
+    broker.state(T0)
     broker.configure(allocated_capital=50_000, kill_switch_active=False)
     s = broker.state(T0)
-    assert (s.allocated_capital, s.cash) == (50_000, 10_000)
+    assert (s.allocated_capital, s.cash, s.peak_equity) == (50_000, 50_000, 50_000)
+    assert s.drawdown == 0.0 and s.daily_loss == 0.0
+    broker.configure(allocated_capital=50_000, kill_switch_active=False)  # mismo capital: nada cambia
+    assert broker.state(T0).cash == 50_000
+
+
+def test_libro_antiguo_sin_capital_dotado_no_mueve_el_cash() -> None:
+    from execution.ledger import Ledger
+
+    data = Ledger(cash=7_000.0).to_dict()
+    del data["funded_capital"]
+    assert Ledger.from_dict(data).funded_capital is None
 
 
 def test_configure_valida_capital() -> None:

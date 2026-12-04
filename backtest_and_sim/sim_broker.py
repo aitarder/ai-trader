@@ -7,6 +7,8 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   cuando el motor vuelve a decidir antes de que se conozca la vela de ejecución; mismo criterio que ``IbkrBroker``).
   Excepción: un FLAT nunca se descarta; anula las entradas pendientes de ese activo y queda él solo (cerrar manda,
   p. ej. con el kill-switch).
+- ``configure`` con otro capital asignado (desde el segundo) ingresa o retira la diferencia (cash, pico y
+  equity de inicio de día).
 - ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes: con el kill-switch activo no
   entra nada nuevo, tampoco lo enviado antes de activarlo. Los FLAT pendientes se mantienen.
 - ``fills(now)`` ejecuta cada orden pendiente en la APERTURA de la primera vela de su activo con
@@ -97,6 +99,7 @@ class SimBroker:
         self._cash = float(initial_cash)
         self._allocated_capital = float(initial_cash)
         self._kill_switch_active = False
+        self._configured = False  # el primer configure solo fija la referencia del capital
         self._holdings: dict[Instrument, _Holding] = {}
         self._pending: list[_PendingOrder] = []
         self._next_seq = 0
@@ -190,13 +193,22 @@ class SimBroker:
         )
 
     def configure(self, *, allocated_capital: float, kill_switch_active: bool) -> None:
-        """Fija el capital asignado (base de los tamaños, no cambia el cash) y la copia del kill-switch.
+        """Fija el capital asignado (base de los tamaños) y la copia del kill-switch.
 
-        Con el kill-switch activo se anulan las entradas pendientes (los FLAT pendientes siguen).
+        El primer ``configure`` solo fija el capital. Cambiarlo después es un ingreso o una retirada del dinero del
+        simulador: el cash, el pico y la equity de inicio de día se mueven con la diferencia (no es ganancia ni
+        pérdida, así que no toca drawdown ni pérdida diaria). Sin esto, subir el capital solo dejaría operar a
+        crédito. Con el kill-switch activo se anulan las entradas pendientes (los FLAT pendientes siguen).
         """
         if not allocated_capital > 0:
             raise ValueError("allocated_capital debe ser positivo")
+        delta = float(allocated_capital) - self._allocated_capital
+        if self._configured and delta:
+            self._cash += delta
+            self._peak_equity += delta
+            self._day_start_equity += delta
         self._allocated_capital = float(allocated_capital)
+        self._configured = True
         self._kill_switch_active = bool(kill_switch_active)
         if self._kill_switch_active:
             cancelled = [o for o in self._pending if o.verdict.proposal.direction is not Direction.FLAT]

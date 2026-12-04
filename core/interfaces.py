@@ -88,6 +88,8 @@ class Broker(Protocol):
       dos veces). ``Fill.filled_at`` = ``timestamp`` de la vela de ejecución.
     - El sentido sale de ``verdict.proposal.direction``; FLAT cierra toda la posición. BLOCK no hace nada.
     - ``configure`` lo llama el motor (S5) para fijar capital asignado y copia del kill-switch, que ``state`` devuelve.
+      Desde el segundo ``configure``, un capital distinto del anterior es un ingreso o retirada en el dinero del
+      sistema: cash, pico y equity de inicio de día se mueven con la diferencia (no cuenta como ganancia ni pérdida).
     - "Equity de inicio de día" = equity al primer ``state`` de cada día UTC.
     """
 

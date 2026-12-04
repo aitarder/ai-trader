@@ -72,6 +72,7 @@ class Ledger:
     ledger_id: str = field(default_factory=_new_ledger_id)
     account: str | None = None
     cash: float | None = None  # None hasta el primer configure
+    funded_capital: float | None = None  # capital asignado con el que está dotado el cash (ingresos/retiradas)
     peak_equity: float | None = None
     day_start_equity: float | None = None
     day: str | None = None  # día UTC (ISO) de day_start_equity
@@ -138,6 +139,7 @@ class Ledger:
             "ledger_id": self.ledger_id,
             "account": self.account,
             "cash": self.cash,
+            "funded_capital": self.funded_capital,
             "peak_equity": self.peak_equity,
             "day_start_equity": self.day_start_equity,
             "day": self.day,
@@ -202,6 +204,7 @@ class Ledger:
             ledger_id=str(data.get("ledger_id") or _new_ledger_id()),
             account=data.get("account"),
             cash=data.get("cash"),
+            funded_capital=data.get("funded_capital"),
             peak_equity=data.get("peak_equity"),
             day_start_equity=data.get("day_start_equity"),
             day=data.get("day"),

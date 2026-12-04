@@ -451,11 +451,17 @@ def test_dia_utc_aunque_now_llegue_en_otra_zona() -> None:
     assert len({d.astimezone(UTC).date() for d, _ in broker.equity_curve}) == 1
 
 
-def test_configure_fija_capital_y_kill_switch_sin_tocar_el_cash() -> None:
+def test_configure_fija_capital_y_kill_switch_y_mueve_la_diferencia() -> None:
     broker, _, _ = make()
+    broker.state(at(0))
+    broker.configure(allocated_capital=CASH, kill_switch_active=False)  # el primero solo fija la referencia
     broker.configure(allocated_capital=5_000.0, kill_switch_active=True)
     state = broker.state(at(0))
-    assert (state.allocated_capital, state.kill_switch_active, state.cash) == (5_000.0, True, CASH)
+    assert (state.allocated_capital, state.kill_switch_active, state.cash) == (5_000.0, True, 5_000.0)
+    assert state.drawdown == 0.0 and state.daily_loss == 0.0  # una retirada no es una pérdida
+    broker.configure(allocated_capital=20_000.0, kill_switch_active=False)
+    up = broker.state(at(0))
+    assert (up.cash, up.equity, up.peak_equity) == (20_000.0, 20_000.0, 20_000.0)
     broker.configure(allocated_capital=5_000.0, kill_switch_active=False)
     assert broker.state(at(0)).kill_switch_active is False
     with pytest.raises(ValueError):
