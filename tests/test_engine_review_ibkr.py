@@ -81,3 +81,19 @@ def test_flat_sin_nada_que_cerrar_en_el_libro() -> None:
         engine.step(avail(i))
     flats = [d for d in journal.decisions if d.verdict.proposal.direction is Direction.FLAT]
     assert len(flats) > 1, f"FLAT rechazado y nunca reintentado; pendiente: {engine.pending}"
+
+
+def test_ejecucion_que_llega_despues_de_la_cancelacion_conserva_el_stop() -> None:
+    """IOC parcial: IBKR confirma 'Cancelled' antes de mandar la ejecución (orden de eventos real en IBKR).
+    El motor suelta la orden; cuando llega la ejecución, la posición debe quedar con su stop."""
+    script = {T0 + timedelta(days=3): Direction.LONG}
+    engine, client, journal = world(script)
+    engine.step(avail(3))
+    ref = client.last_ref()
+    client.finish(ref, OrderStatus.CANCELLED, "IOC: resto anulado")
+    engine.step(avail(3) + timedelta(minutes=5))
+    assert SPY not in engine.pending
+    client.execute(ref, quantity=4, price=100.0, at=avail(3) + timedelta(minutes=1))
+    client.orders[ref].status = OrderStatus.CANCELLED
+    engine.step(avail(4))
+    assert SPY in engine.stops, "posición de 4 sin stop: risk/ la dimensionó suponiendo que el stop existe"

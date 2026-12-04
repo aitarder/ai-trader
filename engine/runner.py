@@ -208,6 +208,9 @@ class Engine:
         self.other_readers = tuple(other_readers)
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
+        # Entradas soltadas sin ejecución (canceladas/rechazadas o anuladas por el kill-switch): en IBKR la
+        # ejecución puede llegar DESPUÉS del 'Cancelled'; si llega, la posición recupera su stop.
+        self._released: dict[Instrument, PendingOrder] = {}
 
         saved = load_state(self.config.state_path) if self.config.state_path else None
         if saved is None:
@@ -336,6 +339,14 @@ class Engine:
             self.journal.record_fill(fill, self.mode)
             pending = self._state.pending.pop(fill.instrument, None)
             if pending is None:
+                released = self._released.pop(fill.instrument, None)
+                if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
+                    self._state.stops[fill.instrument] = StopInfo(released.direction, released.stop_distance)
+                    self.journal.record_note(
+                        Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
+                        self.mode,
+                    )
+                    continue
                 self.journal.record_note(
                     Note(now, "ejecución sin orden pendiente de este motor (¿orden manual?)", fill.instrument),
                     self.mode,
@@ -388,6 +399,7 @@ class Engine:
                     self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
+                self._released[instrument] = pending
             self.journal.record_note(Note(now, message, instrument), self.mode)
 
     def _drop_pending_entries(self, now: datetime) -> None:
@@ -395,6 +407,7 @@ class Engine:
         for instrument, pending in list(self._state.pending.items()):
             if pending.direction is not Direction.FLAT:
                 del self._state.pending[instrument]
+                self._released[instrument] = pending
                 self.journal.record_note(
                     Note(now, f"entrada {pending.direction.value} pendiente anulada por el kill-switch", instrument),
                     self.mode,
@@ -474,6 +487,7 @@ class Engine:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
         if verdict.decision is not RiskDecision.BLOCK:
             self.broker.submit(verdict, now)
+            self._released.pop(instrument, None)
             self._state.pending[instrument] = PendingOrder(
                 submitted_at=now,
                 direction=proposal.direction,

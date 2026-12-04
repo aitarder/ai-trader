@@ -18,6 +18,7 @@ en real, donde solo una persona lo quita) y no afecta al kill-switch real.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import math
 import sys
@@ -27,7 +28,7 @@ from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 from backtest_and_sim.sim_broker import SimBroker
-from core.contracts import DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
 from core.interfaces import BarReader, CostEstimator
 from data.config import load_data_config
 from data.store import BarStore, ParquetBackend, PointInTimeReader
@@ -75,6 +76,40 @@ def step_times(reader: BarReader, universe: Sequence[Instrument], start: datetim
     return sorted(times)
 
 
+class PreloadedReader:
+    """``BarReader`` que carga UNA vez las velas del universo hasta ``end`` y responde con búsqueda binaria.
+
+    ``PointInTimeReader`` relee el Parquet entero en cada ``latest``: con un almacén en disco eso era ~95 % del
+    tiempo del backtest (no el Monte Carlo) y crecía con el cuadrado de la historia. Devuelve exactamente lo
+    mismo que el lector de abajo (las velas con ``available_at <= as_of``, las ``count`` últimas por cierre) y el
+    ``GuardedReader`` de encima sigue vigilando el reloj, así que no abre ninguna puerta al futuro.
+    """
+
+    def __init__(self, inner: BarReader, universe: Sequence[Instrument], end: datetime) -> None:
+        self._inner = inner
+        self._end = end
+        self._bars: dict[Instrument, list[Bar]] = {}
+        self._avail: dict[Instrument, list[datetime] | None] = {}
+        for instrument in universe:
+            bars = inner.latest(instrument, as_of=end, count=10**9)
+            avail = [b.available_at for b in bars]
+            monotonic = all(a <= b for a, b in zip(avail, avail[1:], strict=False))
+            self._bars[instrument] = bars
+            self._avail[instrument] = avail if monotonic else None
+
+    def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
+        if count <= 0:
+            raise ValueError("count debe ser positivo")
+        bars = self._bars.get(instrument)
+        if bars is None or as_of > self._end:
+            return self._inner.latest(instrument, as_of=as_of, count=count)
+        avail = self._avail[instrument]
+        if avail is None:  # retrasos que cambian el orden: filtro lineal, igual que el lector de abajo
+            return [b for b in bars if b.available_at <= as_of][-count:]
+        k = bisect.bisect_right(avail, as_of)
+        return bars[max(0, k - count) : k]
+
+
 def daily_last(curve: Sequence[tuple[datetime, float]]) -> list[tuple[datetime, float]]:
     """Última equity de cada día UTC, fechada en ese instante."""
     by_day: dict[date, tuple[datetime, float]] = {}
@@ -115,8 +150,8 @@ def run_backtest(
         state_path=output_dir / "engine_state.json" if output_dir else None,
     )
 
-    reader = GuardedReader(base_reader)
-    exec_reader = GuardedReader(broker_reader) if broker_reader is not None else reader
+    reader = GuardedReader(PreloadedReader(base_reader, universe, end))
+    exec_reader = GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
     kill_switch = KillSwitch()
     memory = MemoryJournal()
     disk = JsonlJournal(output_dir / "journal.jsonl", durable=False) if output_dir else None
@@ -230,6 +265,23 @@ def summary(result: BacktestResult) -> str:
     return "\n".join(lines)
 
 
+def suspicious_jumps(
+    reader: BarReader, universe: Sequence[Instrument], end: datetime, max_abs_return: float
+) -> list[str]:
+    """Saltos de cierre a cierre por encima de ``max_abs_return`` (``config/data``: ``cleaning``).
+
+    Mientras no exista C3 (ajustes corporativos) los precios no están ajustados: un split parece un desplome,
+    dispara stops y kill-switch y el resultado del backtest no vale. Se avisa para que nadie se lo crea.
+    """
+    found: list[str] = []
+    for instrument in universe:
+        bars = reader.latest(instrument, as_of=end, count=10**9)
+        for prev, cur in zip(bars, bars[1:], strict=False):
+            if abs(cur.close / prev.close - 1) > max_abs_return:
+                found.append(f"{instrument.symbol} {cur.timestamp.date()} ({cur.close / prev.close - 1:+.0%})")
+    return found
+
+
 def _parse_day(value: str) -> datetime:
     return datetime.combine(date.fromisoformat(value), time(0), tzinfo=UTC)
 
@@ -244,7 +296,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data)")
     args = parser.parse_args(argv)
 
-    store_path = args.store or load_data_config().store_path
+    data_config = load_data_config()
+    store_path = args.store or data_config.store_path
     store = BarStore(ParquetBackend(store_path))
     instruments = store.instruments()
     if args.simbolos:
@@ -263,6 +316,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     end = args.hasta.replace(hour=23, minute=59, second=59) if args.hasta else datetime.now(UTC)
     limits = load_risk_limits()
     capital = args.capital if args.capital is not None else limits.allocated_capital
+    jumps = suspicious_jumps(reader, instruments, end, data_config.max_abs_return)
+    if jumps:
+        print(
+            "AVISO: saltos sospechosos (¿splits sin ajustar? falta el bloque C3); el resultado NO es fiable: "
+            + ", ".join(jumps[:20])
+            + (" ..." if len(jumps) > 20 else ""),
+            file=sys.stderr,
+        )
     out = args.salida or Path("runs") / f"backtest-{datetime.now(UTC):%Y%m%d-%H%M%S}"
     out.mkdir(parents=True, exist_ok=True)
     result = run_backtest(

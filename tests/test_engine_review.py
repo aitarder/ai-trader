@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -179,3 +180,29 @@ def test_kill_switch_activado_por_riesgo_en_un_paso_anula_entradas_ya_enviadas()
         engine.step(now)
     assert kill.active
     assert not journal.fills, journal.fills
+
+
+def test_lector_precargado_da_lo_mismo_que_el_point_in_time() -> None:
+    from engine.backtest import PreloadedReader
+
+    bars = make_bars(AAA, [100.0 + i for i in range(40)])
+    # una vela publicada con mucho retraso: available_at deja de ser creciente
+    late = bars[20]
+    bars[20] = replace(late, available_at=bars[22].available_at + timedelta(hours=1))
+    base = memory_reader(bars)
+    end = bars[-1].available_at
+    fast = PreloadedReader(base, [AAA], end)
+    for b in bars:
+        for delta in (timedelta(0), timedelta(minutes=-1), timedelta(hours=5)):
+            at = min(b.available_at + delta, end)
+            for count in (1, 3, 50):
+                assert fast.latest(AAA, as_of=at, count=count) == base.latest(AAA, as_of=at, count=count)
+
+
+def test_backtest_avisa_de_saltos_que_parecen_splits() -> None:
+    from engine.backtest import suspicious_jumps
+
+    closes = [100.0] * 10 + [25.0] * 10  # split 4:1 sin ajustar
+    bars = make_bars(AAA, closes)
+    found = suspicious_jumps(memory_reader(bars), [AAA], bars[-1].available_at, 0.4)
+    assert found == [f"AAA {bars[10].timestamp.date()} (-75%)"]
