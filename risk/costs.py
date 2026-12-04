@@ -15,6 +15,7 @@ Con cantidad 0 no hay operación y el coste es 0.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -35,7 +36,7 @@ _KNOWN_KEYS = {
 
 def _non_negative(data: Mapping[str, Any], key: str, where: str) -> float:
     value = data.get(key, 0.0)
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not (math.isfinite(value) and value >= 0):
         raise ValueError(f"costs.{where}.{key} debe ser un número >= 0, recibido {value!r}")
     return float(value)
 

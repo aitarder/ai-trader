@@ -6,6 +6,7 @@ límite mal escrito.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -44,7 +45,11 @@ class RiskLimits:
     def from_dict(cls, data: Mapping[str, Any]) -> RiskLimits:
         """Construye y valida los límites a partir del diccionario de configuración."""
         capital = data.get("allocated_capital")
-        if isinstance(capital, bool) or not isinstance(capital, int | float) or capital <= 0:
+        if (
+            isinstance(capital, bool)
+            or not isinstance(capital, int | float)
+            or not (math.isfinite(capital) and capital > 0)
+        ):
             raise ValueError(f"'allocated_capital' debe ser un número positivo, recibido {capital!r}")
         allow_short = data.get("allow_short")
         if not isinstance(allow_short, bool):
