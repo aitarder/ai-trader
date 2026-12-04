@@ -63,7 +63,7 @@ def test_signal_requires_reason_and_unit_ranges() -> None:
 
 
 def test_blocked_verdict_cannot_have_quantity() -> None:
-    proposal = TradeProposal(SPY, T0, Direction.LONG, 0.6, 0.01, (), "test")
+    proposal = TradeProposal(SPY, T0, Direction.LONG, 0.6, 0.01, 0.05, (), "test")
     with pytest.raises(ValueError):
         RiskVerdict(proposal, RiskDecision.BLOCK, 10, ("drawdown",), 0.0)
 
@@ -99,3 +99,9 @@ def test_portfolio_state_drawdown_and_daily_loss() -> None:
     s = PortfolioState(T0, 10_000, 9_000, 9_000, peak_equity=10_000, day_start_equity=9_500)
     assert abs(s.drawdown - 0.10) < 1e-9
     assert abs(s.daily_loss - 0.05) < 1e-9
+
+
+def test_open_proposal_requires_stop_distance() -> None:
+    with pytest.raises(ValueError):
+        TradeProposal(SPY, T0, Direction.LONG, 0.6, 0.01, 0.0, (), "sin stop")
+    TradeProposal(SPY, T0, Direction.FLAT, 0.6, 0.0, 0.0, (), "cerrar no necesita stop")
