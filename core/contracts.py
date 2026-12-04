@@ -186,8 +186,10 @@ class RiskVerdict:
       Se bloquea si cualquiera de los dos está activo.
     - SHORT se bloquea mientras ``allow_short`` sea false. Abrir en contra de una posición abierta se bloquea
       (primero hay que cerrarla con FLAT). FLAT sin posición se bloquea con motivo "nada que cerrar".
-    - Acciones, ETF, índices y futuros se redondean hacia abajo a unidades enteras; cripto y forex admiten
-      fracciones. Si la cantidad redondeada es 0 → BLOCK.
+    - La cantidad se redondea HACIA ABAJO al paso de cantidad del activo y, si no llega a su mínimo, queda en 0
+      → BLOCK. Paso y mínimo por clase de activo y por símbolo en la sección ``quantity`` de la config de riesgo
+      (``risk.quantity``); por defecto, unidades enteras en acciones, ETF, índices y futuros (IBKR no acepta
+      fracciones de acción por API) y 8 decimales en cripto y forex.
     - REDUCE = algún límite (exposición o ``risk_per_trade``) recorta la cantidad; se compara con la cantidad
       pedida YA redondeada, así que el redondeo por sí solo no es REDUCE.
     - "En el límite" = ``valor >= límite - 1e-9`` (tolerancia de coma flotante).

@@ -9,6 +9,9 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   p. ej. con el kill-switch).
 - ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes: con el kill-switch activo no
   entra nada nuevo, tampoco lo enviado antes de activarlo. Los FLAT pendientes se mantienen.
+- Cantidades: una entrada (LONG/SHORT) cuya ``approved_quantity`` no es múltiplo del paso de cantidad del activo
+  o no llega a su mínimo (``risk.quantity``, las mismas reglas que usa ``risk/``) se ignora con error en el log,
+  igual que haría el broker real: así el backtest no compra fracciones que luego no se podrían ejecutar.
 - ``fills(now)`` ejecuta cada orden pendiente en la APERTURA de la primera vela de su activo con
   ``timestamp > enviado_en`` y ``available_at <= now``. Si esa vela aún no se conoce, la orden sigue pendiente.
   Así la orden nunca se ejecuta con un precio conocido antes de decidir, y el hueco entre el cierre anterior y la
@@ -48,6 +51,7 @@ from core.contracts import (
     RiskVerdict,
 )
 from core.interfaces import BarReader, CostEstimator
+from risk.quantity import QuantityRules
 
 _LOG = logging.getLogger(__name__)
 _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar la vela de ejecución
@@ -79,6 +83,7 @@ class SimBroker:
     ``reader``: lector point-in-time (``BarReader``). ``costs``: estimador de costes (``CostEstimator``,
     lo implementa ``risk.costs.CostModel``). ``initial_cash``: si es ``None`` se lee ``allocated_capital`` de
     ``config/risk_limits``; también es el capital asignado inicial hasta que el motor llame a ``configure``.
+    ``quantity_rules``: paso y mínimo de cantidad por activo; si es ``None`` se leen de ``config/risk_limits``.
     """
 
     def __init__(
@@ -87,6 +92,7 @@ class SimBroker:
         costs: CostEstimator,
         *,
         initial_cash: float | None = None,
+        quantity_rules: QuantityRules | None = None,
     ) -> None:
         if initial_cash is None:
             initial_cash = float(load_config("risk_limits")["allocated_capital"])
@@ -94,6 +100,7 @@ class SimBroker:
             raise ValueError("initial_cash debe ser positivo")
         self._reader = reader
         self._costs = costs
+        self._quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
         self._cash = float(initial_cash)
         self._allocated_capital = float(initial_cash)
         self._kill_switch_active = False
@@ -121,6 +128,19 @@ class SimBroker:
         if verdict.proposal.direction is not Direction.FLAT and verdict.approved_quantity <= 0:
             return  # nada que comprar o vender
         instrument = verdict.proposal.instrument
+        if verdict.proposal.direction is not Direction.FLAT and not self._quantity_rules.accepts(
+            instrument, verdict.approved_quantity
+        ):
+            rule = self._quantity_rules.rule_for(instrument)
+            _LOG.error(
+                "orden ignorada: %s %g de %s no cumple paso %g y mínimo %g (el broker real la rechazaría)",
+                verdict.proposal.direction.value,
+                verdict.approved_quantity,
+                instrument.symbol,
+                rule.step,
+                rule.min_quantity,
+            )
+            return
         same = [order for order in self._pending if order.verdict.proposal.instrument == instrument]
         if verdict.proposal.direction is Direction.FLAT and same:
             if any(order.verdict.proposal.direction is Direction.FLAT for order in same):

@@ -28,6 +28,7 @@ from execution.ibkr_client import (
     OrderUpdate,
 )
 from execution.settings import IbkrSettings
+from risk.quantity import QuantityRules
 
 T0 = datetime(2026, 12, 7, 14, 30, tzinfo=UTC)
 ACCOUNT = "DU1234567"
@@ -240,6 +241,7 @@ def make_broker(
     costs: FakeCosts | None = None,
     sleeps: list[float] | None = None,
     configure: bool = True,
+    quantity_rules: QuantityRules | None = None,
     **overrides: object,
 ) -> tuple[IbkrBroker, FakeIbkrClient]:
     client = client or FakeIbkrClient()
@@ -250,6 +252,7 @@ def make_broker(
         make_settings(tmp, **overrides),
         initial_cash=cash,
         sleep=sleep_log.append,
+        quantity_rules=quantity_rules,
     )
     if configure:
         broker.configure(allocated_capital=10_000.0, kill_switch_active=False)

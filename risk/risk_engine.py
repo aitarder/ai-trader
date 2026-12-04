@@ -11,7 +11,6 @@ import math
 from datetime import datetime
 
 from core.contracts import (
-    AssetClass,
     Direction,
     Instrument,
     PortfolioState,
@@ -23,10 +22,10 @@ from core.contracts import (
 from core.interfaces import CostEstimator
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits
+from risk.quantity import QuantityRules
 
 EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
-FRACTION_DECIMALS = 8  # cripto y forex: se redondea hacia abajo a 8 decimales
-WHOLE_UNIT_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
+_DEFAULT_RULES = QuantityRules()
 
 CHECK_KEYS = (
     "kill_switch",
@@ -40,14 +39,9 @@ CHECK_KEYS = (
 )
 
 
-def round_quantity(instrument: Instrument, quantity: float) -> float:
-    """Redondea hacia abajo: unidades enteras (acciones, ETF, índices, futuros) o 8 decimales (cripto, forex)."""
-    if quantity <= 0:
-        return 0.0
-    if instrument.asset_class in WHOLE_UNIT_CLASSES:
-        return float(math.floor(quantity + EPS))
-    scale = 10.0**FRACTION_DECIMALS
-    return math.floor(quantity * scale + EPS) / scale
+def round_quantity(instrument: Instrument, quantity: float, rules: QuantityRules = _DEFAULT_RULES) -> float:
+    """Redondea hacia abajo al paso del activo; 0 si no llega a su mínimo (ver ``risk.quantity``)."""
+    return rules.round_down(instrument, quantity)
 
 
 def _at_limit(value: float, limit: float) -> bool:
@@ -66,12 +60,21 @@ class RiskEngine:
 
     ``limits``: límites de ``config/``. ``costs``: el ``CostModel`` (o cualquier ``CostEstimator``).
     ``kill_switch``: el botón de parada compartido con el motor; si se omite se crea uno inactivo.
+    ``quantity_rules``: paso y mínimo de cantidad por activo; si se omite, se leen de la sección ``quantity``
+    de la config de riesgo (las mismas que leen por defecto el director y los brokers).
     """
 
-    def __init__(self, limits: RiskLimits, costs: CostEstimator, kill_switch: KillSwitch | None = None) -> None:
+    def __init__(
+        self,
+        limits: RiskLimits,
+        costs: CostEstimator,
+        kill_switch: KillSwitch | None = None,
+        quantity_rules: QuantityRules | None = None,
+    ) -> None:
         self.limits = limits
         self.costs = costs
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
+        self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
 
     def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict:
         """Veredicto para ``proposal`` con el estado ``state`` y el último cierre conocido ``price``."""
@@ -145,9 +148,10 @@ class RiskEngine:
         """Cantidad = capital × min(fraction, risk_per_trade) / (precio × stop), recortada por exposición."""
         capital = state.allocated_capital
         risk_unit = price * proposal.stop_distance
-        requested = round_quantity(proposal.instrument, capital * proposal.proposed_fraction / risk_unit)
+        raw_requested = capital * proposal.proposed_fraction / risk_unit
+        requested = round_quantity(proposal.instrument, raw_requested, self.quantity_rules)
         if requested <= 0:
-            return self._block(proposal, ["la cantidad pedida redondeada es 0"], checks)
+            return self._block(proposal, [self._below_minimum(proposal, raw_requested, capital, risk_unit)], checks)
 
         limited_by: list[str] = []
         quantity = capital * proposal.proposed_fraction / risk_unit
@@ -173,7 +177,7 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
-        approved = round_quantity(proposal.instrument, quantity)
+        approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
             return self._block(proposal, [*limited_by, "la cantidad aprobada redondeada es 0"], checks)
 
@@ -194,6 +198,16 @@ class RiskEngine:
             reasons=(f"aprobada: {approved:g} unidades dentro de todos los límites",),
             estimated_costs=costs,
             checks=checks,
+        )
+
+    def _below_minimum(self, proposal: TradeProposal, raw: float, capital: float, risk_unit: float) -> str:
+        """Explica por qué la cantidad pedida no llega a la mínima operable del activo."""
+        rule = self.quantity_rules.rule_for(proposal.instrument)
+        allowed = capital * min(proposal.proposed_fraction, self.limits.risk_per_trade)
+        return (
+            f"la cantidad pedida redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
+            f"{proposal.instrument.symbol} ({rule.min_quantity:g}, paso {rule.step:g}); con el mínimo se "
+            f"arriesgarían {rule.min_quantity * risk_unit:.2f} y el riesgo permitido es {allowed:.2f}"
         )
 
     @staticmethod

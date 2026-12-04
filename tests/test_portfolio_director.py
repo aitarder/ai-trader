@@ -14,6 +14,7 @@ from portfolio.monte_carlo import simple_returns, simulate
 from portfolio.params import CorrelationGroup, load_params
 from portfolio.stops import atr, stop_distance
 from portfolio.voting import group_weight, signal_vote, tally
+from risk.quantity import QuantityRules
 from tests.helpers_portfolio import NOW, FakeCosts, params, position, sig, state
 from tests.helpers_strategies import FakeReader, geometric, make_bars, stock
 
@@ -342,7 +343,8 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     stop = stop_distance(reader.latest(AAA, as_of=NOW, count=300), period=14, multiple=2.0, minimum=0.005, maximum=0.3)
     full_notional = min(10_000 * p.base_risk / stop, 10_000)
     costs = FixedFeeCosts(0.0075 * full_notional)
-    director = VotingDirector(reader, costs, p)
+    # con fracciones, para que el nominal sea exactamente el teórico (el redondeo tiene su propio test)
+    director = VotingDirector(reader, costs, p, QuantityRules.from_dict({"stock": {"step": 1e-8}}))
     assert director.propose(AAA, [sig("a", AAA, L, 0.3, 1.0)], [], state(), NOW) is None
     assert costs.notionals == pytest.approx([full_notional, full_notional / 2])
     # con votación unánime el tamaño es el máximo, la comisión es 1,5 % y sí compensa
@@ -519,7 +521,8 @@ def test_costs_use_the_notional_risk_would_approve() -> None:
     proposal = director.propose(AAA, all_long(), [], state(), NOW)
     assert proposal is not None and proposal.stop_distance < 0.05
     _, qty, price = costs.calls[-1]
-    assert qty * price == pytest.approx(0.2 * 10_000)
+    assert qty == math.floor(0.2 * 10_000 / price)  # acciones enteras, redondeo hacia abajo
+    assert 0.2 * 10_000 - price < qty * price <= 0.2 * 10_000
     with pytest.raises(ValueError):
         params_from_dict(load_config("portfolio"), max_exposure=1.5)
 

@@ -48,6 +48,7 @@ from execution.ibkr_client import (
 )
 from execution.ledger import Ledger, OrderRecord, PendingFill
 from execution.settings import IbkrSettings
+from risk.quantity import QuantityRules
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +106,17 @@ class IbkrBroker:
         *,
         initial_cash: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        quantity_rules: QuantityRules | None = None,
     ) -> None:
+        self._quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
+        for asset_class in _WHOLE_SHARE_CLASSES:
+            if self._quantity_rules.by_class[asset_class].fractional or any(
+                rule.fractional for (cls, _), rule in self._quantity_rules.by_symbol.items() if cls is asset_class
+            ):
+                raise ValueError(
+                    f"quantity.{asset_class.value} admite fracciones, pero IBKR no acepta fracciones de acción ni "
+                    "de ETF por su API (error 10243): usa step: 1 en config/risk_limits"
+                )
         self._client = client
         self._costs = costs
         self._settings = settings if settings is not None else IbkrSettings.load()
@@ -195,7 +206,7 @@ class IbkrBroker:
             return
         action = OrderAction.BUY if direction is Direction.LONG else OrderAction.SELL
         quantity = verdict.approved_quantity
-        _check_quantity(instrument, quantity)
+        _check_quantity(instrument, quantity, self._quantity_rules)
         self._send(instrument, contract, action, quantity, now, is_exit=False)
 
     def _send_close(
@@ -699,9 +710,19 @@ def _require_utc(now: datetime) -> None:
         raise ValueError("now debe llevar zona horaria (UTC)")
 
 
-def _check_quantity(instrument: Instrument, quantity: float) -> None:
+# IBKR no acepta fracciones de acción ni de ETF por su API (error 10243), aunque la cuenta las tenga activadas.
+_WHOLE_SHARE_CLASSES = (AssetClass.STOCK, AssetClass.ETF)
+
+
+def _check_quantity(instrument: Instrument, quantity: float, rules: QuantityRules) -> None:
+    """Segunda barrera: nunca se envía una cantidad que IBKR rechazaría o que risk/ no habría podido aprobar."""
     if not (math.isfinite(quantity) and quantity > 0):
         raise ValueError(f"cantidad aprobada inválida para {instrument.symbol}: {quantity}")
-    whole = instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF)
+    whole = instrument.asset_class in _WHOLE_SHARE_CLASSES
     if whole and abs(quantity - round(quantity)) > 1e-9:
         raise ValueError(f"{instrument.symbol}: acciones y ETF van en unidades enteras, recibido {quantity}")
+    if not rules.accepts(instrument, quantity):
+        rule = rules.rule_for(instrument)
+        raise ValueError(
+            f"{instrument.symbol}: {quantity:g} no cumple paso {rule.step:g} y mínimo {rule.min_quantity:g}"
+        )

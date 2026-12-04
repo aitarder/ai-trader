@@ -10,7 +10,9 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
 4.   Monte Carlo (``portfolio.monte_carlo``) con los retornos recientes del activo, el horizonte de las señales
      (SHORT 5, MEDIUM 20, LONG 60 velas), ese stop y los costes de ida y vuelta.
 8.   Costes con un ``CostEstimator`` sobre la cantidad que se propone = capital asignado × fracción / stop /
-     precio, recortada al tope de exposición por activo de ``risk/`` (lo que risk aprobaría de verdad). Como
+     precio, recortada al tope de exposición por activo de ``risk/`` y redondeada hacia abajo al paso de
+     cantidad del activo (``risk.quantity``): lo que risk aprobaría de verdad. Si el redondeo la deja en 0, los
+     costes se estiman sobre la cantidad sin redondear y es ``risk/`` quien bloquea y explica por qué. Como
      la fracción depende de la probabilidad y esta de los costes, se recalcula hasta que la fracción no baja
      más (máx. 20 vueltas; si no se estabiliza → ``None``).
 5.   Probabilidad final = mín(votación, Monte Carlo). Si < ``min_probability`` → ``None``.
@@ -47,6 +49,7 @@ from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import stop_distance
 from portfolio.voting import VoteTally, tally
+from risk.quantity import QuantityRules
 
 _MAX_SIZING_ROUNDS = 20
 _HORIZON_ORDER = {Horizon.SHORT: 0, Horizon.MEDIUM: 1, Horizon.LONG: 2}
@@ -61,10 +64,17 @@ def _path_seed(seed: int, instrument: Instrument, now: datetime) -> int:
 class VotingDirector:
     """Votación ponderada por correlación + contraste con Monte Carlo → ``TradeProposal`` o ``None``."""
 
-    def __init__(self, reader: BarReader, costs: CostEstimator, params: PortfolioParams | None = None) -> None:
+    def __init__(
+        self,
+        reader: BarReader,
+        costs: CostEstimator,
+        params: PortfolioParams | None = None,
+        quantity_rules: QuantityRules | None = None,
+    ) -> None:
         self.reader = reader
         self.costs = costs
         self.params = params if params is not None else load_params()
+        self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
 
     # --- interfaz Director -------------------------------------------------------------------------------------
 
@@ -147,6 +157,9 @@ class VotingDirector:
         fraction = p.base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
             notional = min(fraction / stop, p.max_exposure) * state.allocated_capital
+            quantity = self.quantity_rules.round_down(instrument, notional / price)
+            if quantity > 0:
+                notional = quantity * price
             cost_fraction = 2 * self.costs.estimate(instrument, notional / price, price) / notional
             mc = simulate(
                 returns,
