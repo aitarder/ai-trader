@@ -8,7 +8,7 @@
 ### En curso
 | Quién | Tarea | Rama | Estado |
 | --- | --- | --- | --- |
-| Carlos | `data/` ingesta point-in-time + tests | `feat/data-ingesta` | PR abierto, espera revisión del colega |
+| Carlos | `data/` ingesta point-in-time + tests | `feat/data-ingesta` | Pendiente de empezar |
 | Colega | `risk/risk_engine.py` + tests | `feat/risk-engine` | Pendiente de empezar (tras leer `docs/CONTEXTO.md`) |
 
 ### Bloqueos / decisiones que hacen falta
@@ -17,7 +17,6 @@
 - [ ] Fuente de datos históricos para Fase 1 (propuesta: gratuita para empezar —yfinance / Stooq para acciones y ETF, CCXT para cripto— y IBKR más adelante).
 
 ### Hecho
-- 2026-12-04 · Carlos (con Claude): `data/` Fase 1 (fuentes, limpieza, almacén point-in-time, tramos por fecha, 25 tests).
 - 2026-12-04 · Carlos (con Claude): protocolo de comunicación entre los dos Claude, memoria común (`docs/CONTEXTO.md`) e intercambio de equipos (DECISIONES #15).
 - 2026-12-04 · Carlos (con Claude): estructura del repo, contratos comunes, plantilla `BaseStrategy`, documentación, CI y reparto de trabajo.
 
