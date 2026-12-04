@@ -33,11 +33,13 @@ Límites conocidos (léelos):
 
 from __future__ import annotations
 
+import csv
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -338,3 +340,49 @@ class AdjustedReader:
         if instrument.asset_class not in ADJUSTABLE_CLASSES:
             return bars
         return adjust_bars(bars, applicable_actions(self._actions, instrument, as_of=as_of))
+
+
+CSV_COLUMNS = ("symbol", "ex_date", "kind", "value")
+
+
+def load_actions_csv(
+    path: Path, instruments: Iterable[Instrument], *, sessions: SessionCalendar
+) -> MemoryCorporateActions:
+    """Lee acciones corporativas de un CSV y devuelve una fuente en memoria.
+
+    Columnas: ``symbol``, ``ex_date`` (AAAA-MM-DD, fecha del mercado), ``kind`` (``split`` o ``dividend``),
+    ``value`` (ratio del split o efectivo por acción, en acciones de antes del ex-date) y, opcional,
+    ``available_at`` (fecha y hora ISO con zona horaria; vacía = el propio ex-date, ver ``from_ex_date``).
+    El símbolo se busca en ``instruments`` (p. ej. los del almacén): si no está, o está dos veces (mismo
+    símbolo en dos mercados), da error en vez de adivinar.
+    """
+    by_symbol: dict[str, list[Instrument]] = {}
+    for instrument in instruments:
+        by_symbol.setdefault(instrument.symbol, []).append(instrument)
+    actions: list[CorporateAction] = []
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        missing = [c for c in CSV_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{path}: faltan columnas {missing} (hacen falta {list(CSV_COLUMNS)})")
+        for line, row in enumerate(reader, start=2):
+            where = f"{path}:{line}"
+            symbol = (row["symbol"] or "").strip()
+            found = by_symbol.get(symbol, [])
+            if len(found) != 1:
+                problem = "no está en el almacén" if not found else "está en varios mercados"
+                raise ValueError(f"{where}: el símbolo {symbol!r} {problem}")
+            try:
+                kind = ActionKind((row["kind"] or "").strip().lower())
+                ex_day = date.fromisoformat((row["ex_date"] or "").strip())
+                value = float((row["value"] or "").strip())
+                raw_available = (row.get("available_at") or "").strip()
+                available = datetime.fromisoformat(raw_available) if raw_available else None
+                actions.append(
+                    CorporateAction.from_ex_date(
+                        found[0], kind, ex_day, value, sessions=sessions, available_at=available
+                    )
+                )
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{where}: {exc}") from exc
+    return MemoryCorporateActions(actions)

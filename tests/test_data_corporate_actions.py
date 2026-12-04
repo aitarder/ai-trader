@@ -5,11 +5,13 @@ from __future__ import annotations
 import math
 import random
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
+from data.config import load_data_config
 from data.corporate_actions import (
     ActionKind,
     AdjustedReader,
@@ -19,6 +21,7 @@ from data.corporate_actions import (
     adjust_bars,
     adjustment_factors,
     applicable_actions,
+    load_actions_csv,
     newly_applicable,
 )
 from data.sessions import SessionCalendar, SessionClose
@@ -491,3 +494,60 @@ def test_random_histories_match_reference_and_windows(seed: int) -> None:
         for b in full:  # Bar ya valida OHLC al construirse; comprobación explícita por si acaso
             assert b.low <= min(b.open, b.close) <= max(b.open, b.close) <= b.high
             assert b.available_at <= as_of
+
+
+# --- CSV de acciones y configuración ---------------------------------------------------------------------------------
+
+
+def test_load_actions_csv(tmp_path: Path) -> None:
+    path = tmp_path / "acciones.csv"
+    path.write_text(
+        "symbol,ex_date,kind,value,available_at\n"
+        "AAPL,2024-06-10,split,10,\n"
+        "AAPL,2024-05-10,DIVIDEND,0.25,2024-05-01T12:00:00+00:00\n"
+        "SPY,2024-03-15,dividend,1.6,\n",
+        encoding="utf-8",
+    )
+    source = load_actions_csv(path, [AAPL, SPY, BTC], sessions=CAL)
+    got = source.actions(AAPL, as_of=datetime(2030, 1, 1, tzinfo=UTC))
+    assert [(a.kind, a.value) for a in got] == [(ActionKind.DIVIDEND, 0.25), (ActionKind.SPLIT, 10.0)]
+    assert got[0].available_at == datetime(2024, 5, 1, 12, tzinfo=UTC)
+    assert got[1].effective_at == datetime(2024, 6, 10, 4, tzinfo=UTC)  # medianoche de NY en verano
+    assert got[1].available_at == got[1].effective_at
+    assert len(source.actions(SPY, as_of=datetime(2030, 1, 1, tzinfo=UTC))) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("symbol,ex_date,kind\nAAPL,2024-01-01,split\n", "faltan columnas"),
+        ("symbol,ex_date,kind,value\nMSFT,2024-01-01,split,2\n", "no está en el almacén"),
+        ("symbol,ex_date,kind,value\nAAPL,2024-01-01,merger,2\n", ":2:"),
+        ("symbol,ex_date,kind,value\nAAPL,01/02/2024,split,2\n", ":2:"),
+        ("symbol,ex_date,kind,value\nAAPL,2024-01-01,split,1\n", "ratio 1"),
+        ("symbol,ex_date,kind,value\nAAPL,2024-01-01,split,-2\n", "positivo"),
+        ("symbol,ex_date,kind,value,available_at\nAAPL,2024-01-01,split,2,2024-01-01T00:00\n", "zona horaria"),
+        ("symbol,ex_date,kind,value\nAAPL,2024-01-01,split,2\nAAPL,2024-01-01,split,3\n", "distinto"),
+        ("symbol,ex_date,kind,value\nBTC/USDT,2024-01-01,split,2\n", "no tiene acciones corporativas"),
+    ],
+)
+def test_load_actions_csv_rejects_bad_rows(tmp_path: Path, body: str, message: str) -> None:
+    path = tmp_path / "acciones.csv"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        load_actions_csv(path, [AAPL, BTC], sessions=CAL)
+
+
+def test_load_actions_csv_ambiguous_symbol(tmp_path: Path) -> None:
+    path = tmp_path / "acciones.csv"
+    path.write_text("symbol,ex_date,kind,value\nAAPL,2024-01-01,split,2\n", encoding="utf-8")
+    other = Instrument("AAPL", AssetClass.STOCK, "EUR", "XETRA")
+    with pytest.raises(ValueError, match="varios mercados"):
+        load_actions_csv(path, [AAPL, other], sessions=CAL)
+
+
+def test_data_config_corporate_actions_path() -> None:
+    config = load_data_config()
+    assert config.corporate_actions_path is not None
+    assert config.corporate_actions_path.is_absolute()
+    assert config.corporate_actions_path.name == "corporate_actions.csv"

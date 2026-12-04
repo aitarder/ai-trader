@@ -31,6 +31,7 @@ class DataConfig:
     sessions: SessionCalendar
     max_abs_return: float
     split: DateSplit
+    corporate_actions_path: Path | None = None  # CSV de splits/dividendos (C3); None = no configurado
 
     def delay_for(self, asset_class: AssetClass) -> timedelta:
         return self.availability_delay[asset_class]
@@ -97,12 +98,22 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
     if not store_path.is_absolute():
         store_path = base_dir / store_path
 
+    actions_raw = raw.get("corporate_actions_path")
+    actions_path: Path | None = None
+    if actions_raw is not None:
+        if not isinstance(actions_raw, str) or not actions_raw.strip():
+            raise ValueError("corporate_actions_path debe ser una ruta (texto)")
+        actions_path = Path(actions_raw)
+        if not actions_path.is_absolute():
+            actions_path = base_dir / actions_path
+
     return DataConfig(
         store_path=store_path,
         availability_delay=delays,
         sessions=sessions,
         max_abs_return=max_abs_return,
         split=split,
+        corporate_actions_path=actions_path,
     )
 
 

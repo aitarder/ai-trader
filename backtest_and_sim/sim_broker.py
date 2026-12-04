@@ -27,16 +27,31 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   pide al lector datos con ``as_of = now`` y lanza ``LookAheadError`` si el lector devuelve una vela con
   ``available_at > now`` (lector defectuoso).
 - No simula stops: el contrato no los incluye; cerrar posiciones es tarea del motor (FLAT).
+- Acciones corporativas (C3, opcional con ``actions``): el lector del simulador da precios REALES (sin ajustar),
+  así que un split cambia el precio de golpe y hay que cambiar también la posición, como hace un broker real:
+  - Split de ratio ``r``: cantidad × ``r``, precio medio / ``r`` (el valor no cambia). En acciones y ETF la
+    cantidad se redondea hacia cero a unidades enteras y la fracción se cobra en efectivo ("cash in lieu") al
+    último precio conocido ya convertido (sin costes).
+  - Dividendo ``D``: ``cash += cantidad × D`` (una posición corta lo paga). Sin retenciones fiscales.
+  - Se aplican cuando son aplicables point-in-time (ya ocurrieron y ya se conocían), en orden cronológico con las
+    ejecuciones (la acción con ``effective_at`` anterior a la vela de ejecución va antes).
+  - Una orden pendiente que cruza un split se ejecuta con la cantidad convertida (``approved_quantity`` × ``r``,
+    redondeada igual); si queda en 0 no se ejecuta.
+  - Si una acción se publica tarde (después de su ex-date) y entretanto hubo ejecuciones de ese activo, un split
+    da ``CorporateActionError`` (no se puede reconstruir la posición sin inventar); el dividendo se calcula con la
+    cantidad que había en el ex-date. Con datos históricos (``available_at`` = ex-date) no pasa nunca.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from core.config import load_config
 from core.contracts import (
+    AssetClass,
     Bar,
     Direction,
     Fill,
@@ -48,10 +63,25 @@ from core.contracts import (
     RiskVerdict,
 )
 from core.interfaces import BarReader, CostEstimator
+from data.corporate_actions import (
+    ActionKind,
+    CorporateAction,
+    CorporateActionError,
+    CorporateActionSource,
+    applicable_actions,
+    newly_applicable,
+)
 
 _LOG = logging.getLogger(__name__)
 _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar la vela de ejecución
 _ZERO_TOLERANCE = 1e-9  # cantidades por debajo (relativas a la posición previa) se consideran 0
+_WHOLE_UNITS = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
+
+
+def _whole_units(quantity: float) -> float:
+    """Redondea hacia cero a unidades enteras, tolerando el ruido de coma flotante (0,29 × 100 = 28,999…)."""
+    nudged = quantity + math.copysign(1e-9 * max(1.0, abs(quantity)), quantity)
+    return float(math.trunc(nudged))
 
 
 @dataclass(slots=True)
@@ -79,6 +109,8 @@ class SimBroker:
     ``reader``: lector point-in-time (``BarReader``). ``costs``: estimador de costes (``CostEstimator``,
     lo implementa ``risk.costs.CostModel``). ``initial_cash``: si es ``None`` se lee ``allocated_capital`` de
     ``config/risk_limits``; también es el capital asignado inicial hasta que el motor llame a ``configure``.
+    ``actions``: fuente de acciones corporativas (``data.corporate_actions``); sin ella no se aplican splits ni
+    dividendos a las posiciones. El ``reader`` debe dar precios SIN ajustar (los reales).
     """
 
     def __init__(
@@ -87,7 +119,10 @@ class SimBroker:
         costs: CostEstimator,
         *,
         initial_cash: float | None = None,
+        actions: CorporateActionSource | None = None,
     ) -> None:
+        if getattr(reader, "adjusted", False) is True:
+            raise ValueError("el simulador debe ejecutar con precios reales: usa un lector SIN ajustar")
         if initial_cash is None:
             initial_cash = float(load_config("risk_limits")["allocated_capital"])
         if not initial_cash > 0:
@@ -106,6 +141,9 @@ class SimBroker:
         self._day_start_equity = float(initial_cash)
         self._equity_curve: list[tuple[datetime, float]] = []
         self._fill_history: list[Fill] = []
+        self._actions = actions
+        self._actions_checked_until: datetime | None = None
+        self._applied_actions: list[CorporateAction] = []
 
     # ------------------------------------------------------------------ interfaz Broker
 
@@ -147,17 +185,24 @@ class SimBroker:
         self._pending = still_pending
         ready.sort(key=lambda item: (item[0], item[1]))
 
+        actions = self._new_actions(now, extra={item[2].verdict.proposal.instrument for item in ready})
         executed: list[Fill] = []
         for _, _, order, bar in ready:
-            fill = self._execute(order, bar)
+            while actions and actions[0].effective_at <= bar.timestamp:
+                self._apply_action(actions.pop(0))
+            fill = self._execute(order, bar, now)
             if fill is not None:
                 executed.append(fill)
-        self._fill_history.extend(executed)
+                self._fill_history.append(fill)
+        for action in actions:
+            self._apply_action(action)
         return executed
 
     def state(self, now: datetime) -> PortfolioState:
         """Foto de la cuenta en ``now`` (posiciones valoradas al último cierre conocido)."""
         self._advance_clock(now)
+        for action in self._new_actions(now, extra=set()):
+            self._apply_action(action)
         positions: list[Position] = []
         market_value = 0.0
         for instrument, holding in self._holdings.items():
@@ -225,6 +270,11 @@ class SimBroker:
         """Todas las ejecuciones desde el inicio, en orden."""
         return list(self._fill_history)
 
+    @property
+    def applied_actions(self) -> list[CorporateAction]:
+        """Splits y dividendos aplicados a posiciones, en el orden en que se aplicaron."""
+        return list(self._applied_actions)
+
     # ------------------------------------------------------------------ internos
 
     def _advance_clock(self, now: datetime) -> None:
@@ -258,7 +308,7 @@ class SimBroker:
                 return min(candidates, key=lambda b: b.timestamp) if candidates else None
             count *= 2
 
-    def _execute(self, order: _PendingOrder, bar: Bar) -> Fill | None:
+    def _execute(self, order: _PendingOrder, bar: Bar, now: datetime) -> Fill | None:
         proposal = order.verdict.proposal
         instrument = proposal.instrument
         holding = self._holdings.get(instrument)
@@ -266,10 +316,17 @@ class SimBroker:
 
         if proposal.direction is Direction.FLAT:
             quantity = -current
-        elif proposal.direction is Direction.LONG:
-            quantity = order.verdict.approved_quantity
         else:
-            quantity = -order.verdict.approved_quantity
+            size = order.verdict.approved_quantity
+            ratio = self._split_ratio(instrument, order.submitted_at, bar, now)
+            if ratio != 1.0:  # sin split, la cantidad aprobada por risk/ se respeta tal cual
+                size *= ratio
+                if instrument.asset_class in _WHOLE_UNITS:
+                    size = _whole_units(size)
+            if size <= 0:
+                _LOG.warning("orden de %s anulada: tras el split la cantidad queda en 0", instrument.symbol)
+                return None
+            quantity = size if proposal.direction is Direction.LONG else -size
         if quantity == 0:
             return None  # FLAT sin posición en el momento de ejecutar
 
@@ -280,6 +337,69 @@ class SimBroker:
         self._cash -= quantity * price + costs
         self._apply_to_holding(instrument, holding, current, quantity, price)
         return Fill(instrument=instrument, filled_at=bar.timestamp, quantity=quantity, price=price, costs=costs)
+
+    # ------------------------------------------------------------------ acciones corporativas
+
+    def _new_actions(self, now: datetime, *, extra: set[Instrument]) -> list[CorporateAction]:
+        """Acciones que pasan a ser aplicables desde la última comprobación, de los activos que importan (alguna
+        vez operados, incluidos los ya cerrados por si un dividendo llega tarde, o con orden que se va a ejecutar
+        ahora), ordenadas por ``effective_at``."""
+        if self._actions is None:
+            return []
+        after = self._actions_checked_until
+        self._actions_checked_until = now
+        found: list[CorporateAction] = []
+        traded = {f.instrument for f in self._fill_history}
+        for instrument in sorted(set(self._holdings) | traded | extra, key=lambda i: (i.symbol, i.asset_class)):
+            found += newly_applicable(self._actions, instrument, after=after, as_of=now)
+        return sorted(found, key=lambda a: (a.effective_at, a.instrument.symbol, a.kind.value))
+
+    def _split_ratio(self, instrument: Instrument, submitted_at: datetime, bar: Bar, now: datetime) -> float:
+        """Producto de los splits con efecto entre el envío y la vela de ejecución (1 si no hay)."""
+        if self._actions is None:
+            return 1.0
+        ratio = 1.0
+        for action in applicable_actions(self._actions, instrument, as_of=now):
+            if action.kind is ActionKind.SPLIT and submitted_at < action.effective_at <= bar.timestamp:
+                ratio *= action.value
+        return ratio
+
+    def _apply_action(self, action: CorporateAction) -> None:
+        instrument = action.instrument
+        holding = self._holdings.get(instrument)
+        after_ex = sum(
+            f.quantity for f in self._fill_history if f.instrument == instrument and f.filled_at > action.effective_at
+        )
+        if action.kind is ActionKind.DIVIDEND:
+            held = (holding.quantity if holding is not None else 0.0) - after_ex
+            if held != 0:
+                self._cash += held * action.value
+                self._applied_actions.append(action)
+                _LOG.info("dividendo de %s: %g × %g = %g", instrument.symbol, held, action.value, held * action.value)
+            return
+        if any(f.instrument == instrument and f.filled_at > action.effective_at for f in self._fill_history):
+            raise CorporateActionError(
+                f"split de {instrument.symbol} con efecto {action.effective_at.isoformat()} conocido tarde "
+                f"({action.available_at.isoformat()}) y con ejecuciones posteriores a su efecto: el simulador no "
+                "puede reconstruir la posición"
+            )
+        if holding is None:
+            return
+        ratio = action.value
+        quantity = holding.quantity * ratio
+        price = holding.last_price / ratio
+        if instrument.asset_class in _WHOLE_UNITS:
+            whole = _whole_units(quantity)
+            self._cash += (quantity - whole) * price  # fracción en efectivo (cash in lieu)
+            quantity = whole
+        self._applied_actions.append(action)
+        _LOG.info("split %g de %s: %g → %g", ratio, instrument.symbol, holding.quantity, quantity)
+        if quantity == 0:
+            del self._holdings[instrument]
+            return
+        holding.quantity = quantity
+        holding.avg_price /= ratio
+        holding.last_price = price
 
     def _apply_to_holding(
         self, instrument: Instrument, holding: _Holding | None, current: float, quantity: float, price: float
