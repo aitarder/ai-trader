@@ -310,6 +310,21 @@ def test_short_consensus_in_downtrend_gives_short_proposal() -> None:
     assert proposal is not None and proposal.direction is S  # risk/ lo bloqueará si allow_short es false
 
 
+def test_sin_cortos_no_se_propone_short_ni_se_lee_el_monte_carlo() -> None:
+    director = VotingDirector(ExplodingReader(), FakeCosts(), params(), allow_short=False)  # type: ignore[arg-type]
+    signals = [sig("trend_v1", AAA, S), sig("momentum_v1", AAA, S), sig("mean_reversion_v1", AAA, S)]
+    assert director.propose(AAA, signals, [], state(), NOW) is None  # no llegó a leer velas
+
+
+def test_sin_cortos_los_largos_no_cambian() -> None:
+    signals = [sig("trend_v1", AAA, L), sig("momentum_v1", AAA, L), sig("mean_reversion_v1", AAA, L)]
+    on = VotingDirector(bars_for(uptrend()), FakeCosts(), params()).propose(AAA, signals, [], state(), NOW)
+    off = VotingDirector(bars_for(uptrend()), FakeCosts(), params(), allow_short=False).propose(
+        AAA, signals, [], state(), NOW
+    )
+    assert on is not None and on == off
+
+
 def test_final_probability_is_the_minimum_and_sizes_linearly() -> None:
     """Votación p = 0,65 (puntuación 0,3), MC = 1 → p final 0,65 → mitad del riesgo base."""
     director = VotingDirector(bars_for(uptrend()), FakeCosts(), params())

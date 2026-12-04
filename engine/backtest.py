@@ -163,7 +163,7 @@ def run_backtest(
         reader=reader,
         universe=universe,
         strategies=default_strategies(reader, universe),
-        director=VotingDirector(reader, costs),
+        director=VotingDirector(reader, costs, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch),
         broker=broker,
         journal=journal,
