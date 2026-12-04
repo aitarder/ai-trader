@@ -17,8 +17,9 @@ Reglas (parámetros en ``config/events.example.yaml``, sección ``fear_v1``, PRO
   la bolsa suele rebotar; eso es la estrategia 9, no este evento). El evento sirve para AJUSTAR RIESGO.
 - **instruments** = ``()``: el miedo afecta a todo el mercado, no a un activo concreto.
 - **confidence** = valor fijo de la config (0,5 = normal, sin calibrar).
-- ``event_id`` = ``"miedo:^VIX:<fecha de la vela>"``: estable entre llamadas, sirve para no contar dos veces el
-  mismo evento. ``detected_at`` = momento en que se pudo conocer ese cierre (nunca ``as_of`` ni antes del cierre).
+- ``event_id`` = ``"miedo:^VIX:<fecha de la vela>"``: uno por CIERRE diario (cambia cada sesión del episodio, porque
+  cambian impacto y urgencia); es estable entre llamadas que ven el mismo cierre. El inicio del episodio va en
+  ``summary``. ``detected_at`` = momento en que se pudo conocer ese cierre (nunca ``as_of`` ni antes del cierre).
 - ``events(as_of)`` devuelve el estado ACTIVO en ``as_of`` (0 o 1 eventos), no el histórico de episodios.
 
 Point-in-time (sin leer el futuro):

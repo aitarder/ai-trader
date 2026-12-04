@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from core.contracts import Bar, Instrument
 from data.cleaning import clean, to_bars
-from data.config import load_data_config
+from data.config import EXAMPLE_CONFIG, load_data_config
 from data.sources.yahoo import DailyRow, daily_rows_to_raw
 from data.store import BarStore, MemoryBackend, PointInTimeReader
 from events.fear import VIX
@@ -35,7 +35,7 @@ def vix_bars(days: Sequence[date], closes: Sequence[float], instrument: Instrume
 
     timestamp = cierre del mercado (16:00 Nueva York, con horario de verano) y available_at = + 60 min (índices).
     """
-    config = load_data_config()
+    config = load_data_config(EXAMPLE_CONFIG)  # el ejemplo: un config/data.yaml local no cambia los tests
     raw = daily_rows_to_raw(vix_rows(days, closes), config.sessions.close_for(instrument))
     cleaned, _ = clean(raw, retrieved_at=datetime(2100, 1, 1, tzinfo=UTC), max_abs_return=10.0)
     return to_bars(cleaned, instrument, config.delay_for(instrument.asset_class))

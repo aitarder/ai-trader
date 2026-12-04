@@ -7,10 +7,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import pytest
+import yaml
 
+from core.config import CONFIG_DIR
 from core.contracts import AssetClass, Bar, Direction, Instrument, MarketEvent
 from core.interfaces import EventSource
-from data.config import load_data_config
+from data.config import EXAMPLE_CONFIG, load_data_config
 from data.ingest import ingest
 from data.models import RawBar
 from data.sources.yahoo import daily_rows_to_raw
@@ -58,9 +60,10 @@ def only(events: Any) -> MarketEvent:
 def test_cumple_event_source_y_lee_la_config_de_ejemplo() -> None:
     source: EventSource = FearEventSource(reader_with([]))  # mypy comprueba el protocolo
     assert isinstance(source, FearEventSource)
-    params = load_fear_params()
-    assert params == FearParams.from_mapping(PARAMS)  # el ejemplo de config y estos tests usan los mismos valores
-    assert source.params == params
+    assert source.params == load_fear_params()
+    # El ejemplo de config y estos tests usan los mismos valores (se lee el ejemplo aunque exista events.yaml).
+    example = yaml.safe_load((CONFIG_DIR / "events.example.yaml").read_text(encoding="utf-8"))
+    assert FearParams.from_mapping(example["fear_v1"]) == FearParams.from_mapping(PARAMS)
 
 
 def test_instrumento_vix_coincide_con_la_ingesta_por_defecto() -> None:
@@ -359,7 +362,7 @@ def test_tuberia_completa_de_ingesta_con_la_config_real() -> None:
         def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
             return [b for b in self._raw if start <= b.timestamp <= end]
 
-    config = load_data_config()
+    config = load_data_config(EXAMPLE_CONFIG)
     days = us_business_days(date(2026, 6, 1), 12)
     raw = daily_rows_to_raw(vix_rows(days, [16.0] * 11 + [33.0]), config.sessions.close_for(VIX))
     store = BarStore(MemoryBackend())
