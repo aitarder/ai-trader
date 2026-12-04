@@ -1,4 +1,6 @@
-# validation/ — métricas, walk-forward con purga y Sharpe deflactado (bloque C4)
+# `validation/`
+
+**Dueño:** Carlos · **Revisor:** Sebastián · **Bloque:** C4 (C6 lo amplía; ver `docs/TAREAS.md`)
 
 - `metrics.py`: Sharpe, Sortino, drawdown máximo, CAGR, volatilidad, Profit Factor, expectancy, acierto,
   exposición y nº de operaciones, NETAS de costes, a partir de la curva de equity y de los `Fill`.
