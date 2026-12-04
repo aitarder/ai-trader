@@ -1,0 +1,20 @@
+# Configuración de events/ (bloque C5). Para cambiarla, copia este archivo a config/events.yaml (no se sube al repo).
+# Si config/events.yaml no existe, el sistema usa este ejemplo.
+
+# Miedo del mercado a partir del VIX (cierre diario de ^VIX con la fuente Yahoo de data/).
+# PROVISIONAL: umbrales de partida habituales (media histórica del VIX ≈ 19-20, mediana ≈ 17-18;
+# 25-30 = miedo claro; 40+ solo en crisis, p. ej. 2008, 2020 o abril de 2025). Los deciden Carlos y Sebastián.
+fear_v1:
+  enter_level: 25.0          # el VIX cierra en este nivel o por encima → empieza el episodio de miedo
+  exit_level: 22.0           # histéresis: el episodio sigue hasta que el VIX cierra por DEBAJO de este nivel
+  extreme_level: 40.0        # con este nivel el impacto llega a 1
+  spike_window: 10           # velas previas cuya media sirve de referencia para medir la subida (urgencia)
+  full_rise: 0.5             # subida sobre esa media (0.5 = +50 %) con la que la urgencia llega a 1
+  lookback_bars: 260         # velas que se recorren para reconstruir la histéresis (~1 año de sesiones)
+  max_staleness_days: 5      # si el último cierre conocido tiene más días que esto → sin datos → neutral (sin evento)
+  confidence: 0.5            # fiabilidad del evento (0,5 = normal, sin calibrar; igual que en Signal)
+  min_plausible_level: 5.0   # cierres fuera de [mín, máx] se tratan como dato corrupto y se ignoran
+  max_plausible_level: 150.0 # (mínimo histórico ≈ 9, máximo de cierre ≈ 83 en 2020)
+  # El cierre oficial del VIX es a las 16:15 de Nueva York. Aunque data/ marque la vela antes, nunca se da por
+  # conocida antes de esta hora (protección extra contra leer el futuro).
+  official_close: {timezone: America/New_York, time: "16:15"}
