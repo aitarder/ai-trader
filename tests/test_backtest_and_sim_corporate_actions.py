@@ -301,3 +301,35 @@ def test_simbroker_refuses_adjusted_reader() -> None:
     adjusted = PointInTimeReader(store, adjusted=True, actions=MemoryCorporateActions())
     with pytest.raises(ValueError, match="SIN ajustar"):
         SimBroker(adjusted, NO_COSTS, initial_cash=CASH)
+
+
+def test_short_reverse_split_pays_its_fraction_in_cash() -> None:
+    """Revisión adversarial: con un corto, la fracción que no llega al paso se RECOMPRA en efectivo (resta cash)."""
+    bars = series(AAPL, [(2.0, 2.0), (2.0, 2.0), (2.0, 2.0), (20.0, 20.0)])
+    broker = make(bars, [split(3, 0.1)])
+    broker.submit(verdict(AAPL, Direction.SHORT, 15), at(0))
+    broker.fills(at(1))
+    before = broker.state(at(2))
+    state = broker.state(at(3))
+    (pos,) = state.positions
+    assert pos.quantity == -1  # −15 antiguas = −1,5 nuevas → −1
+    assert state.cash == pytest.approx(before.cash - 0.5 * 20.0)
+    assert state.equity == pytest.approx(before.equity)  # el split no crea ni destruye valor
+
+
+def test_split_rounds_to_the_configured_lot_step() -> None:
+    """Revisión adversarial (PR 15 + PR 24): el split redondea al paso configurado del símbolo, no a 1 unidad;
+    la posición y la orden pendiente que cruza el split quedan en múltiplos del paso y el resto va a efectivo."""
+    lots = QuantityRules(by_symbol={(AssetClass.STOCK, "AAPL"): QuantityRule(step=10.0, min_quantity=10.0)})
+    bars = series(AAPL, [(30.0, 30.0), (30.0, 30.0), (30.0, 30.0), (20.0, 20.0), (20.0, 20.0)])
+    broker = make(bars, [split(3, 1.5)], lots)
+    broker.submit(verdict(AAPL, Direction.LONG, 30), at(0))
+    broker.fills(at(1))
+    before = broker.state(at(2))
+    broker.submit(verdict(AAPL, Direction.LONG, 30), at(2))  # cruza el split: 45 → 40
+    (fill,) = broker.fills(at(3))
+    assert fill.quantity == 40
+    state = broker.state(at(3))
+    (pos,) = state.positions
+    assert pos.quantity == 40 + 40  # 30 × 1,5 = 45 → 40 (5 en efectivo) + la orden convertida
+    assert state.cash == pytest.approx(before.cash + 5 * 20.0 - 40 * 20.0)

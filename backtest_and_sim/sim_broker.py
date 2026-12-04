@@ -35,9 +35,9 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 - No simula stops: el contrato no los incluye; cerrar posiciones es tarea del motor (FLAT).
 - Acciones corporativas (C3, opcional con ``actions``): el lector del simulador da precios REALES (sin ajustar),
   así que un split cambia el precio de golpe y hay que cambiar también la posición, como hace un broker real:
-  - Split de ratio ``r``: cantidad × ``r``, precio medio / ``r`` (el valor no cambia). En acciones y ETF la
-    cantidad se redondea hacia cero a unidades enteras y la fracción se cobra en efectivo ("cash in lieu") al
-    último precio conocido ya convertido (sin costes).
+  - Split de ratio ``r``: cantidad × ``r``, precio medio / ``r`` (el valor no cambia). La cantidad se redondea
+    hacia cero al paso del activo (``quantity_rules``; por defecto unidades enteras en acciones y ETF) y la
+    fracción se cobra en efectivo ("cash in lieu") al último precio conocido ya convertido (sin costes).
   - Dividendo ``D``: ``cash += cantidad × D`` (una posición corta lo paga). Sin retenciones fiscales.
   - Se aplican en su ``effective_at`` (el ex-date), aunque nuestra fuente de datos se entere más tarde: el
     simulador hace de mundo real y un broker real convierte la posición ese mismo día. No es mirar al futuro: es la
@@ -61,7 +61,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from core.config import load_config
 from core.contracts import (
-    AssetClass,
     Bar,
     Direction,
     Fill,
@@ -74,6 +73,7 @@ from core.contracts import (
 )
 from core.interfaces import BarReader, CostEstimator
 from data.corporate_actions import (
+    ADJUSTABLE_CLASSES,
     ActionKind,
     CorporateAction,
     CorporateActionError,
@@ -87,7 +87,6 @@ _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar 
 _ZERO_TOLERANCE = 1e-9  # cantidades por debajo (relativas a la posición previa) se consideran 0
 DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día si no es más viejo que esto
 _END_OF_TIME = datetime.max.replace(tzinfo=UTC)
-_WHOLE_UNITS = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
 
 
 @dataclass(slots=True)
@@ -405,7 +404,7 @@ class SimBroker:
         """Precio para valorar la posición: el último cierre real, pasado a las unidades de hoy si desde entonces
         hubo un split o un dividendo (entre el ex-date y la primera vela posterior el cierre conocido aún es el de
         antes; sin esto la posición ya convertida se valoraría ×ratio y falsearía equity, pico y kill-switch)."""
-        if self._actions is None or last.instrument.asset_class not in _WHOLE_UNITS:
+        if self._actions is None or last.instrument.asset_class not in ADJUSTABLE_CLASSES:
             return last.close
         later = [a for a in self._world_actions(last.instrument, now) if a.effective_at > last.timestamp]
         return adjust_bars([last], later)[0].close if later else last.close
