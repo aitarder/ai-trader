@@ -56,6 +56,7 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -133,8 +134,8 @@ class SimBroker:
             raise ValueError("el simulador debe ejecutar con precios reales: usa un lector SIN ajustar")
         if initial_cash is None:
             initial_cash = float(load_config("risk_limits")["allocated_capital"])
-        if not initial_cash > 0:
-            raise ValueError("initial_cash debe ser positivo")
+        if not (math.isfinite(initial_cash) and initial_cash > 0):
+            raise ValueError("initial_cash debe ser un número positivo y finito")
         self._reader = reader
         self._costs = costs
         self._quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
@@ -261,8 +262,8 @@ class SimBroker:
 
         Con el kill-switch activo se anulan las entradas pendientes (los FLAT pendientes siguen).
         """
-        if not allocated_capital > 0:
-            raise ValueError("allocated_capital debe ser positivo")
+        if not (math.isfinite(allocated_capital) and allocated_capital > 0):
+            raise ValueError("allocated_capital debe ser un número positivo y finito")
         self._allocated_capital = float(allocated_capital)
         self._kill_switch_active = bool(kill_switch_active)
         if self._kill_switch_active:

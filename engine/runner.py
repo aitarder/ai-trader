@@ -30,6 +30,7 @@ Decisiones de diseño (ver el PR de S5):
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -105,7 +106,7 @@ class EngineConfig:
         if self.pending_order_timeout <= timedelta(0):
             raise ValueError("pending_order_timeout debe ser positivo")
         if self.allocated_capital is not None and not self.allocated_capital > 0:
-            raise ValueError("allocated_capital debe ser positivo")
+            raise ValueError("allocated_capital debe ser un número positivo y finito")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EngineConfig:
@@ -192,8 +193,8 @@ class Engine:
                 f"lookback_bars={self.config.lookback_bars} es menor que la historia mínima de las estrategias "
                 f"({needed})"
             )
-        if not allocated_capital > 0:
-            raise ValueError("allocated_capital debe ser positivo")
+        if not (math.isfinite(allocated_capital) and allocated_capital > 0):
+            raise ValueError("allocated_capital debe ser un número positivo y finito")
 
         self.reader = reader
         self.universe = tuple(universe)
@@ -243,8 +244,8 @@ class Engine:
     def set_allocated_capital(self, capital: float, now: datetime) -> None:
         """Cambia el capital asignado (desde la app). Se aplica en el siguiente paso y queda en el diario."""
         require_utc("now", now)
-        if not capital > 0:
-            raise ValueError("allocated_capital debe ser positivo")
+        if not (math.isfinite(capital) and capital > 0):
+            raise ValueError("allocated_capital debe ser un número positivo y finito")
         old = self._state.allocated_capital
         self._state.allocated_capital = float(capital)
         self.journal.record_note(Note(now, f"capital asignado cambiado de {old:g} a {capital:g}"), self.mode)

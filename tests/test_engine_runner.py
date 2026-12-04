@@ -466,3 +466,22 @@ def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     assert EngineState.from_dict(data).pending[AAA].costs == 3.5
     del data["pending"][0]["costs"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(data).pending[AAA].costs == 0.0
+
+
+def test_capital_infinito_o_nan_desde_la_app_se_rechaza() -> None:
+    """Revisión adversarial: el capital también llega sin pasar por YAML (la app llama a ``set_allocated_capital``).
+    ``inf > 0`` es verdadero: sin comprobar que es finito, un capital infinito desactivaba los topes de exposición
+    sobre el capital asignado y quedaba guardado en disco."""
+    from backtest_and_sim.sim_broker import SimBroker
+
+    w = World({AAA: [100.0] * 5})
+    for bad in (float("inf"), float("nan"), -1.0):
+        with pytest.raises(ValueError):
+            w.engine.set_allocated_capital(bad, avail(0))
+    assert w.engine.allocated_capital == 10_000.0
+    sim = SimBroker(w.reader, FakeCosts(), initial_cash=1_000.0)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            sim.configure(allocated_capital=bad, kill_switch_active=False)
+        with pytest.raises(ValueError):
+            SimBroker(w.reader, FakeCosts(), initial_cash=bad)
