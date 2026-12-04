@@ -1,0 +1,343 @@
+"""Backtest completo con el mismo motor que opera en paper/real.
+
+Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simbolos SPY QQQ ...]
+[--capital 10000] [--salida runs/mi_prueba]``
+
+- Datos: almacén Parquet de ``data/`` (``config/data``: ``store_path``). Velas anteriores a ``--desde`` se usan
+  solo como historia (calentamiento de indicadores); las decisiones empiezan en ``--desde``.
+- Reloj: cada instante en que se publica una vela nueva de algún activo (``available_at``), en orden.
+- Piezas reales: estrategias ★ (C2), ``VotingDirector`` (S2), ``RiskEngine`` + ``CostModel`` + ``KillSwitch`` (S1)
+  y ``SimBroker`` (S3), todas leyendo del mismo ``GuardedReader``.
+- Salida (``--salida``, por defecto ``runs/backtest-<fecha>``): ``journal.jsonl`` (diario completo),
+  ``equity.csv`` (curva diaria), ``engine_state.json`` (estado final; nunca el del modo paper/live).
+
+El kill-switch del backtest es propio de la prueba: si salta por drawdown, sigue activo hasta el final (igual que
+en real, donde solo una persona lo quita) y no afecta al kill-switch real.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import csv
+import math
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
+from pathlib import Path
+
+from backtest_and_sim.sim_broker import SimBroker
+from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.interfaces import BarReader, CostEstimator
+from data.config import load_data_config
+from data.store import BarStore, ParquetBackend, PointInTimeReader
+from engine.clock import GuardedReader
+from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
+from engine.runner import Engine, EngineConfig
+from portfolio.director import VotingDirector
+from risk.costs import CostModel
+from risk.kill_switch import KillSwitch
+from risk.limits import RiskLimits, load_risk_limits
+from risk.risk_engine import RiskEngine
+from strategies.base_strategy import BaseStrategy
+from strategies.mean_reversion import MeanReversionStrategy
+from strategies.momentum import MomentumStrategy
+from strategies.trend import TrendStrategy
+
+
+def default_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
+    """Las 3 estrategias ★ con los parámetros de ``config/strategies``."""
+    return [TrendStrategy(), MeanReversionStrategy(), MomentumStrategy(reader, universe)]
+
+
+@dataclass(frozen=True, slots=True)
+class BacktestResult:
+    """Lo que sale de un backtest (formato que pide ``validation/``)."""
+
+    start: datetime
+    end: datetime
+    initial_equity: float
+    equity_curve: list[tuple[datetime, float]]  # una por paso del motor
+    daily_equity: list[tuple[datetime, float]]  # última equity de cada día UTC
+    fills: list[Fill]
+    decisions: list[DecisionRecord]
+    kill_switch_active: bool
+    output_dir: Path | None
+
+
+def step_times(reader: BarReader, universe: Sequence[Instrument], start: datetime, end: datetime) -> list[datetime]:
+    """Instantes de publicación de velas en ``[start, end]``. Saber CUÁNDO llega una vela no revela su contenido."""
+    times: set[datetime] = set()
+    for instrument in universe:
+        for bar in reader.latest(instrument, as_of=end, count=10**9):
+            if start <= bar.available_at <= end:
+                times.add(bar.available_at)
+    return sorted(times)
+
+
+class PreloadedReader:
+    """``BarReader`` que carga UNA vez las velas del universo hasta ``end`` y responde con búsqueda binaria.
+
+    ``PointInTimeReader`` relee el Parquet entero en cada ``latest``: con un almacén en disco eso era ~95 % del
+    tiempo del backtest (no el Monte Carlo) y crecía con el cuadrado de la historia. Devuelve exactamente lo
+    mismo que el lector de abajo (las velas con ``available_at <= as_of``, las ``count`` últimas por cierre) y el
+    ``GuardedReader`` de encima sigue vigilando el reloj, así que no abre ninguna puerta al futuro.
+    """
+
+    def __init__(self, inner: BarReader, universe: Sequence[Instrument], end: datetime) -> None:
+        self._inner = inner
+        self._end = end
+        self._bars: dict[Instrument, list[Bar]] = {}
+        self._avail: dict[Instrument, list[datetime] | None] = {}
+        for instrument in universe:
+            bars = inner.latest(instrument, as_of=end, count=10**9)
+            avail = [b.available_at for b in bars]
+            monotonic = all(a <= b for a, b in zip(avail, avail[1:], strict=False))
+            self._bars[instrument] = bars
+            self._avail[instrument] = avail if monotonic else None
+
+    def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
+        if count <= 0:
+            raise ValueError("count debe ser positivo")
+        bars = self._bars.get(instrument)
+        if bars is None or as_of > self._end:
+            return self._inner.latest(instrument, as_of=as_of, count=count)
+        avail = self._avail[instrument]
+        if avail is None:  # retrasos que cambian el orden: filtro lineal, igual que el lector de abajo
+            return [b for b in bars if b.available_at <= as_of][-count:]
+        k = bisect.bisect_right(avail, as_of)
+        return bars[max(0, k - count) : k]
+
+
+def daily_last(curve: Sequence[tuple[datetime, float]]) -> list[tuple[datetime, float]]:
+    """Última equity de cada día UTC, fechada en ese instante."""
+    by_day: dict[date, tuple[datetime, float]] = {}
+    for at, equity in curve:
+        by_day[at.astimezone(UTC).date()] = (at, equity)
+    return [by_day[d] for d in sorted(by_day)]
+
+
+def run_backtest(
+    *,
+    base_reader: BarReader,
+    universe: Sequence[Instrument],
+    start: datetime,
+    end: datetime,
+    capital: float,
+    limits: RiskLimits | None = None,
+    costs: CostEstimator | None = None,
+    output_dir: Path | None = None,
+    config: EngineConfig | None = None,
+    broker_reader: BarReader | None = None,
+) -> BacktestResult:
+    """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
+
+    ``base_reader``: lo que ven estrategias y director (ajustado por splits/dividendos cuando exista C3).
+    ``broker_reader``: precios reales para ejecutar y valorar (sin ajustar); por defecto, ``base_reader``.
+    """
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("start y end deben llevar zona horaria")
+    if start >= end:
+        raise ValueError("--desde debe ser anterior a --hasta")
+    limits = limits or load_risk_limits()
+    costs = costs or CostModel.from_config()
+    base_cfg = config or EngineConfig.from_config()
+    engine_cfg = EngineConfig(
+        lookback_bars=base_cfg.lookback_bars,
+        enforce_stops=base_cfg.enforce_stops,
+        pending_order_timeout=base_cfg.pending_order_timeout,
+        state_path=output_dir / "engine_state.json" if output_dir else None,
+    )
+
+    reader = GuardedReader(PreloadedReader(base_reader, universe, end))
+    exec_reader = GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
+    kill_switch = KillSwitch()
+    memory = MemoryJournal()
+    disk = JsonlJournal(output_dir / "journal.jsonl", durable=False) if output_dir else None
+    if disk is not None and disk.path.exists():
+        raise FileExistsError(f"{disk.path} ya existe: usa otra carpeta de salida")
+    journal = _Tee(memory, disk)
+    broker = SimBroker(exec_reader, costs, initial_cash=capital)
+    engine = Engine(
+        reader=reader,
+        universe=universe,
+        strategies=default_strategies(reader, universe),
+        director=VotingDirector(reader, costs),
+        risk=RiskEngine(limits, costs, kill_switch),
+        broker=broker,
+        journal=journal,
+        kill_switch=kill_switch,
+        allocated_capital=capital,
+        mode="backtest",
+        config=engine_cfg,
+        other_readers=(exec_reader,) if exec_reader is not reader else (),
+    )
+    times = step_times(broker_reader or base_reader, universe, start, end)
+    if not times:
+        raise ValueError("no hay velas en el periodo pedido")
+    try:
+        for now in times:
+            engine.step(now)
+    finally:
+        if disk is not None:
+            disk.close()
+
+    curve = [(p.at, p.equity) for p in memory.equity]
+    daily = daily_last(curve)
+    if output_dir is not None:
+        with (output_dir / "equity.csv").open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["at", "equity"])
+            writer.writerows((at.isoformat(), f"{eq:.6f}") for at, eq in daily)
+    return BacktestResult(
+        start=times[0],
+        end=times[-1],
+        initial_equity=capital,
+        equity_curve=curve,
+        daily_equity=daily,
+        fills=memory.fills,
+        decisions=memory.decisions,
+        kill_switch_active=kill_switch.active,
+        output_dir=output_dir,
+    )
+
+
+class _Tee:
+    """Escribe en el diario en memoria y, si hay, en el de disco."""
+
+    def __init__(self, memory: MemoryJournal, disk: JsonlJournal | None) -> None:
+        self._targets: list[MemoryJournal | JsonlJournal] = [memory] if disk is None else [memory, disk]
+
+    def record(self, record: DecisionRecord) -> None:
+        for t in self._targets:
+            t.record(record)
+
+    def record_fill(self, fill: Fill, mode: str) -> None:
+        for t in self._targets:
+            t.record_fill(fill, mode)
+
+    def record_equity(self, point: EquityPoint, mode: str) -> None:
+        for t in self._targets:
+            t.record_equity(point, mode)
+
+    def record_note(self, note: Note, mode: str) -> None:
+        for t in self._targets:
+            t.record_note(note, mode)
+
+
+def summary(result: BacktestResult) -> str:
+    """Resumen legible. PROVISIONAL: el informe oficial (Sharpe, Sortino, walk-forward, aprobado/rechazado) es
+    el ``ValidationReport`` de ``validation/`` (bloque C4) y se mostrará aquí en cuanto esté en ``main``."""
+    final = result.daily_equity[-1][1] if result.daily_equity else result.initial_equity
+    peak, max_dd = result.initial_equity, 0.0
+    for _, eq in result.daily_equity:
+        peak = max(peak, eq)
+        max_dd = max(max_dd, 1 - eq / peak)
+    years = max((result.end - result.start).days / 365.25, 1e-9)
+    cagr = (final / result.initial_equity) ** (1 / years) - 1 if final > 0 else -1.0
+    costs = sum(f.costs for f in result.fills)
+    counts: dict[str, int] = {}
+    for d in result.decisions:
+        key = f"{d.verdict.proposal.direction.value}/{d.verdict.decision.value}"
+        counts[key] = counts.get(key, 0) + 1
+    entries = sum(
+        1
+        for d in result.decisions
+        if d.verdict.proposal.direction is not Direction.FLAT and d.verdict.decision is not RiskDecision.BLOCK
+    )
+    stops = sum(1 for d in result.decisions if d.verdict.proposal.reason.startswith("stop:"))
+    lines = [
+        f"Backtest {result.start.date()} → {result.end.date()} ({years:.1f} años)",
+        f"Equity: {result.initial_equity:,.2f} → {final:,.2f} ({final / result.initial_equity - 1:+.2%}, "
+        f"anual {cagr:+.2%})"
+        if math.isfinite(cagr)
+        else f"Equity final {final:,.2f}",
+        f"Drawdown máximo (diario): {max_dd:.2%}",
+        f"Ejecuciones: {len(result.fills)} · entradas aprobadas: {entries} · cierres por stop: {stops}",
+        f"Costes pagados: {costs:,.2f}",
+        "Decisiones: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
+        f"Kill-switch al final: {'ACTIVO' if result.kill_switch_active else 'inactivo'}",
+        "Informe de validation/ (C4): pendiente de que esté en main; este resumen no es una validación.",
+    ]
+    if result.output_dir is not None:
+        lines.append(f"Diario y curva en: {result.output_dir}")
+    return "\n".join(lines)
+
+
+def suspicious_jumps(
+    reader: BarReader, universe: Sequence[Instrument], end: datetime, max_abs_return: float
+) -> list[str]:
+    """Saltos de cierre a cierre por encima de ``max_abs_return`` (``config/data``: ``cleaning``).
+
+    Mientras no exista C3 (ajustes corporativos) los precios no están ajustados: un split parece un desplome,
+    dispara stops y kill-switch y el resultado del backtest no vale. Se avisa para que nadie se lo crea.
+    """
+    found: list[str] = []
+    for instrument in universe:
+        bars = reader.latest(instrument, as_of=end, count=10**9)
+        for prev, cur in zip(bars, bars[1:], strict=False):
+            if abs(cur.close / prev.close - 1) > max_abs_return:
+                found.append(f"{instrument.symbol} {cur.timestamp.date()} ({cur.close / prev.close - 1:+.0%})")
+    return found
+
+
+def _parse_day(value: str) -> datetime:
+    return datetime.combine(date.fromisoformat(value), time(0), tzinfo=UTC)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m engine.backtest", description="Backtest completo del motor")
+    parser.add_argument("--desde", required=True, type=_parse_day, help="primer día de decisiones (AAAA-MM-DD)")
+    parser.add_argument("--hasta", type=_parse_day, default=None, help="último día (por defecto, hoy)")
+    parser.add_argument("--simbolos", nargs="*", default=None, help="símbolos del almacén (por defecto, todos)")
+    parser.add_argument("--capital", type=float, default=None, help="capital asignado (por defecto, risk_limits)")
+    parser.add_argument("--salida", type=Path, default=None, help="carpeta de resultados")
+    parser.add_argument("--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data)")
+    args = parser.parse_args(argv)
+
+    data_config = load_data_config()
+    store_path = args.store or data_config.store_path
+    store = BarStore(ParquetBackend(store_path))
+    instruments = store.instruments()
+    if args.simbolos:
+        wanted = set(args.simbolos)
+        instruments = [i for i in instruments if i.symbol in wanted]
+        missing = wanted - {i.symbol for i in instruments}
+        if missing:
+            print(f"No están en el almacén {store_path}: {', '.join(sorted(missing))}", file=sys.stderr)
+            return 2
+    if not instruments:
+        print(f"El almacén {store_path} está vacío: descarga datos con data/ primero.", file=sys.stderr)
+        return 2
+
+    # PENDIENTE C3: estrategias con PointInTimeReader(store, adjusted=True) y broker con el lector sin ajustar.
+    reader = PointInTimeReader(store)
+    end = args.hasta.replace(hour=23, minute=59, second=59) if args.hasta else datetime.now(UTC)
+    limits = load_risk_limits()
+    capital = args.capital if args.capital is not None else limits.allocated_capital
+    jumps = suspicious_jumps(reader, instruments, end, data_config.max_abs_return)
+    if jumps:
+        print(
+            "AVISO: saltos sospechosos (¿splits sin ajustar? falta el bloque C3); el resultado NO es fiable: "
+            + ", ".join(jumps[:20])
+            + (" ..." if len(jumps) > 20 else ""),
+            file=sys.stderr,
+        )
+    out = args.salida or Path("runs") / f"backtest-{datetime.now(UTC):%Y%m%d-%H%M%S}"
+    out.mkdir(parents=True, exist_ok=True)
+    result = run_backtest(
+        base_reader=reader,
+        universe=instruments,
+        start=args.desde,
+        end=end,
+        capital=capital,
+        limits=limits,
+        output_dir=out,
+    )
+    print(summary(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
