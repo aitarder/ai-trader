@@ -69,18 +69,35 @@ class RiskGate(Protocol):
     def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict: ...
 
 
+class CostEstimator(Protocol):
+    """Costes de una operación. Lo implementa ``risk.costs.CostModel`` (S1); portfolio/ y el simulador dependen
+    solo de esta interfaz (en sus tests, un objeto falso)."""
+
+    def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+        """Coste total (comisión + spread + slippage) en la moneda del activo para ``|quantity|`` unidades."""
+        ...
+
+
 class Broker(Protocol):
     """execution/ (IBKR) y backtest_and_sim/ (simulador) implementan exactamente esto.
 
-    ``Fill.price`` es el precio de ejecución bruto (en el simulador: apertura de la vela siguiente) y ``Fill.costs``
-    todos los costes de ``risk/costs.py`` aparte (no se cuentan dos veces). El sentido sale de
-    ``verdict.proposal.direction``; FLAT cierra toda la posición. ``state()`` rellena ``kill_switch_active`` con el
-    valor que le pase el motor (S5).
+    - ``submit`` NO ejecuta: deja la orden pendiente (simulador) o la envía (IBKR) y no devuelve nada.
+    - ``fills(now)`` devuelve las ejecuciones ocurridas desde la última llamada. El simulador ejecuta cada orden
+      pendiente en la APERTURA de la primera vela con ``timestamp`` posterior al envío y ``available_at <= now``.
+    - ``Fill.price`` = precio de ejecución bruto; ``Fill.costs`` = ``CostEstimator.estimate`` aparte (no se cuentan
+      dos veces). ``Fill.filled_at`` = ``timestamp`` de la vela de ejecución.
+    - El sentido sale de ``verdict.proposal.direction``; FLAT cierra toda la posición. BLOCK no hace nada.
+    - ``configure`` lo llama el motor (S5) para fijar capital asignado y copia del kill-switch, que ``state`` devuelve.
+    - "Equity de inicio de día" = equity al primer ``state`` de cada día UTC.
     """
 
-    def submit(self, verdict: RiskVerdict, now: datetime) -> Fill | None: ...
+    def submit(self, verdict: RiskVerdict, now: datetime) -> None: ...
+
+    def fills(self, now: datetime) -> list[Fill]: ...
 
     def state(self, now: datetime) -> PortfolioState: ...
+
+    def configure(self, *, allocated_capital: float, kill_switch_active: bool) -> None: ...
 
 
 class Journal(Protocol):

@@ -186,9 +186,14 @@ class RiskVerdict:
       Se bloquea si cualquiera de los dos está activo.
     - SHORT se bloquea mientras ``allow_short`` sea false. Abrir en contra de una posición abierta se bloquea
       (primero hay que cerrarla con FLAT). FLAT sin posición se bloquea con motivo "nada que cerrar".
-    - Acciones, ETF y futuros se redondean hacia abajo a unidades enteras; cripto y forex admiten fracciones.
-      Si la cantidad redondeada es 0 → BLOCK.
-    - REDUCE = la cantidad final es menor que la calculada con ``proposed_fraction``.
+    - Acciones, ETF, índices y futuros se redondean hacia abajo a unidades enteras; cripto y forex admiten
+      fracciones. Si la cantidad redondeada es 0 → BLOCK.
+    - REDUCE = algún límite (exposición o ``risk_per_trade``) recorta la cantidad; se compara con la cantidad
+      pedida YA redondeada, así que el redondeo por sí solo no es REDUCE.
+    - "En el límite" = ``valor >= límite - 1e-9`` (tolerancia de coma flotante).
+    - Determinista = misma propuesta + mismo estado (incluido el del kill-switch) → mismo veredicto.
+      ``KillSwitch`` tiene ``to_dict``/``from_dict`` para que el motor (S5) lo guarde entre reinicios.
+    - En un FLAT, ``checks`` solo informa; nunca bloquea salvo "nothing_to_close".
     - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
       ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento), así que no hace falta mirar el cash.
     - Claves fijas de ``checks``: kill_switch, daily_loss, drawdown, exposure_per_asset, gross_exposure,

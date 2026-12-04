@@ -7,7 +7,9 @@
 
 1. Si no te lo han dicho, pregunta: **¿trabajo para Carlos o para Sebastián?**
 2. Entorno: intenta `pip install -e ".[dev,data]"`; si falla (sin red o no permitido), sigue con lo que haya.
-   Calidad: `python -m pytest`, `ruff check .` (o `python -m ruff check .`), `python -m mypy`.
+   Calidad: `python -m pytest`, `ruff format .`, `ruff check .` (o `python -m ruff ...`), `python -m mypy`.
+   Si la sesión te abre una rama automática (`claude/...`), ignórala: se trabaja en la rama del bloque.
+   En cada conversación nueva lee `docs/ARQUITECTURA.md` (es la base de todo) antes de programar.
 3. **Elige tu bloque** (`git fetch` primero). Recorre los bloques de tu humano en `docs/TAREAS.md` en orden y
    quédate con el primero que cumpla esto:
    - Si existe `docs/hechos/<ID>.md` en `origin/main` → **hecho**, sáltalo.
@@ -15,7 +17,7 @@
      **terminado, falta el Merge**: recuérdaselo a tu humano y sáltalo.
    - Si su rama existe sin ese archivo → **a medias**. Pregunta: *"¿Tienes otra conversación trabajando ahora en
      <ID>?"*. Si dice que sí, sáltalo. Si dice que no, `git checkout <rama>`, lee `git log` y **continúa desde ahí**.
-   - Si su rama no existe → **es tu bloque**. Resérvalo ya: `git checkout -b <rama> origin/main`,
+   - Si su rama no existe → **es tu bloque**. Resérvalo ya: `git switch -c <rama> --no-track origin/main`,
      `git commit --allow-empty -m "WIP <ID>: empezado"`, `git push -u origin <rama>`.
      Si el push falla porque la rama acaba de aparecer, vuelve a evaluar este bloque.
 4. Cuenta el plan en 3 líneas y **empieza sin esperar confirmación** (solo para si hace falta una decisión de
@@ -24,8 +26,11 @@
 5. Commits pequeños y **explicativos** ("risk: costes con spread y slippage; falta kill-switch") y `git push` tras
    cada uno. Si un push es rechazado: `git pull --rebase`; si choca con trabajo ajeno, **nunca `--force`**: para y
    explícaselo a tu humano.
-6. Si dependes de un bloque del otro que aún no está en `main`, no lo copies ni lo esperes: usa en tus tests un
-   objeto falso que cumpla la interfaz de `core/interfaces.py`.
+6. Dependencias: depende solo de `core/` y de lo que ya esté en `main`. Si necesitas algo de un bloque del otro que
+   aún no está en `main`, usa en tus tests un objeto falso que cumpla la interfaz de `core/interfaces.py` (puedes
+   leer su rama para entenderlo, pero no copies su código). Si tu bloque necesita uno **tuyo** que aún no está en
+   `main`, pide a tu humano que haga Merge primero; si no puede, crea tu rama desde la rama de ese bloque.
+   Ayudas comunes para tests: `tests/helpers_<modulo>.py`.
 7. **Al terminar:** tests, ruff y mypy en verde → crea `docs/hechos/<ID>.md` con una línea (qué hace y cómo
    probarlo) → commit y push → abre el PR hacia `main` (qué hace, cómo probarlo, riesgos/sesgos vistos).
    No edites `docs/TAREAS.md` para marcar nada (así nunca hay conflictos entre los dos).
