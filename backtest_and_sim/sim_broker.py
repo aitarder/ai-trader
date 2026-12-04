@@ -128,14 +128,6 @@ class SimBroker:
         if verdict.proposal.direction is not Direction.FLAT and verdict.approved_quantity <= 0:
             return  # nada que comprar o vender
         instrument = verdict.proposal.instrument
-        if verdict.proposal.direction is not Direction.FLAT and not self._quantity_rules.accepts(
-            instrument, verdict.approved_quantity
-        ):
-            rule = self._quantity_rules.rule_for(instrument)
-            raise ValueError(
-                f"{instrument.symbol}: {verdict.approved_quantity:g} no cumple paso {rule.step:g} y mínimo "
-                f"{rule.min_quantity:g} (el broker real la rechazaría)"
-            )
         same = [order for order in self._pending if order.verdict.proposal.instrument == instrument]
         if verdict.proposal.direction is Direction.FLAT and same:
             if any(order.verdict.proposal.direction is Direction.FLAT for order in same):
@@ -145,6 +137,14 @@ class SimBroker:
         elif same:
             _LOG.warning("orden ignorada: %s ya tiene una orden pendiente (evita duplicados)", instrument.symbol)
             return
+        if verdict.proposal.direction is not Direction.FLAT and not self._quantity_rules.accepts(
+            instrument, verdict.approved_quantity
+        ):
+            rule = self._quantity_rules.rule_for(instrument)
+            raise ValueError(
+                f"{instrument.symbol}: {verdict.approved_quantity:g} no cumple paso {rule.step:g} y mínimo "
+                f"{rule.min_quantity:g} (el broker real la rechazaría)"
+            )
         self._pending.append(_PendingOrder(self._next_seq, verdict, now))
         self._next_seq += 1
 

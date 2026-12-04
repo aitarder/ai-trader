@@ -90,6 +90,15 @@ def test_accepts() -> None:
 def test_fractional_flag() -> None:
     assert not QuantityRule(1, 1).fractional and not QuantityRule(5, 5).fractional
     assert QuantityRule(0.5, 0.5).fractional and QuantityRule(1.5, 1.5).fractional
+    assert QuantityRule(1e-8, 1e-8).fractional and QuantityRule(1e-6, 1e-6).fractional
+
+
+def test_numpy_scalars() -> None:
+    np = pytest.importorskip("numpy")
+    rule = QuantityRule(1e-8, 1e-8)
+    assert rule.round_down(np.float64(0.123456789)) == 0.12345678
+    assert rule.accepts(np.float64(0.12345678))
+    assert QuantityRule(np.float64(1.0), np.float64(1.0)).round_down(np.float64(3.5)) == 3.0
 
 
 @pytest.mark.parametrize(
@@ -208,6 +217,28 @@ def test_block_after_caps_also_explains_minimum() -> None:
     assert (
         "cantidad aprobada redondeada es 0" in verdict.reasons[-1] and "mínimo operable de AAPL" in verdict.reasons[-1]
     )
+
+
+def test_block_without_exposure_room_says_so() -> None:
+    gate = RiskEngine(limits(), ZeroCosts(), quantity_rules=QuantityRules.from_config())
+    held = Position(AAPL, 20, 100.0, 100.0)  # 2000 $ = 20 %: ya en el tope por activo
+    verdict = gate.evaluate(proposal(AAPL), state(held), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.reasons[-1] == "sin margen de exposición en AAPL: la cantidad aprobada es 0"
+
+
+def test_block_with_small_exposure_room_reports_it() -> None:
+    gate = RiskEngine(limits(), ZeroCosts(), quantity_rules=QuantityRules.from_config())
+    held = Position(AAPL, 19, 100.0, 100.0)  # quedan 50 $ de margen a 150 $/acción
+    verdict = gate.evaluate(proposal(AAPL), state(held), 150.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    # el activo propio se valora a 150: 19 × 150 = 2850 > 2000, así que ya no hay margen
+    assert verdict.reasons[-1] == "sin margen de exposición en AAPL: la cantidad aprobada es 0"
+    gate2 = RiskEngine(limits(max_exposure_per_asset=0.3), ZeroCosts(), quantity_rules=QuantityRules.from_config())
+    # margen = 3000 − 2850 = 150 $, pero 1 acción vale 150 $ → cabe; con 151 $ no
+    verdict2 = gate2.evaluate(proposal(AAPL), state(Position(AAPL, 19, 100.0, 100.0)), 157.0, NOW)
+    assert verdict2.decision is RiskDecision.BLOCK
+    assert "posición mínima valdría 157.00 y el margen de exposición es 17.00" in verdict2.reasons[-1]
 
 
 def test_same_case_with_fractional_broker_approves_exact_risk() -> None:

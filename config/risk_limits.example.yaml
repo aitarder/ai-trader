@@ -26,7 +26,9 @@ costs:
 
 # Paso y mínimo de cantidad por clase de activo: lo que el broker acepta de verdad por API.
 # La cantidad se redondea HACIA ABAJO al paso (nunca se arriesga más que el límite) y, si no llega al mínimo,
-# risk/ bloquea la orden. Excepciones por símbolo dentro de cada clase, en "symbols".
+# risk/ bloquea la orden. Excepciones por símbolo dentro de cada clase, en "symbols": la clave debe ser
+# EXACTAMENTE el Instrument.symbol con el que opera el motor (p. ej. "BTC/USD" con IBKR); si no coincide, se
+# aplica la regla de la clase sin avisar.
 # Acciones y ETF en unidades enteras: IBKR no acepta fracciones de acción por su API (error 10243), aunque sí
 # en su app y su web. Cambiarlo solo con un broker que las acepte por API (IbkrBroker se niega a arrancar si
 # acciones o ETF admiten fracciones aquí).

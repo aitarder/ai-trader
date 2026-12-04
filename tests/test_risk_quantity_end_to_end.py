@@ -143,3 +143,14 @@ def test_sim_executes_crypto_fractions_and_closes_any_fraction() -> None:
     [close] = broker.fills(at(2))
     assert close.quantity == -0.00012345
     assert broker.state(at(2)).positions == ()
+
+
+def test_sim_ignores_duplicate_before_checking_quantity() -> None:
+    """Con una orden ya pendiente en el activo, la segunda se ignora (aviso) aunque su cantidad no valga."""
+    from tests.helpers_backtest_and_sim import AAPL, T0, FakeCosts, SpyReader, series, verdict
+
+    reader = SpyReader({AAPL: series(AAPL, [(100.0, 100.0), (101.0, 102.0)])})
+    broker = SimBroker(reader, FakeCosts(), initial_cash=10_000.0, quantity_rules=QuantityRules.from_config())
+    broker.submit(verdict(AAPL, Direction.LONG, 2, now=T0), T0)
+    broker.submit(verdict(AAPL, Direction.LONG, 0.6, now=T0), T0)
+    assert [v.approved_quantity for v in broker.pending_orders] == [2]

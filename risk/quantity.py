@@ -52,7 +52,7 @@ class QuantityRule:
     @property
     def fractional(self) -> bool:
         """True si admite fracciones de unidad."""
-        return not _is_whole(Decimal(repr(self.step)))
+        return Decimal(repr(float(self.step))) % 1 != 0
 
     def round_down(self, quantity: float) -> float:
         """Mayor múltiplo del paso que no supera ``quantity``; 0 si queda por debajo del mínimo.
@@ -65,7 +65,7 @@ class QuantityRule:
         exact = _steps(quantity, self.step)
         tolerance = min(exact * Decimal(repr(_STEP_TOLERANCE)), _MAX_STEP_SLACK)
         steps = (exact + tolerance).to_integral_value(rounding=ROUND_FLOOR)
-        rounded = float(steps * Decimal(repr(self.step)))
+        rounded = float(steps * Decimal(repr(float(self.step))))
         return rounded if steps > 0 and rounded >= self.min_quantity * (1 - _STEP_TOLERANCE) else 0.0
 
     def accepts(self, quantity: float) -> bool:
@@ -78,8 +78,11 @@ class QuantityRule:
 
 
 def _steps(quantity: float, step: float) -> Decimal:
-    """``quantity / step`` en decimal exacto (a partir de la representación corta de cada float)."""
-    return Decimal(repr(quantity)) / Decimal(repr(step))
+    """``quantity / step`` en decimal exacto (a partir de la representación corta de cada float).
+
+    ``float()`` primero: así también valen los escalares de numpy (cuyo ``repr`` es ``np.float64(...)``).
+    """
+    return Decimal(repr(float(quantity))) / Decimal(repr(float(step)))
 
 
 def _is_whole(value: Decimal) -> bool:

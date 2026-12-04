@@ -179,7 +179,11 @@ class RiskEngine:
 
         approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
-            reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada")
+            if quantity <= EPS:
+                reason = f"sin margen de exposición en {proposal.instrument.symbol}: la cantidad aprobada es 0"
+            else:
+                room = max(0.0, min(asset_room, gross_room))
+                reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada", price, room)
             return self._block(proposal, [*limited_by, reason], checks)
 
         costs = self.costs.estimate(proposal.instrument, approved, price)
@@ -201,15 +205,33 @@ class RiskEngine:
             checks=checks,
         )
 
-    def _below_minimum(self, proposal: TradeProposal, raw: float, capital: float, risk_unit: float, which: str) -> str:
-        """Explica por qué la cantidad (``which`` = pedida o aprobada) no llega a la mínima operable del activo."""
+    def _below_minimum(
+        self,
+        proposal: TradeProposal,
+        raw: float,
+        capital: float,
+        risk_unit: float,
+        which: str,
+        price: float | None = None,
+        exposure_room: float | None = None,
+    ) -> str:
+        """Explica por qué la cantidad (``which`` = pedida o aprobada) no llega a la mínima operable del activo.
+
+        Con ``price`` y ``exposure_room`` añade cuánto valdría la posición mínima frente al margen de exposición.
+        """
         rule = self.quantity_rules.rule_for(proposal.instrument)
         allowed = capital * min(proposal.proposed_fraction, self.limits.risk_per_trade)
-        return (
+        reason = (
             f"la cantidad {which} redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
             f"{proposal.instrument.symbol} ({rule.min_quantity:g}, paso {rule.step:g}); con el mínimo se "
             f"arriesgarían {rule.min_quantity * risk_unit:.2f} y el riesgo permitido es {allowed:.2f}"
         )
+        if price is not None and exposure_room is not None:
+            reason += (
+                f"; la posición mínima valdría {rule.min_quantity * price:.2f} y el margen de exposición es "
+                f"{exposure_room:.2f}"
+            )
+        return reason
 
     @staticmethod
     def _block(proposal: TradeProposal, reasons: list[str], checks: dict[str, bool]) -> RiskVerdict:

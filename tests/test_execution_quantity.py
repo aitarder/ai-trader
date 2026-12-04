@@ -20,6 +20,8 @@ BTC_C = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
         {"etf": {"step": 0.5}},
         {"stock": {"step": 1, "symbols": {"AAPL": {"step": 0.01}}}},
         {"future": {"step": 0.1}},
+        {"stock": {"step": 1.0e-8}},
+        {"etf": {"step": 1.0e-6}},
     ],
 )
 def test_refuses_to_start_with_fractional_stocks(section: dict[str, object]) -> None:
