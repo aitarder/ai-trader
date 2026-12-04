@@ -13,4 +13,9 @@ broker (simulado o IBKR) → diario. El mismo `Engine.step(now)` sirve para back
 | `state.py` | Estado que sobrevive a reinicios: kill-switch, capital, stops, pendientes, última vela vista |
 | `backtest.py` | `python -m engine.backtest --desde 2015-01-01` con las piezas reales (S1, S2, S3, C2) |
 
+Acciones corporativas (C3): estrategias y director leen precios ajustados point-in-time (`AdjustedReader` encima
+del lector precargado SIN ajustar; precargar uno ajustado daría look-ahead y se rechaza) y el `SimBroker` ejecuta a
+precios reales y aplica splits y dividendos a las posiciones. CSV: `--acciones` o `corporate_actions_path` de
+`config/data`.
+
 Configuración: `config/engine.example.yaml`. Pruebas: `python -m pytest tests/test_engine_*.py`.
