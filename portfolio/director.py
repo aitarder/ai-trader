@@ -61,10 +61,21 @@ def _path_seed(seed: int, instrument: Instrument, now: datetime) -> int:
 class VotingDirector:
     """Votación ponderada por correlación + contraste con Monte Carlo → ``TradeProposal`` o ``None``."""
 
-    def __init__(self, reader: BarReader, costs: CostEstimator, params: PortfolioParams | None = None) -> None:
+    def __init__(
+        self,
+        reader: BarReader,
+        costs: CostEstimator,
+        params: PortfolioParams | None = None,
+        *,
+        allow_short: bool = True,
+    ) -> None:
+        """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
+        se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
+        (FLAT) no cambian."""
         self.reader = reader
         self.costs = costs
         self.params = params if params is not None else load_params()
+        self.allow_short = allow_short
 
     # --- interfaz Director -------------------------------------------------------------------------------------
 
@@ -128,6 +139,8 @@ class VotingDirector:
         # Atajo equivalente al paso 5: si la votación ya no llega, el mínimo tampoco llegará.
         if direction is Direction.FLAT or votes.probability < p.min_probability:
             return None
+        if direction is Direction.SHORT and not self.allow_short:
+            return None  # risk/ la bloquearía: no se calcula el Monte Carlo
 
         bars = self.reader.latest(instrument, as_of=now, count=max(p.mc_lookback + 1, p.atr_period + 1))
         if any(b.available_at > now for b in bars):
