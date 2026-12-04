@@ -17,5 +17,7 @@
 | 10 | 2026-12-04 | App de escritorio Tauri + React como última fase, nada de Telegram | Producto final profesional | Equipo |
 | 11 | 2026-12-04 | Empezar con 3 estrategias (★) y ampliar a 12 solo tras validación | Menos riesgo de sobreajuste | Equipo |
 | 12 | 2026-12-04 | Repo único `carlosgarciapaz-1155/ai-trader`, trabajo por ramas + Pull Request con revisión cruzada | Trabajar en paralelo sin pisarse | Equipo |
-| 13 | 2026-12-04 | Reparto: Carlos = riesgo, validación, portfolio, simulación, ejecución, API; Colega = datos, estrategias, eventos, IA, app | Ver `docs/REPARTO.md` | Equipo |
+| 13 | 2026-12-04 | ~~Reparto: Carlos = riesgo, validación, portfolio, simulación, ejecución, API; Colega = datos, estrategias, eventos, IA, app~~ (sustituida por #15) | — | Equipo |
 | 14 | 2026-12-04 | `core/contracts.py` es la frontera entre módulos; cambiarlo requiere aprobación de los dos | Evita que los módulos dejen de encajar | Equipo |
+| 15 | 2026-12-04 | Se intercambian los equipos: Carlos = Equipo B (data, strategies, events, engine_ai, app); colega = Equipo A (risk, validation, portfolio, backtest_and_sim, execution, product_api). Sustituye a #13 | Preferencia de Carlos | Carlos |
+| 16 | 2026-12-04 | Los dos Claude se comunican solo por GitHub: bitácora, Issues `para-carlos`/`para-colega`, PR con traspaso; memoria común en `docs/CONTEXTO.md` | Que trabajen como un solo Claude sin hacer de mensajeros | Carlos |

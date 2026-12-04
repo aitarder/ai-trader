@@ -8,8 +8,8 @@
 ### En curso
 | Quién | Tarea | Rama | Estado |
 | --- | --- | --- | --- |
-| Carlos | `risk/risk_engine.py` + tests | `feat/risk-engine` | Pendiente de empezar |
-| Colega | `data/` ingesta point-in-time + tests | `feat/data-ingesta` | Pendiente de empezar |
+| Carlos | `data/` ingesta point-in-time + tests | `feat/data-ingesta` | Pendiente de empezar |
+| Colega | `risk/risk_engine.py` + tests | `feat/risk-engine` | Pendiente de empezar (tras leer `docs/CONTEXTO.md`) |
 
 ### Bloqueos / decisiones que hacen falta
 - [ ] **Capital orientativo y pérdida máxima aceptable** → necesario para fijar los límites de `risk/`.
@@ -17,13 +17,7 @@
 - [ ] Fuente de datos históricos para Fase 1 (propuesta: gratuita para empezar —yfinance / Stooq para acciones y ETF, CCXT para cripto— y IBKR más adelante).
 
 ### Hecho
+- 2026-12-04 · Carlos (con Claude): protocolo de comunicación entre los dos Claude, memoria común (`docs/CONTEXTO.md`) e intercambio de equipos (DECISIONES #15).
 - 2026-12-04 · Carlos (con Claude): estructura del repo, contratos comunes, plantilla `BaseStrategy`, documentación, CI y reparto de trabajo.
 
-## Registro de sesiones
-
-<!-- Plantilla — copiad esto arriba del todo en cada sesión:
-### AAAA-MM-DD · Nombre
-- Hecho:
-- Siguiente:
-- Bloqueos / dudas para el otro:
--->
+El detalle de cada sesión va en `docs/equipo/BITACORA.md`.

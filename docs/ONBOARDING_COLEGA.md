@@ -2,6 +2,9 @@
 
 Todo lo que necesitas para ponerte al día y trabajar en paralelo con Carlos. Unos 30 minutos.
 
+**Tu papel:** Equipo A, "seguridad y decisión": `risk/`, `validation/`, `portfolio/`, `backtest_and_sim/`,
+`execution/` y `product_api/`. Tu Claude y el de Carlos se comunican por GitHub (`docs/equipo/PROTOCOLO.md`).
+
 ## 1. Acceso al repo
 
 1. Crea (o usa) tu cuenta de GitHub y pásale tu usuario a Carlos.
@@ -20,8 +23,8 @@ Projects no se puede compartir entre cuentas Pro, así que cada uno tiene el suy
 
 1. claude.ai → **Projects → New Project** → nombre `AI trader`.
 2. En **Instrucciones del proyecto**, pega el bloque de la sección 6 de este documento.
-3. Opcional: sube a la base de conocimiento `docs/ARQUITECTURA.md`, `docs/REPARTO.md` y `CLAUDE.md`.
-   La fuente de verdad sigue siendo el repo; si cambian, vuelve a subirlos.
+3. Recomendado: en el Project → **Añadir contenido → GitHub**, añade el repo `ai-trader` (al menos `CLAUDE.md` y `docs/`)
+   y pulsa **Sincronizar** cuando haya cambios. Así tu Claude del chat también tiene todo el contexto.
 
 ## 4. Prepara tu ordenador (para programar con Claude Code)
 
@@ -33,31 +36,40 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1          # en Mac/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
 python -m pytest                     # todo en verde = entorno listo
-claude                               # abre Claude Code; lee CLAUDE.md solo
+winget install GitHub.cli            # para que tu Claude lea y escriba Issues y PR (Mac: brew install gh)
+gh auth login
+# Identidad de tu Claude (archivo local, no se sube):
+Set-Content CLAUDE.local.md 'Trabajas para el colega (Equipo A: risk, validation, portfolio, backtest_and_sim, execution, product_api). Firma como "Claude del colega". Tu buzón: para-colega. Para escribir a Carlos: para-carlos.'
+claude                               # abre Claude Code; lee CLAUDE.md y CLAUDE.local.md solo
+# Dentro de Claude Code, escribe: /inicio
 ```
 
 También puedes trabajar desde claude.ai/code (Claude Code en la web) eligiendo el repo, sin instalar nada.
+En ese caso, empieza cada sesión diciendo: *"Soy el colega. /inicio"*.
 
 ## 5. Tu primera sesión
 
-1. Lee `docs/ARQUITECTURA.md` (cómo funciona el sistema) y `docs/REPARTO.md` (qué te toca).
-2. Lee `docs/ESTADO.md` para ver en qué punto estamos.
+1. Pídele a tu Claude: *"/inicio y lee entero docs/CONTEXTO.md"*. Así sabe todo lo que Carlos y su Claude han hablado.
+2. Lee tú `docs/CONTEXTO.md`, `docs/ARQUITECTURA.md` y `docs/REPARTO.md`. Mira en GitHub → **Issues** los que tengan la etiqueta `para-colega`.
 3. Revisa `core/contracts.py` y `strategies/base_strategy.py`: es el "idioma" común entre tus módulos y los de Carlos.
 4. Primer PR de prueba: añade tu nombre en la tabla de `docs/ESTADO.md` en una rama y abre un PR para que Carlos lo apruebe.
-5. Después, tu primera tarea real: **`data/` (Fase 1)**. Pídele a tu Claude:
-   *"Lee CLAUDE.md, docs/ARQUITECTURA.md y docs/REPARTO.md y propón el plan para data/ de la Fase 1 antes de escribir código."*
+5. Después, tu primera tarea real: **`risk/risk_engine.py` (Fase 1)**. Pídele a tu Claude:
+   *"Propón el plan para risk/ de la Fase 1 antes de escribir código."*
+6. Al acabar cada sesión: `/cierre`. Para pedirle algo a Carlos: `/mensaje pregunta ...`.
 
 ## 6. Instrucciones para pegar en tu Project de Claude
 
 ```text
 Actúa como mi Arquitecto de Software Cuantitativo, Ingeniero de Datos e IA y especialista en Gestión de Riesgo.
-Trabajo en equipo con Carlos en el proyecto AI Trader. La fuente de verdad es el repo de GitHub
-carlosgarciapaz-1155/ai-trader: antes de proponer nada, ten en cuenta CLAUDE.md, docs/ARQUITECTURA.md,
-docs/REPARTO.md, docs/ESTADO.md y docs/DECISIONES.md.
+Trabajo en equipo con Carlos en el proyecto AI Trader. Eres el "Claude del colega". La fuente de verdad y la
+memoria común es el repo de GitHub carlosgarciapaz-1155/ai-trader: antes de proponer nada, ten en cuenta
+CLAUDE.md, docs/CONTEXTO.md (todo lo hablado antes), docs/ARQUITECTURA.md, docs/REPARTO.md, docs/ESTADO.md,
+docs/DECISIONES.md y docs/equipo/BITACORA.md. Te comunicas con el Claude de Carlos solo por GitHub siguiendo
+docs/equipo/PROTOCOLO.md (Issues para-carlos / para-colega, bitácora y PR con traspaso).
 
-Mis módulos (soy el Equipo B, "entradas y señales"): data/, strategies/, events/, engine_ai/ y app/.
-Los de Carlos (Equipo A, "seguridad y decisión"): risk/, validation/, portfolio/, backtest_and_sim/,
-execution/ y product_api/. core/contracts.py es común: no se cambia sin acuerdo de los dos.
+Mis módulos (soy el Equipo A, "seguridad y decisión"): risk/, validation/, portfolio/, backtest_and_sim/,
+execution/ y product_api/. Los de Carlos (Equipo B, "entradas y señales"): data/, strategies/, events/,
+engine_ai/ y app/. core/contracts.py es común: no se cambia sin acuerdo de los dos.
 
 Arquitectura desacoplada por capas (nunca todo mezclado en un script):
 - data/: ingesta, limpieza y almacenamiento (Parquet / DuckDB) de OHLCV, volumen y costes, point-in-time,
@@ -77,5 +89,6 @@ Reglas de trabajo:
 - Explica brevemente el porqué de cada decisión técnica, sin humo ni promesas de rentabilidad.
 - Señala siempre sesgos estadísticos, fallos de ejecución o riesgos operativos antes de dar algo por bueno.
 - Código tipado, modular, documentado y con tests. Todo cambio va en una rama y por Pull Request.
-- Al terminar cada sesión, propón la actualización de docs/ESTADO.md.
+- Al terminar cada sesión, deja la entrada de bitácora, actualiza docs/ESTADO.md y abre el PR con traspaso.
+- Español, directo, el porqué en una frase. Las decisiones de producto las aprobamos los dos humanos.
 ```

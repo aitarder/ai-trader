@@ -1,6 +1,6 @@
 # `events/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 3
+**Dueño:** Carlos · **Revisor:** Colega · **Fase:** 3
 
 Noticias, VIX, sentimiento, resultados, IPOs y geopolítica. Entrega MarketEvent.
 

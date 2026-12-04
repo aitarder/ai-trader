@@ -1,6 +1,6 @@
 # `product_api/`
 
-**Dueño:** Carlos · **Revisor:** Colega · **Fase:** 6
+**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 6
 
 API local (FastAPI) entre motor y app.
 

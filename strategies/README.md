@@ -1,6 +1,6 @@
 # `strategies/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 2 y 5
+**Dueño:** Carlos · **Revisor:** Colega · **Fase:** 2 y 5
 
 Catálogo de +10 estrategias sobre BaseStrategy. Solo votan; nunca deciden tamaño ni envían órdenes.
 

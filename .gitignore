@@ -26,3 +26,7 @@ Thumbs.db
 app/node_modules/
 app/dist/
 app/src-tauri/target/
+
+# Identidad local de cada Claude (no se sube)
+CLAUDE.local.md
+.claude/settings.local.json

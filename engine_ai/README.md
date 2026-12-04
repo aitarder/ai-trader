@@ -1,6 +1,6 @@
 # `engine_ai/`
 
-**Dueño:** Colega · **Revisor:** Carlos · **Fase:** 5
+**Dueño:** Carlos · **Revisor:** Colega · **Fase:** 5
 
 Laboratorio de IA: propone estrategias y variantes que van a validation/. Nunca opera.
 
