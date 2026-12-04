@@ -246,9 +246,26 @@ def test_sin_cash_se_bloquea_la_compra() -> None:
     assert verdict.checks["gross_exposure"]
 
 
-def test_el_cash_no_limita_los_cortos_ni_los_cierres() -> None:
-    short = engine(allow_short=True).evaluate(proposal(AAPL, Direction.SHORT), _with_cash(0), 100.0, NOW)
-    assert short.decision is RiskDecision.APPROVE
+def test_los_cierres_no_dependen_del_cash() -> None:
     held = Position(AAPL, 10, 100.0, 100.0)
     close = engine().evaluate(proposal(AAPL, Direction.FLAT), _with_cash(-500, held), 100.0, NOW)
     assert close.decision is RiskDecision.APPROVE
+
+
+def test_el_cobro_de_un_corto_no_es_cash_libre() -> None:
+    # Corto de 50 X vendido a 100 (cobró 5 000) que ya vale 150: cash 15 000, equity 7 500.
+    short_x = Position(Instrument("X", AssetClass.STOCK), -50, 100.0, 150.0)
+    st = PortfolioState(NOW, 10_000, 15_000, 7_500, 7_500, 7_500, (short_x,))
+    risk = engine(allow_short=True, risk_per_trade=0.05)
+    long_y = risk.evaluate(proposal(AAPL, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert long_y.approved_quantity == 0  # gross 7 500 = equity: sin margen sin apalancarse
+    assert long_y.decision is RiskDecision.BLOCK
+    more_short = risk.evaluate(proposal(SPY, Direction.SHORT, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert more_short.decision is RiskDecision.BLOCK
+
+
+def test_un_corto_no_apalanca_la_cuenta() -> None:
+    risk = engine(allow_short=True, risk_per_trade=0.05)
+    st = PortfolioState(NOW, 10_000, 1_000, 1_000, 1_000, 1_000)
+    verdict = risk.evaluate(proposal(AAPL, Direction.SHORT, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert verdict.approved_quantity == 10  # 1 000 de corto con 1 000 de equity: gross = equity

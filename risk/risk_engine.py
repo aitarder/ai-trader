@@ -173,15 +173,16 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
-        if proposal.direction is Direction.LONG:
-            # Sin apalancamiento de verdad: con pérdidas la equity queda por debajo del capital asignado y los topes
-            # de exposición (sobre el capital) dejarían comprar con dinero que no hay. La compra y sus costes deben
-            # caber en el cash (el del estado proyectado, que ya descuenta las órdenes pendientes).
-            cash_room = self._cash_room(proposal.instrument, state.cash, price)
-            if quantity > cash_room + EPS:
-                checks["gross_exposure"] = True
-                quantity = cash_room
-                limited_by.append(f"efectivo disponible {max(0.0, state.cash):,.2f}: no se compra a crédito")
+        # Sin apalancamiento de verdad: los topes se miden sobre el capital asignado y, tras pérdidas, la equity
+        # queda por debajo y dejarían operar con dinero que no hay. Condición: Σ|posiciones| + la nueva + sus costes
+        # <= equity, o sea, valor nuevo <= cash − 2 × valor de los cortos (el cobro de un corto no es dinero libre).
+        # Se usa el estado proyectado, que ya descuenta las órdenes pendientes y sus costes.
+        free = self._free_cash(state)
+        cash_room = self._cash_room(proposal.instrument, free, price)
+        if quantity > cash_room + EPS:
+            checks["gross_exposure"] = True
+            quantity = cash_room
+            limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
 
         approved = round_quantity(proposal.instrument, quantity)
         if approved <= 0:
@@ -205,6 +206,12 @@ class RiskEngine:
             estimated_costs=costs,
             checks=checks,
         )
+
+    @staticmethod
+    def _free_cash(state: PortfolioState) -> float:
+        """Cash que se puede gastar sin apalancarse: el cobro de los cortos está comprometido para recomprarlos."""
+        shorts = sum(-p.quantity * p.last_price for p in state.positions if p.quantity < 0)
+        return state.cash - 2 * shorts
 
     def _cash_room(self, instrument: Instrument, cash: float, price: float) -> float:
         """Unidades que se pueden pagar con ``cash`` incluyendo costes (estimados por lo alto)."""

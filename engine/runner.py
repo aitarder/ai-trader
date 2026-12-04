@@ -494,6 +494,7 @@ class Engine:
                 quantity=verdict.approved_quantity,
                 price=last.close,
                 stop_distance=proposal.stop_distance,
+                costs=verdict.estimated_costs,
             )
             self._save()  # enviada = pendiente también en disco: tras un corte no se reenvía
         record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
@@ -546,7 +547,7 @@ class Engine:
 
     @staticmethod
     def _project(state: PortfolioState, pending: Mapping[Instrument, PendingOrder]) -> PortfolioState:
-        """Estado como si las órdenes pendientes ya se hubieran ejecutado al último cierre (sin costes).
+        """Estado como si las órdenes pendientes ya se hubieran ejecutado al último cierre, con sus costes estimados.
 
         Solo afecta a posiciones y cash; equity, pico y pérdida diaria no cambian.
         """
@@ -555,6 +556,7 @@ class Engine:
         positions = {p.instrument: p for p in state.positions}
         cash = state.cash
         for instrument, order in pending.items():
+            cash -= order.costs
             current = positions.get(instrument)
             current_qty = current.quantity if current is not None else 0.0
             if order.direction is Direction.FLAT:
