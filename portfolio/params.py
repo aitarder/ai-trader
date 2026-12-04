@@ -26,6 +26,7 @@ class PortfolioParams:
     full_probability: float
     base_risk: float
     exit_threshold: float
+    max_bar_age_days: float
     correlation_groups: tuple[CorrelationGroup, ...]
     mc_seed: int
     mc_paths: int
@@ -36,6 +37,9 @@ class PortfolioParams:
     atr_multiple: float = 2.0
     stop_min: float = 0.005
     stop_max: float = 0.30
+    max_exposure: float = (
+        1.0  # tope del nominal por activo (fracción del capital): el de risk/ (max_exposure_per_asset)
+    )
 
     def __post_init__(self) -> None:
         if not 0.5 <= self.min_probability < self.full_probability <= 1:
@@ -44,6 +48,8 @@ class PortfolioParams:
             raise ValueError("base_risk debe estar en (0, 1]")
         if not 0 <= self.exit_threshold <= 1:
             raise ValueError("exit_threshold debe estar entre 0 y 1")
+        if self.max_bar_age_days <= 0:
+            raise ValueError("max_bar_age_days debe ser positivo")
         seen: set[str] = set()
         for group in self.correlation_groups:
             if not 0 <= group.rho <= 1:
@@ -62,6 +68,8 @@ class PortfolioParams:
             raise ValueError("stop: atr_period >= 1 y atr_multiple > 0")
         if not 0 < self.stop_min <= self.stop_max < 1:
             raise ValueError("stop: hace falta 0 < min_distance <= max_distance < 1")
+        if not 0 < self.max_exposure <= 1:
+            raise ValueError("max_exposure debe estar en (0, 1]")
 
 
 def _number(section: Mapping[str, Any], key: str, where: str) -> float:
@@ -85,8 +93,12 @@ def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return value
 
 
-def params_from_dict(data: Mapping[str, Any]) -> PortfolioParams:
-    """Convierte el diccionario del YAML en ``PortfolioParams`` validados."""
+def params_from_dict(data: Mapping[str, Any], *, max_exposure: float = 1.0) -> PortfolioParams:
+    """Convierte el diccionario del YAML en ``PortfolioParams`` validados.
+
+    ``max_exposure`` = ``max_exposure_per_asset`` de ``config/risk_limits``: con él se estima el coste sobre el
+    nominal que ``risk/`` aprobaría de verdad (si no, con comisión mínima, el coste porcentual sale demasiado bajo).
+    """
     groups: list[CorrelationGroup] = []
     for raw in data.get("correlation_groups") or []:
         if not isinstance(raw, dict) or not isinstance(raw.get("strategies"), list):
@@ -100,6 +112,7 @@ def params_from_dict(data: Mapping[str, Any]) -> PortfolioParams:
         full_probability=_number(data, "full_probability", ""),
         base_risk=_number(data, "base_risk", ""),
         exit_threshold=_number(data, "exit_threshold", ""),
+        max_bar_age_days=_number(data, "max_bar_age_days", ""),
         correlation_groups=tuple(groups),
         mc_seed=_integer(mc, "seed", "monte_carlo."),
         mc_paths=_integer(mc, "n_paths", "monte_carlo."),
@@ -110,9 +123,11 @@ def params_from_dict(data: Mapping[str, Any]) -> PortfolioParams:
         atr_multiple=_number(stop, "atr_multiple", "stop."),
         stop_min=_number(stop, "min_distance", "stop."),
         stop_max=_number(stop, "max_distance", "stop."),
+        max_exposure=max_exposure,
     )
 
 
 def load_params() -> PortfolioParams:
-    """Parámetros de ``config/portfolio(.example).yaml``."""
-    return params_from_dict(load_config("portfolio"))
+    """Parámetros de ``config/portfolio(.example).yaml`` + el tope de exposición de ``config/risk_limits``."""
+    risk = load_config("risk_limits")
+    return params_from_dict(load_config("portfolio"), max_exposure=_number(risk, "max_exposure_per_asset", ""))

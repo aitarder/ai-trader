@@ -58,6 +58,8 @@ def test_example_config_loads_and_validates() -> None:
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
     assert p.correlation_groups == (CorrelationGroup(frozenset({"trend_v1", "momentum_v1"}), 0.5),)
     assert (p.atr_period, p.atr_multiple, p.stop_min, p.stop_max) == (14, 2.0, 0.005, 0.30)
+    assert p.max_bar_age_days == 5
+    assert p.max_exposure == 0.20  # el max_exposure_per_asset de config/risk_limits
 
 
 @pytest.mark.parametrize(
@@ -75,6 +77,7 @@ def test_example_config_loads_and_validates() -> None:
         {"monte_carlo": {"horizons": {"short": 5, "medium": 20}}},
         {"stop": {"min_distance": 0.4}},
         {"base_risk": True},
+        {"max_bar_age_days": 0},
     ],
 )
 def test_invalid_params_are_rejected(overrides: dict[str, object]) -> None:
@@ -500,3 +503,42 @@ def test_signal_for_another_instrument_raises() -> None:
 
 def test_default_params_come_from_config() -> None:
     assert VotingDirector(bars_for(uptrend()), FakeCosts()).params == load_params()
+
+
+# --- revisión del PR: exposición, datos parados y semilla -------------------------------------------------------
+
+
+def test_costs_use_the_notional_risk_would_approve() -> None:
+    """base_risk 5 % con stop ~2 %: pediría ~240 % del capital, pero risk/ solo deja el 20 % por activo."""
+    from core.config import load_config
+    from portfolio.params import params_from_dict
+
+    p = params_from_dict({**load_config("portfolio"), "base_risk": 0.05}, max_exposure=0.2)
+    costs = FakeCosts(0.0)
+    director = VotingDirector(bars_for(geometric(100.0, 0.0005, 300)), costs, p)
+    proposal = director.propose(AAA, all_long(), [], state(), NOW)
+    assert proposal is not None and proposal.stop_distance < 0.05
+    _, qty, price = costs.calls[-1]
+    assert qty * price == pytest.approx(0.2 * 10_000)
+    with pytest.raises(ValueError):
+        params_from_dict(load_config("portfolio"), max_exposure=1.5)
+
+
+def test_stale_data_gives_nothing() -> None:
+    p = params()
+    director = VotingDirector(bars_for(uptrend()), FakeCosts(), p)
+    assert director.propose(AAA, all_long(), [], state(), NOW + timedelta(days=5)) is not None  # en el límite
+    assert director.propose(AAA, all_long(), [], state(), NOW + timedelta(days=5, seconds=1)) is None
+    # la salida con posición abierta no depende de las velas: se cierra aunque los datos estén parados
+    late = NOW + timedelta(days=30)
+    exit_ = director.propose(AAA, [sig("a", AAA, S, at=late)], [], state(position(AAA, 10)), late)
+    assert exit_ is not None and exit_.direction is F
+
+
+def test_monte_carlo_seed_depends_on_asset_and_time_but_is_reproducible() -> None:
+    from portfolio.director import _path_seed
+
+    assert _path_seed(42, AAA, NOW) == _path_seed(42, AAA, NOW)
+    seeds = {_path_seed(42, AAA, NOW), _path_seed(42, BBB, NOW), _path_seed(42, AAA, NOW + timedelta(days=1))}
+    assert len(seeds) == 3 and _path_seed(43, AAA, NOW) not in seeds
+    assert _path_seed(42, AAA, NOW) == 4100733442597595019  # fijo entre ejecuciones (no usa hash())
