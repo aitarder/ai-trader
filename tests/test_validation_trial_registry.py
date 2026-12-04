@@ -208,3 +208,28 @@ def test_unknown_format_version_is_rejected(tmp_path: Path) -> None:
     path.write_text(json.dumps(raw) + "\n")
     with pytest.raises(ValueError, match="versión"):
         TrialRegistry(path)
+
+
+def test_counts_trials_recorded_by_another_instance(tmp_path: Path) -> None:
+    """Dos procesos (o instancias) con el mismo archivo: ninguno puede contar de menos."""
+    path = tmp_path / "t.jsonl"
+    research, validator = TrialRegistry(path), TrialRegistry(path)
+    best = record(validator, "trend_v1", {"a": 0.0}, noise(0, drift=0.002))
+    for i in range(1, 10):
+        record(research, "trend_v1", {"a": float(i)}, noise(i))
+    assert validator.n_trials("trend_v1") == 10
+    assert validator.stats("trend_v1").n_with_sharpe == 10
+    assert research.deflated_sharpe(best) == pytest.approx(validator.deflated_sharpe(best))
+
+
+def test_variance_needs_two_defined_sharpes_when_several_trials(tmp_path: Path) -> None:
+    """Muchas pruebas sin operaciones y una sola con Sharpe: varianza 0 desactivaría la deflación → error."""
+    reg = TrialRegistry(tmp_path / "t.jsonl")
+    best = record(reg, "trend_v1", {"a": 0.0}, noise(0, drift=0.002))
+    assert reg.stats("trend_v1").n_trials == 1  # una sola prueba: SR0 = 0 es correcto
+    for i in range(1, 20):
+        record(reg, "trend_v1", {"a": float(i)}, [0.0] * 50)
+    with pytest.raises(ValueError, match="varianza"):
+        reg.stats("trend_v1")
+    with pytest.raises(ValueError, match="varianza"):
+        reg.deflated_sharpe(best)

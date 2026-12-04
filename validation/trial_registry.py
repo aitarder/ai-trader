@@ -14,6 +14,10 @@ Reglas:
   varianza de Sharpes (lo que haría el Sharpe deflactado **menos** exigente). Cuenta la primera aparición.
 - Una prueba sin Sharpe definido (sin operaciones o retornos constantes) cuenta en el nº de pruebas (se intentó)
   pero no en la varianza de Sharpes.
+- Si hay varias pruebas pero menos de 2 con Sharpe definido, la varianza de Sharpes no se puede estimar y
+  ``stats`` da error: con varianza 0 el Sharpe deflactado no deflactaría nada (sería un PSR contra 0).
+- Se relee el archivo en cada consulta: otro proceso (u otra instancia) puede haber añadido pruebas y contar con
+  una copia vieja daría menos pruebas de las hechas.
 - ``scope`` = ``strategy_id`` cuenta las variantes de esa estrategia; ``None`` cuenta todas (más exigente). El nº de
   pruebas es bruto: no se descuenta la correlación entre variantes parecidas (conservador).
 """
@@ -92,7 +96,7 @@ class TrialRegistry:
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._trials: list[Trial] = self._load()
+        self._load()  # valida el archivo al abrirlo (una línea corrupta es un error desde el principio)
 
     @property
     def path(self) -> Path:
@@ -156,12 +160,11 @@ class TrialRegistry:
             returns=tuple(values) if store_returns else None,
         )
         self._append(trial)
-        self._trials.append(trial)
         return trial
 
     def trials(self, scope: str | None = None) -> tuple[Trial, ...]:
-        """Todas las líneas registradas (también las repetidas), en orden de registro."""
-        return tuple(t for t in self._trials if scope is None or t.strategy_id == scope)
+        """Todas las líneas registradas (también las repetidas), en orden de registro. Lee siempre el archivo."""
+        return tuple(t for t in self._load() if scope is None or t.strategy_id == scope)
 
     def unique_trials(self, scope: str | None = None) -> tuple[Trial, ...]:
         """Una prueba por huella (la primera vez que se hizo)."""
@@ -186,6 +189,11 @@ class TrialRegistry:
         if len(frequencies) > 1:
             raise ValueError(f"las pruebas mezclan frecuencias {sorted(frequencies)}: sus Sharpes no son comparables")
         sharpes = [t.sharpe for t in unique if t.sharpe is not None]
+        if len(unique) > 1 and len(sharpes) < 2:
+            raise ValueError(
+                f"{len(unique)} pruebas pero solo {len(sharpes)} con Sharpe definido: no se puede estimar la varianza "
+                "de Sharpes y el Sharpe deflactado no deflactaría nada"
+            )
         return TrialStats(
             n_trials=len(unique),
             n_with_sharpe=len(sharpes),
@@ -199,7 +207,7 @@ class TrialRegistry:
         La prueba tiene que estar registrada aquí: así nadie puede deflactar contra un recuento que no la incluye.
         Devuelve ``nan`` si la prueba no tiene Sharpe definido.
         """
-        if not any(t.trial_id == trial.trial_id for t in self._trials):
+        if not any(t.trial_id == trial.trial_id for t in self.trials()):
             raise ValueError("la prueba no está en este registro: regístrala antes de deflactar su Sharpe")
         scope = None if all_strategies else trial.strategy_id
         if trial.sharpe is None or trial.skew is None or trial.kurtosis is None:
