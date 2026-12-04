@@ -46,7 +46,7 @@ def round_quantity(instrument: Instrument, quantity: float) -> float:
         return 0.0
     if instrument.asset_class in WHOLE_UNIT_CLASSES:
         return float(math.floor(quantity + EPS))
-    scale = 10**FRACTION_DECIMALS
+    scale = 10.0**FRACTION_DECIMALS
     return math.floor(quantity * scale + EPS) / scale
 
 
@@ -101,9 +101,7 @@ class RiskEngine:
             reason = self.kill_switch.reason or "activado en el estado de la cuenta"
             reasons.append(f"kill-switch activo ({reason}): no se abren posiciones")
         if checks["daily_loss"]:
-            reasons.append(
-                f"pérdida diaria {state.daily_loss:.2%} en el límite de {self.limits.max_daily_loss:.2%}"
-            )
+            reasons.append(f"pérdida diaria {state.daily_loss:.2%} en el límite de {self.limits.max_daily_loss:.2%}")
         if proposal.direction is Direction.SHORT and not self.limits.allow_short:
             checks["short_not_allowed"] = True
             reasons.append("cortos no permitidos (allow_short: false)")
