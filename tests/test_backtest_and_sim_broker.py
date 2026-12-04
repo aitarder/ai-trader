@@ -425,19 +425,60 @@ def test_pico_y_equity_de_inicio_de_dia_utc() -> None:
 
     s2 = broker.state(at(2))  # sube a 106
     assert s2.peak_equity == s2.equity > s1.equity
-    assert s2.day_start_equity == s2.equity
+    assert s2.day_start_equity == s1.equity  # base del día = último state del día anterior
 
     s3 = broker.state(at(3))  # cae a 102
     assert s3.peak_equity == s2.equity
     assert s3.drawdown == pytest.approx(1 - s3.equity / s2.equity)
 
+    assert s3.day_start_equity == s2.equity
+    assert s3.daily_loss == pytest.approx((s2.equity - s3.equity) / CASH)
+
     # un segundo state el mismo día UTC (más tarde) no cambia la equity de inicio de día
     later = broker.state(at(3) + timedelta(hours=2))
-    assert later.day_start_equity == s3.equity
+    assert later.day_start_equity == s2.equity
     # justo después de medianoche UTC empieza un día nuevo
     midnight = datetime(at(4).year, at(4).month, at(4).day, tzinfo=UTC) + timedelta(seconds=1)
     s4 = broker.state(midnight)
-    assert s4.day_start_equity == s4.equity == s3.equity  # la vela 4 aún no ha cerrado: mismo precio
+    assert s4.day_start_equity == later.equity == s4.equity  # la vela 4 aún no ha cerrado: mismo precio
+
+
+def test_perdida_diaria_con_un_solo_state_por_dia() -> None:
+    """Con velas diarias el motor pide un ``state`` al día: la pérdida del día (gap + sesión) debe verse."""
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (80.0, 79.0), (79.0, 79.0)])
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    s1 = broker.state(at(1))
+    broker.fills(at(2))
+    s2 = broker.state(at(2))  # el valor cae de 100 a 79 entre un state y el siguiente
+    assert s2.day_start_equity == s1.equity
+    assert s2.daily_loss == pytest.approx(50 * 21 / CASH)
+    assert s2.daily_loss > 0.02  # el límite por defecto (2 %) ya salta
+    s3 = broker.state(at(3))  # día sin cambios: la pérdida diaria vuelve a 0
+    assert s3.daily_loss == 0.0
+
+
+def test_la_perdida_diaria_bloquea_entradas_en_el_riesgo_real() -> None:
+    from risk.costs import CostModel
+    from risk.limits import load_risk_limits
+    from risk.risk_engine import RiskEngine
+    from tests.helpers_backtest_and_sim import verdict as make_verdict
+
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (80.0, 79.0)])
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    broker.state(at(1))
+    broker.fills(at(2))
+    state = broker.state(at(2))
+    proposal = make_verdict(MSFT, Direction.LONG, 1, now=at(2)).proposal
+    risk = RiskEngine(load_risk_limits(), CostModel.from_config())
+    result = risk.evaluate(proposal, state, 100.0, at(2))
+    assert result.decision is RiskDecision.BLOCK
+    assert result.checks["daily_loss"]
 
 
 def test_dia_utc_aunque_now_llegue_en_otra_zona() -> None:

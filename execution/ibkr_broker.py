@@ -11,7 +11,7 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   en ``commission_timeout_s`` se usa ``CostEstimator.estimate``. Así no se cuentan costes dos veces.
   ``Fill.filled_at`` = hora real de la ejecución.
 - ``state(now)``: cash y posiciones del libro propio (``execution.ledger``), precios de IBKR, pico y equity de
-  inicio de día UTC (primer ``state`` de cada día). ``kill_switch_active`` = copia de ``configure`` O sistema
+  inicio de día UTC (último ``state`` del día anterior). ``kill_switch_active`` = copia de ``configure`` O sistema
   detenido por descuadre, para que ``risk/`` bloquee entradas nuevas y deje cerrar.
 - ``configure`` solo fija capital asignado y copia del kill-switch (no mueve cash).
 
@@ -326,8 +326,11 @@ class IbkrBroker:
         equity = ledger.cash + sum(p.quantity * p.last_price for p in positions)
         day = now.astimezone(UTC).date().isoformat()
         if ledger.day != day or ledger.day_start_equity is None:
+            # Base del día = equity del último state del día anterior (con un solo state diario, usar el primero
+            # del día dejaría la pérdida diaria siempre en 0). Sin día anterior: la de ahora.
             ledger.day = day
-            ledger.day_start_equity = equity
+            ledger.day_start_equity = equity if ledger.last_equity is None else ledger.last_equity
+        ledger.last_equity = equity
         ledger.peak_equity = equity if ledger.peak_equity is None else max(ledger.peak_equity, equity)
         ledger.last_state_at = now
         self._save()

@@ -21,8 +21,10 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   ``equity = cash + Σ cantidad·last_price`` (los cortos restan). ``last_price`` = cierre de la última vela conocida
   en ``now``. El cash puede quedar ligeramente negativo si una apertura con gap encarece una compra aprobada con
   el cierre anterior: se deja así (no se rechaza la orden) para no ocultar el efecto del gap.
-- Pico = máximo de la equity observada (empieza en el cash inicial). Equity de inicio de día = equity en el primer
-  ``state`` de cada día UTC.
+- Pico = máximo de la equity observada (empieza en el cash inicial). Equity de inicio de día = equity del último
+  ``state`` del día UTC anterior (la del primer ``state`` si no hay día anterior). Con velas diarias hay un solo
+  ``state`` por día: si se usara el primero del día, la pérdida diaria (gap + caída de la sesión) saldría siempre 0
+  y ``max_daily_loss`` no saltaría nunca.
 - Reloj: ``now`` de ``submit``/``fills``/``state`` nunca puede ir hacia atrás (``ValueError``). El simulador solo
   pide al lector datos con ``as_of = now`` y lanza ``LookAheadError`` si el lector devuelve una vela con
   ``available_at > now`` (lector defectuoso).
@@ -104,6 +106,7 @@ class SimBroker:
         self._peak_equity = float(initial_cash)
         self._day: date | None = None
         self._day_start_equity = float(initial_cash)
+        self._last_equity: float | None = None  # equity del último state (base del día siguiente)
         self._equity_curve: list[tuple[datetime, float]] = []
         self._fill_history: list[Fill] = []
 
@@ -172,7 +175,8 @@ class SimBroker:
         today = now.astimezone(UTC).date()
         if self._day != today:
             self._day = today
-            self._day_start_equity = equity
+            self._day_start_equity = equity if self._last_equity is None else self._last_equity
+        self._last_equity = equity
         if self._equity_curve and self._equity_curve[-1][0] == now:
             self._equity_curve[-1] = (now, equity)
         else:
