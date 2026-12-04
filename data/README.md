@@ -1,6 +1,6 @@
 # `data/`
 
-**Dueño:** Carlos · **Revisor:** Sebastián · **Fase:** 1
+**Dueño:** Carlos · **Revisor:** Sebastián · **Bloque:** C1, C3 (ver `docs/TAREAS.md`)
 
 Descarga, limpieza y almacenamiento point-in-time de velas OHLCV. Entrega `core.contracts.Bar` a los demás módulos.
 
@@ -50,4 +50,4 @@ bars = reader.latest(instrument, as_of=ahora, count=200)  # listo para BaseStrat
 - **`available_at` estimado:** para datos históricos no sabemos cuándo los publicó el proveedor; usamos cierre +
   retraso conservador (`config/data.example.yaml`). Los días de cierre anticipado se fechan a la hora normal (lado seguro).
 - **Revisiones del proveedor:** se conserva la primera versión y se cuentan los conflictos.
-- **Sin costes:** spreads y comisiones históricos no están aún; los modela `risk/` (Equipo A).
+- **Sin costes:** spreads y comisiones históricos no están aún; los modela `risk/costs.py` (Sebastián).

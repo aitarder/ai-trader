@@ -7,7 +7,7 @@ Reglas:
 - Una vela pertenece a un tramo si su cierre está dentro Y ya estaba disponible antes de que el tramo acabe.
 - **El tramo OOS está cerrado con llave:** ``split_bars`` no lo devuelve salvo que se pida explícitamente con
   ``unlock_oos=True``. Mirar el OOS muchas veces mientras se ajusta una estrategia lo convierte en un tramo de
-  entrenamiento más (sobreajuste). El walk-forward con purga vive en ``validation/`` (Equipo A).
+  entrenamiento más (sobreajuste). El walk-forward con purga vive en ``validation/``.
 """
 
 from __future__ import annotations

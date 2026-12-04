@@ -68,8 +68,10 @@
     Consulta con abogado antes de distribuir. Se diseña para dejar ambas opciones abiertas.
 12. **Trabajo en equipo (4 de diciembre)**: Projects de Claude no se puede compartir entre cuentas Pro (solo Team/Enterprise),
     así que **la memoria común vive en este repo**. Repo privado `aitarder/ai-trader`, conectado a Claude.
-    Trabajo por ramas + PR con revisión cruzada. Reparto por módulos (ver `docs/REPARTO.md`), primero con Carlos en
+    Trabajo por ramas + PR con revisión cruzada. Reparto por módulos (hoy en `docs/TAREAS.md`), primero con Carlos en
     riesgo y luego **intercambiado: Carlos = datos/estrategias/eventos/IA/app, colega = riesgo/validación/portfolio/simulación/ejecución/API**.
+
+> **Ojo:** las secciones 3 a 5 cuentan la historia. El reparto y el plan vigentes están SOLO en `docs/TAREAS.md`.
 
 ## 4. Lo que está decidido / pendiente
 

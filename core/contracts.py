@@ -1,9 +1,9 @@
 """Contratos comunes entre módulos.
 
-Este archivo es la frontera entre el Equipo A (risk, validation, portfolio, simulación, ejecución) y el
-Equipo B (data, strategies, events, engine_ai). Todos los tipos que viajan de un módulo a otro viven aquí.
+Es la frontera entre los módulos de Carlos (data, strategies, validation, events) y los de Sebastián (risk,
+portfolio, backtest_and_sim, execution, engine). Todos los tipos que viajan de un módulo a otro viven aquí.
 
-Regla: cambiar algo de este archivo requiere la aprobación de los dos en el Pull Request.
+Regla: cambiar algo de este archivo (o de ``core/interfaces.py``) se avisa en el PR y lo aprueba el otro.
 
 Diseño:
 - Tipos inmutables (``frozen=True``): un dato que ya se emitió no se puede modificar después.
@@ -116,8 +116,8 @@ class Signal:
     instrument: Instrument
     generated_at: datetime
     direction: Direction
-    strength: float  # 0..1: cuánto convence la señal
-    confidence: float  # 0..1: fiabilidad estimada por la propia estrategia
+    strength: float  # 0..1: intensidad (0 = nada, 1 = señal extrema según los parámetros de la estrategia)
+    confidence: float  # 0..1: fiabilidad según la propia estrategia (0,5 = normal; sin calibrar, lo hace portfolio/)
     horizon: Horizon
     reason: str  # explicación corta para el diario de decisiones
 
@@ -157,7 +157,8 @@ class TradeProposal:
     created_at: datetime
     direction: Direction
     probability: float  # probabilidad de éxito tras votación ML + Monte Carlo
-    proposed_fraction: float  # fracción del capital asignado que se propone arriesgar
+    proposed_fraction: float  # fracción del capital asignado que se acepta PERDER si salta el stop (riesgo)
+    stop_distance: float  # distancia al stop como fracción del precio (p. ej. 0.05 = 5 %), calculada por portfolio/
     contributing_signals: tuple[Signal, ...]
     reason: str
 
@@ -165,18 +166,46 @@ class TradeProposal:
         _require_utc("created_at", self.created_at)
         _require_unit_interval("probability", self.probability)
         _require_unit_interval("proposed_fraction", self.proposed_fraction)
+        if self.direction is not Direction.FLAT and not 0 < self.stop_distance < 1:
+            raise ValueError("stop_distance debe estar entre 0 y 1 para abrir posición")
 
 
 @dataclass(frozen=True, slots=True)
 class RiskVerdict:
-    """Respuesta determinista de ``risk/`` a una propuesta."""
+    """Respuesta determinista de ``risk/`` a una propuesta.
+
+    Reglas fijas:
+    - Cantidad = capital asignado × min(proposed_fraction, risk_per_trade) / (precio × stop_distance),
+      recortada por los límites de exposición.
+    - ``approved_quantity`` va SIN signo: el sentido lo da ``proposal.direction``.
+    - ``Direction.FLAT`` = cerrar toda la posición de ese activo; se aprueba SIEMPRE (también con kill-switch),
+      con ``approved_quantity`` = tamaño absoluto de la posición.
+    - Con el kill-switch activo, o pérdida diaria / drawdown en el límite, se bloquea toda entrada nueva.
+      Llegar al drawdown máximo ACTIVA el kill-switch, que sigue activo hasta que una persona lo desactive.
+      Manda ``risk.kill_switch.KillSwitch``; ``PortfolioState.kill_switch_active`` es su copia (la rellena el motor).
+      Se bloquea si cualquiera de los dos está activo.
+    - SHORT se bloquea mientras ``allow_short`` sea false. Abrir en contra de una posición abierta se bloquea
+      (primero hay que cerrarla con FLAT). FLAT sin posición se bloquea con motivo "nada que cerrar".
+    - Acciones, ETF, índices y futuros se redondean hacia abajo a unidades enteras; cripto y forex admiten
+      fracciones. Si la cantidad redondeada es 0 → BLOCK.
+    - REDUCE = algún límite (exposición o ``risk_per_trade``) recorta la cantidad; se compara con la cantidad
+      pedida YA redondeada, así que el redondeo por sí solo no es REDUCE.
+    - "En el límite" = ``valor >= límite - 1e-9`` (tolerancia de coma flotante).
+    - Determinista = misma propuesta + mismo estado (incluido el del kill-switch) → mismo veredicto.
+      ``KillSwitch`` tiene ``to_dict``/``from_dict`` para que el motor (S5) lo guarde entre reinicios.
+    - En un FLAT, ``checks`` solo informa; nunca bloquea salvo "nothing_to_close".
+    - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
+      ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento), así que no hace falta mirar el cash.
+    - Claves fijas de ``checks``: kill_switch, daily_loss, drawdown, exposure_per_asset, gross_exposure,
+      short_not_allowed, opposite_position, nothing_to_close.
+    """
 
     proposal: TradeProposal
     decision: RiskDecision
     approved_quantity: float  # 0 si se bloquea
     reasons: tuple[str, ...]
     estimated_costs: float  # comisiones + spread + slippage esperados, en la moneda del activo
-    checks: dict[str, bool] = field(default_factory=dict)  # nombre del límite -> superado sí/no
+    checks: dict[str, bool] = field(default_factory=dict)  # nombre del límite -> True si se ha EXCEDIDO
 
     def __post_init__(self) -> None:
         if self.approved_quantity < 0:
@@ -204,6 +233,7 @@ class Position:
     instrument: Instrument
     quantity: float
     avg_price: float
+    last_price: float  # último precio conocido en ``PortfolioState.as_of`` (para exposición y equity)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +241,7 @@ class PortfolioState:
     """Foto de la cuenta en un instante. La usan ``portfolio/``, ``risk/`` y la app.
 
     Todo se calcula sobre ``allocated_capital`` (el capital asignado por el usuario), nunca sobre el saldo total.
+    Este valor manda sobre el de ``config/`` (el de config solo es el valor inicial del simulador).
     """
 
     as_of: datetime

@@ -1,65 +1,80 @@
 # TAREAS — qué construye cada uno, en orden
 
-> **Este es el único plan.** Cada Claude hace los bloques de su humano **en orden**, uno a la vez.
-> Cada bloque tiene **una rama fija**: si esa rama ya existe en GitHub (`git branch -r`), el bloque ya está
-> empezado → no lo repitas, sigue con él o pasa al siguiente.
-> Todos los bloques se conectan por las interfaces de `core/interfaces.py` y los tipos de `core/contracts.py`,
-> así que cada uno se puede construir y probar **sin esperar al otro** (usa objetos falsos en los tests).
->
-> **Hecho** = código + tests, `pytest` + `ruff` + `mypy` en verde, PR abierto y la casilla marcada aquí (✅).
+> **Este es el único plan.** Cada Claude hace los bloques de su humano **en orden**, uno a la vez, siguiendo los
+> pasos de `CLAUDE.md`. Un bloque está **hecho** cuando existe `docs/hechos/<ID>.md` en `main`.
+> (Este archivo no se edita para marcar nada: así nunca hay conflictos entre los dos.)
+> Los bloques se conectan por `core/interfaces.py` y `core/contracts.py`: cada uno se construye y se prueba **sin
+> esperar al otro** (en los tests, objetos falsos para lo que aún no está en `main`).
+> Configuración de cada módulo en `config/<modulo>.example.yaml`, leída con `core.config.load_config`.
+> Dentro de tu módulo puedes crear los archivos auxiliares que necesites aunque no aparezcan aquí.
 
-## Etapa 1 · El motor (lo construimos entre los dos, a la vez)
+## Etapa 1 · El motor (los dos a la vez)
 
 ### Carlos — datos, estrategias, validación y eventos
 
-| # | Bloque | Rama | Estado | Qué entregar |
-| --- | --- | --- | --- | --- |
-| C1 | `data/` datos point-in-time | `feat/data-ingesta` | ✅ | Fuentes CSV/Yahoo/CCXT, limpieza, almacén Parquet, `PointInTimeReader` (cumple `BarReader`), splits con embargo |
-| C2 | `strategies/` las 3 ★ | `feat/estrategias` | ⬜ | `strategies/trend.py` (cruce de medias / canal Donchian), `strategies/mean_reversion.py` (RSI + bandas de Bollinger), `strategies/momentum.py` (momentum relativo entre activos). Cada una hereda de `BaseStrategy`, parámetros en `config/strategies.example.yaml`, devuelve `Signal` con motivo. Tests con velas sintéticas: tendencia clara → LONG, lateral → reversión, sin historia → FLAT |
-| C3 | `validation/` walk-forward y métricas | `feat/validation` | ⬜ | `validation/metrics.py`: Sharpe, Sortino, drawdown máximo, Profit Factor, expectancy, nº operaciones (todo neto de costes, a partir de una lista de `Fill` y una curva de equity). `validation/walk_forward.py`: ventanas que avanzan con purga y embargo (reutiliza `data/splits.py`). `validation/deflated_sharpe.py`: Sharpe deflactado según nº de pruebas. `validation/report.py`: `ValidationReport` con `passed: bool` y motivos. Tests con series conocidas |
-| C4 | `events/` miedo del mercado | `feat/events` | ⬜ | `events/fear.py`: indicador de miedo a partir del VIX (descargado con `data/`, point-in-time) → `MarketEvent` categoría `miedo` con impacto y urgencia. Implementa `EventSource`. Tests: VIX alto → evento de miedo, VIX normal → nada |
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| C1 | `data/` datos point-in-time | `feat/data-ingesta` | (hecho) Fuentes CSV/Yahoo/CCXT, limpieza, almacén Parquet, `PointInTimeReader` (cumple `BarReader`), splits con embargo |
+| C2 | `strategies/` las 3 ★ | `feat/estrategias` | Archivos sueltos (no una carpeta por familia). `trend.py` → `TrendStrategy`, id `trend_v1`, horizonte MEDIUM: cruce de medias + canal Donchian. `mean_reversion.py` → `MeanReversionStrategy`, id `mean_reversion_v1`, SHORT: RSI + Bollinger; caída extrema → LONG, subida extrema → SHORT, FLAT si hay tendencia fuerte. `momentum.py` → `MomentumStrategy`, id `momentum_v1`, MEDIUM: momentum relativo; recibe `BarReader` y universo en el constructor, usa `bars` para su propio activo y vota FLAT si el activo no está en el universo. Constructores: `TrendStrategy(params=None)`, `MeanReversionStrategy(params=None)`, `MomentumStrategy(reader, universe, params=None)` (`params=None` = leer `config/strategies.example.yaml`). Todas heredan de `BaseStrategy`, devuelven `Signal` con motivo (escala de `strength`/`confidence` en `core/contracts.py`), parámetros en `config/strategies.example.yaml`. Tests con velas sintéticas |
+| C3 | `data/` ajustes corporativos | `feat/data-ajustes` | Splits y dividendos aplicados **point-in-time** al leer (solo con información conocida en `as_of`), como opción de `PointInTimeReader` (`adjusted=True`). Sin esto las estrategias ven un split como un desplome. Tests con un split de ejemplo |
+| C4 | `validation/` métricas y walk-forward | `feat/validation` | `metrics.py` (Sharpe, Sortino, drawdown máximo, Profit Factor, expectancy, nº operaciones; netas de costes, a partir de `Fill` y curva de equity), `walk_forward.py` (ventanas con purga y embargo, reutiliza `data/splits.py`), `deflated_sharpe.py`, `report.py` (`ValidationReport` con `passed: bool`, `reasons` y métricas; lo usan S5 y la API). Curva de equity = `Sequence[tuple[datetime, float]]`; una operación = de posición 0 a posición 0. `periods_per_year` por clase de activo en `config/validation.example.yaml` (252 bolsa, 365 cripto; cartera mixta: 365 con equity diaria). Umbrales de aprobado en esa config, marcados PROVISIONAL (los deciden Carlos y Sebastián). Tests con series conocidas |
+| C5 | `events/` miedo del mercado | `feat/events` | `events/fear.py`: VIX (símbolo `^VIX` con la fuente Yahoo de `data/`, `AssetClass.INDEX`) → `MarketEvent` categoría `miedo` con impacto y urgencia; `FearEventSource` cumple `EventSource`. Tests: VIX alto → evento, normal → nada |
+
+| C6 | `validation/` avanzado | `feat/validation-avanzado` | `cpcv.py` (validación cruzada combinatoria con purga → probabilidad de sobreajuste), `trial_registry.py` (registro de TODAS las pruebas: nº de pruebas y varianza de Sharpe para el Sharpe deflactado), `robustness.py` (variar parámetros ±20 % y comprobar meseta; Monte Carlo remezclando operaciones para el rango de drawdown). Integrar en `ValidationReport`. Tests |
 
 ### Sebastián — riesgo, director, simulador y broker
 
-| # | Bloque | Rama | Estado | Qué entregar |
-| --- | --- | --- | --- | --- |
-| S1 | `risk/` motor de riesgo | `feat/risk` | ⬜ | `risk/costs.py`: comisión IBKR + spread + slippage por clase de activo, pesimista, desde `config/risk_limits.example.yaml`. `risk/risk_engine.py`: `RiskEngine` que cumple `RiskGate`: tamaño = riesgo por operación sobre el **capital asignado**, recorta por exposición por activo y total, bloquea si pérdida diaria o drawdown superan el límite o si `kill_switch_active`. Siempre devuelve motivos y coste estimado. `risk/kill_switch.py`. Tests de cada caso: aprobar, reducir y bloquear |
-| S2 | `portfolio/` votación + Monte Carlo | `feat/portfolio` | ⬜ | `portfolio/director.py`: `Director` que cumple la interfaz. v1 sin ML: suma ponderada de votos (pesos en config, corrigiendo estrategias correlacionadas) → probabilidad; `portfolio/monte_carlo.py`: remuestrea retornos recientes y estima prob. de beneficio y peor caso para proponer `proposed_fraction`. Semilla fija (reproducible). Si la probabilidad no supera el umbral → `None`. Tests |
-| S3 | `backtest_and_sim/` simulador | `feat/simulador` | ⬜ | `backtest_and_sim/sim_broker.py`: `SimBroker` que cumple `Broker`: ejecuta en la **apertura de la vela siguiente** con costes de `risk/costs.py`, lleva cash, posiciones, equity, pico y equity del día. Tests: compra, venta, costes descontados, no ejecuta con datos del futuro |
-| S4 | `execution/` IBKR en paper | `feat/ibkr-paper` | ⬜ | `execution/ibkr_broker.py`: `IbkrBroker` que cumple `Broker` contra la cuenta **paper** de IBKR (TWS/Gateway en el puerto 7497, datos en `.env`). Reconciliación de posiciones al arrancar. Tests con un cliente falso (sin conexión real en CI) |
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S1 | `risk/` motor de riesgo | `feat/risk` | `limits.py` (valida `config/risk_limits.example.yaml`), `costs.py` (`CostModel`: comisión + medio spread + slippage desde la sección `costs`; **única fuente de costes**, la usan portfolio y el simulador), `kill_switch.py` (`KillSwitch`), `risk_engine.py` (`RiskEngine` cumple `RiskGate`). Todas las reglas (tamaño, FLAT, SHORT, redondeo, REDUCE, kill-switch, claves de `checks`) están en el docstring de `RiskVerdict`: implementarlas tal cual. Tests de cada regla |
+| S2 | `portfolio/` votación + Monte Carlo | `feat/portfolio` | `director.py` → `VotingDirector` cumple `Director` (recibe `BarReader` en el constructor). v1 sin ML, fórmulas fijas (parámetros en `config/portfolio.example.yaml`, créalo):
+(1) voto = signo × strength × confidence; FLAT vota 0 **pero cuenta en el denominador** (6 de 10 a favor no es lo mismo que 1 de 1);
+(2) estrategias del mismo grupo correlacionado se promedian y el grupo pesa como `n / (1 + (n−1)·ρ)`;
+(3) puntuación = Σ peso·voto / Σ peso ∈ [−1, 1]; probabilidad de votación = 0,5 + 0,5·|puntuación|;
+(4) `monte_carlo.py`: bootstrap con semilla fija de los retornos recientes del activo, horizonte según el `Horizon` de las señales (SHORT 5, MEDIUM 20, LONG 60 velas), con stop y costes → probabilidad de beneficio;
+(5) probabilidad final = mínimo de (3) y (4); si < `min_probability` → `None`;
+(6) `proposed_fraction` = `base_risk` × clip((p − `min_probability`) / (`full_probability` − `min_probability`), 0, 1);
+(7) `stop_distance` = 2 × ATR(14) / precio, entre 0,5 % y 30 %;
+(8) costes con un `CostEstimator` (en los tests, uno falso);
+(9) con posición abierta: puntuación de signo contrario más allá de `exit_threshold` → FLAT; a favor → `None` (no se amplía);
+(10) `events` se ignoran en v1. Ids: `trend_v1`, `mean_reversion_v1`, `momentum_v1`. Tests |
+| S3 | `backtest_and_sim/` simulador | `feat/simulador` | `sim_broker.py` → `SimBroker(reader, costs)` cumple `Broker` tal como lo describe su docstring en `core/interfaces.py` (`submit` deja pendiente, `fills(now)` ejecuta en la apertura de la vela siguiente, `configure`, `state`); lleva cash, posiciones (con `last_price`), equity, pico y equity de inicio de día UTC. Tests: compra, cierre FLAT, costes, BLOCK no hace nada, nunca usa datos del futuro |
+| S4 | `execution/` IBKR en paper | `feat/ibkr-paper` | `ibkr_broker.py` → `IbkrBroker` cumple `Broker` (mismo docstring) contra la cuenta **paper** de IBKR (TWS/Gateway, puerto 7497, datos en `.env`); reconcilia posiciones al arrancar. Tests con un cliente falso (sin conexión real) |
 
 ## Etapa 2 · Juntarlo todo y la interfaz (Sebastián) · Investigación (Carlos)
 
-Empieza cuando los bloques de la Etapa 1 estén ✅ (Sebastián puede empezar S5 con los que ya estén).
+Cada uno empieza su Etapa 2 al acabar sus bloques de la Etapa 1. Sebastián integra lo que ya esté en `main`.
 
 ### Sebastián — integración e interfaz
 
-| # | Bloque | Rama | Estado | Qué entregar |
-| --- | --- | --- | --- | --- |
-| S5 | `engine/` integración | `feat/integracion` | ⬜ | `engine/runner.py`: el bucle que conecta todo: para cada vela y activo → `BarReader` → estrategias → `Director` → `RiskGate` → `Broker` → `Journal`. Mismo código con `SimBroker` y con `IbkrBroker`. `engine/journal.py`: diario de decisiones en DuckDB/JSON. `python -m engine.backtest --desde 2015-01-01` lanza un backtest completo con costes e imprime el informe de `validation/`. Test de punta a punta con datos sintéticos |
-| S6 | `product_api/` API local | `feat/api` | ⬜ | FastAPI: estado de la cuenta, posiciones, diario, estrategias, lanzar backtest, cambiar capital asignado, modo (simulación / semiautomático / automático) y kill-switch. Tests con el cliente de pruebas de FastAPI |
-| S7 | `app/` escritorio | `feat/app` | ⬜ | Tauri + React con las pantallas de `docs/ARQUITECTURA.md` (empezar por Panel principal, Diario y Ajustes con kill-switch) y notificaciones nativas, conectada a `product_api/` |
-
-### Carlos — investigación (mientras Sebastián integra)
-
-Cada investigación es un archivo en `docs/investigacion/` que termina con **"Propuesta concreta"**: qué cambiar en
-código o en `config/`, con números. Rama `docs/investigacion-<tema>`. Si propone código del motor, lo deja como
-tarea nueva en esta tabla para quien sea su dueño.
-
-| # | Tema | Estado | Qué responder |
+| ID | Bloque | Rama | Qué entregar |
 | --- | --- | --- | --- |
-| I1 | Costes reales IBKR | ⬜ | Comisiones, spreads típicos y slippage por mercado (acciones EE. UU., ETF, cripto, futuros de índices) → valores para `config/risk_limits.example.yaml` |
-| I2 | Datos sin sesgo de supervivencia | ⬜ | Fuentes (gratis y de pago) con empresas deslistadas y ajustes corporativos point-in-time; recomendación con coste |
-| I3 | Parámetros de las 3 ★ | ⬜ | Qué dice la evidencia académica sobre medias, RSI/Bollinger y momentum relativo; rangos razonables (mesetas, no picos) |
-| I4 | Fichas de las estrategias 4–12 | ⬜ | Una ficha por estrategia: lógica, datos que necesita, régimen, evidencia, riesgos. Base para la fase 5 |
-| I5 | Noticias y sentimiento | ⬜ | Fuentes de noticias/sentimiento/put-call accesibles por API, coste y cómo usarlas solo para ajustar riesgo |
+| S5 | `engine/` integración | `feat/integracion` | `engine/runner.py`: en cada paso de tiempo `now`: `broker.fills(now)` → `broker.configure(...)` con capital y `KillSwitch` → `broker.state(now)` → para cada activo: `PointInTimeReader(adjusted=True)` → estrategias → `Director` → `RiskGate` → `broker.submit` → `Journal` (mismo código con `SimBroker` e `IbkrBroker`). Acciones corporativas: la fuente en memoria de `data/` hasta que I2 proponga una real. `engine/journal.py`: diario en DuckDB/JSON. `engine/backtest.py`: `python -m engine.backtest --desde 2015-01-01` lanza un backtest completo y muestra el informe de `validation/`. Guarda el kill-switch entre reinicios. Test de punta a punta con datos sintéticos |
+| S6 | `product_api/` API local | `feat/api` | FastAPI: estado de la cuenta, posiciones, diario, estrategias, lanzar backtest, capital asignado, modo (simulación / semiautomático / automático) y kill-switch. Tests con el cliente de pruebas de FastAPI |
+| S7 | `app/` escritorio | `feat/app` | Tauri + React con las pantallas de ARQUITECTURA (primero Panel principal, Diario y Ajustes con kill-switch) y notificaciones nativas, conectada a `product_api/` |
+
+### Carlos — investigación
+
+Un archivo por tema en `docs/investigacion/<ID>_<tema>.md` que termina con **"Propuesta concreta"** (qué cambiar en
+código o en `config/`, con números y fuentes). Rama `docs/investigacion-<ID>`. Al terminar, igual que un bloque:
+`docs/hechos/<ID>.md` + PR. Si propone código del motor, lo deja como bloque nuevo en esta tabla para su dueño.
+
+| ID | Tema | Rama | Qué responder |
+| --- | --- | --- | --- |
+| I1 | Costes reales IBKR | `docs/investigacion-I1` | Comisiones, spreads y slippage por mercado → valores para la sección `costs` de `config/risk_limits.example.yaml` |
+| I2 | Datos sin sesgo de supervivencia | `docs/investigacion-I2` | Fuentes con empresas deslistadas y ajustes corporativos point-in-time; recomendación con coste |
+| I3 | Parámetros de las 3 ★ | `docs/investigacion-I3` | Evidencia académica sobre medias, RSI/Bollinger y momentum relativo; rangos razonables (mesetas, no picos) |
+| I4 | Fichas de las estrategias 4–12 | `docs/investigacion-I4` | Una ficha por estrategia: lógica, datos, régimen, evidencia, riesgos |
+| I5 | Noticias y sentimiento | `docs/investigacion-I5` | Fuentes por API, coste y cómo usarlas solo para ajustar riesgo |
 
 ## Decisiones que solo podéis tomar vosotros (bloquean valores, no código)
 
-- **Capital orientativo y pérdida máxima aceptable.** Hasta entonces, `risk/` usa los valores provisionales de `config/risk_limits.example.yaml`.
+- **Capital orientativo y pérdida máxima aceptable** → hoy valores provisionales en `config/risk_limits.example.yaml`.
+- **¿Se permiten cortos?** Hoy `allow_short: false` (las estrategias pueden votar SHORT, pero `risk/` no abre cortos).
 - ¿Kraken para más cripto? Proveedor de nube para la fase final.
 
 ## Notas
 
-- La rama `claude/project-thread-qrjchg` (otra versión de `data/` con pandas) **no se usa**; queda solo como referencia para C1/I2.
+- Las fases de `docs/ARQUITECTURA.md` son la hoja de ruta del producto; el orden de trabajo es el de este archivo.
+- La rama `claude/project-thread-qrjchg` (otra versión de `data/` con pandas) **no se usa**; solo referencia para C3/I2.
 - Lo que no está en esta tabla no se hace sin que Carlos o Sebastián lo pidan.

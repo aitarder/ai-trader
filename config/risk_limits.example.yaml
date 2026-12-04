@@ -1,9 +1,22 @@
-# Límites de riesgo de ejemplo. Copiar a config/risk_limits.yaml y ajustar.
-# PENDIENTE: valores definitivos cuando el equipo fije capital orientativo y pérdida máxima aceptable.
-allocated_capital: 10000        # capital asignado con el que opera el sistema (no el saldo de la cuenta)
-risk_per_trade: 0.005           # fracción del capital arriesgada por operación (0,5 %)
-max_daily_loss: 0.02            # pérdida diaria máxima antes de parar (2 %)
-max_total_drawdown: 0.10        # drawdown total que dispara el kill-switch (10 %)
-max_exposure_per_asset: 0.20
-max_gross_exposure: 1.0
-max_correlated_exposure: 0.40
+# Límites de riesgo y costes. Copiar a config/risk_limits.yaml para cambiarlos.
+# PROVISIONAL: los límites, hasta que Carlos y Sebastián fijen capital y pérdida máxima;
+# los costes, hasta la investigación I1 (costes reales IBKR).
+
+allocated_capital: 10000        # solo valor inicial del simulador; en marcha manda PortfolioState.allocated_capital
+risk_per_trade: 0.005           # máximo a perder por operación si salta el stop (0,5 % del capital asignado)
+max_daily_loss: 0.02            # pérdida diaria que bloquea nuevas entradas (2 %)
+max_total_drawdown: 0.10        # drawdown que activa el kill-switch (10 %)
+max_exposure_per_asset: 0.20    # valor de una posición / capital asignado
+max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado (máximo 1: sin apalancamiento)
+allow_short: false              # decisión pendiente; mientras sea false, una propuesta SHORT se bloquea
+
+# Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
+# O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
+# Futuros: el multiplicador del contrato no se modela todavía.
+costs:
+  stock:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0005, slippage: 0.0005}
+  etf:    {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0005}
+  crypto: {commission_rate: 0.0018, commission_min: 1.75, half_spread: 0.0010, slippage: 0.0010}
+  future: {commission_per_unit: 0.85, commission_min: 0.85, half_spread: 0.0002, slippage: 0.0003}
+  forex:  {commission_rate: 0.00002, commission_min: 2.0, half_spread: 0.0001, slippage: 0.0001}
+  index:  {commission_rate: 0.0005, commission_min: 1.0, half_spread: 0.0005, slippage: 0.0005}

@@ -27,7 +27,12 @@ from core.contracts import (
 
 
 class BarReader(Protocol):
-    """data/ — ya implementado por ``data.store.PointInTimeReader``."""
+    """data/ — ya implementado por ``data.store.PointInTimeReader``.
+
+    Devuelve las ``count`` últimas velas conocidas en ``as_of``, en orden ASCENDENTE de fecha (la última = la más
+    reciente). Las clases que necesiten velas de otros activos (momentum, director) reciben un ``BarReader`` en su
+    constructor.
+    """
 
     def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]: ...
 
@@ -39,7 +44,11 @@ class EventSource(Protocol):
 
 
 class Director(Protocol):
-    """portfolio/ — convierte los votos en una propuesta (o ninguna) usando ML + Monte Carlo."""
+    """portfolio/ — convierte los votos en una propuesta (o ninguna) usando ML + Monte Carlo.
+
+    Recibe un ``BarReader`` en el constructor para leer precios. Con posición abierta, propone ``Direction.FLAT``
+    si la votación se vuelve en contra; si no hay nada que hacer, devuelve ``None``.
+    """
 
     def propose(
         self,
@@ -52,17 +61,43 @@ class Director(Protocol):
 
 
 class RiskGate(Protocol):
-    """risk/ — determinista: aprueba, reduce o bloquea. Precio de referencia = último cierre conocido."""
+    """risk/ — determinista: aprueba, reduce o bloquea. ``price`` = último cierre conocido del activo.
+
+    Reglas completas en el docstring de ``core.contracts.RiskVerdict``.
+    """
 
     def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict: ...
 
 
-class Broker(Protocol):
-    """execution/ (IBKR) y backtest_and_sim/ (simulador) implementan exactamente esto."""
+class CostEstimator(Protocol):
+    """Costes de una operación. Lo implementa ``risk.costs.CostModel`` (S1); portfolio/ y el simulador dependen
+    solo de esta interfaz (en sus tests, un objeto falso)."""
 
-    def submit(self, verdict: RiskVerdict, now: datetime) -> Fill | None: ...
+    def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+        """Coste total (comisión + spread + slippage) en la moneda del activo para ``|quantity|`` unidades."""
+        ...
+
+
+class Broker(Protocol):
+    """execution/ (IBKR) y backtest_and_sim/ (simulador) implementan exactamente esto.
+
+    - ``submit`` NO ejecuta: deja la orden pendiente (simulador) o la envía (IBKR) y no devuelve nada.
+    - ``fills(now)`` devuelve las ejecuciones ocurridas desde la última llamada. El simulador ejecuta cada orden
+      pendiente en la APERTURA de la primera vela con ``timestamp`` posterior al envío y ``available_at <= now``.
+    - ``Fill.price`` = precio de ejecución bruto; ``Fill.costs`` = ``CostEstimator.estimate`` aparte (no se cuentan
+      dos veces). ``Fill.filled_at`` = ``timestamp`` de la vela de ejecución.
+    - El sentido sale de ``verdict.proposal.direction``; FLAT cierra toda la posición. BLOCK no hace nada.
+    - ``configure`` lo llama el motor (S5) para fijar capital asignado y copia del kill-switch, que ``state`` devuelve.
+    - "Equity de inicio de día" = equity al primer ``state`` de cada día UTC.
+    """
+
+    def submit(self, verdict: RiskVerdict, now: datetime) -> None: ...
+
+    def fills(self, now: datetime) -> list[Fill]: ...
 
     def state(self, now: datetime) -> PortfolioState: ...
+
+    def configure(self, *, allocated_capital: float, kill_switch_active: bool) -> None: ...
 
 
 class Journal(Protocol):

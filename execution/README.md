@@ -1,6 +1,6 @@
 # `execution/`
 
-**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 1
+**Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S4 (ver `docs/TAREAS.md`)
 
 Conexión con IBKR (Kraken opcional), estado de órdenes y reconciliación.
 

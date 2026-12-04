@@ -1,6 +1,6 @@
 # `product_api/`
 
-**Dueño:** Sebastián · **Revisor:** Carlos · **Fase:** 2
+**Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S6 (ver `docs/TAREAS.md`)
 
 API local (FastAPI) entre motor y app.
 
