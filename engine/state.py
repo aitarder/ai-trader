@@ -51,6 +51,7 @@ class PendingOrder:
     quantity: float  # sin signo, como ``RiskVerdict.approved_quantity``
     price: float  # último cierre al enviarla (para proyectar la exposición)
     stop_distance: float
+    costs: float = 0.0  # costes estimados por risk/ (el estado proyectado los descuenta del cash)
 
 
 @dataclass
@@ -81,6 +82,7 @@ class EngineState:
                     "quantity": p.quantity,
                     "price": p.price,
                     "stop_distance": p.stop_distance,
+                    "costs": p.costs,
                 }
                 for i, p in self.pending.items()
             ],
@@ -108,6 +110,7 @@ class EngineState:
                     quantity=float(e["quantity"]),
                     price=float(e["price"]),
                     stop_distance=float(e["stop_distance"]),
+                    costs=float(e.get("costs", 0.0)),
                 )
                 for e in data["pending"]
             },

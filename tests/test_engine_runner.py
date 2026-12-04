@@ -195,7 +195,10 @@ def test_exposicion_proyectada_con_dos_compras_en_el_mismo_paso() -> None:
     assert qty == [100.0, 0.0] and decisions == [RiskDecision.REDUCE, RiskDecision.BLOCK]
     seen_by_bbb = w.risk.calls[1][1]
     assert seen_by_bbb.positions[0].instrument == AAA and seen_by_bbb.positions[0].quantity == 100
-    assert seen_by_bbb.cash == pytest.approx(0.0) and seen_by_bbb.equity == pytest.approx(10_000.0)
+    first_costs = w.journal.decisions[0].verdict.estimated_costs
+    assert first_costs > 0
+    # el cash proyectado descuenta también los costes estimados de la compra pendiente
+    assert seen_by_bbb.cash == pytest.approx(-first_costs) and seen_by_bbb.equity == pytest.approx(10_000.0)
 
 
 def test_stop_por_cierre_cierra_en_la_apertura_siguiente() -> None:
@@ -452,3 +455,14 @@ def test_orden_que_el_broker_ya_no_tiene_se_suelta_y_se_vuelve_a_decidir() -> No
     assert len(broker.submitted) == 2  # se vuelve a decidir con la vela 3
     w.engine.step(avail(4))
     assert len(w.journal.fills) == 1 and AAA in w.engine.stops
+
+
+def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
+    from engine.state import EngineState, PendingOrder
+
+    order = PendingOrder(day(1), Direction.LONG, 10, 100.0, 0.02, costs=3.5)
+    state = EngineState(allocated_capital=1_000, pending={AAA: order})
+    data = state.to_dict()
+    assert EngineState.from_dict(data).pending[AAA].costs == 3.5
+    del data["pending"][0]["costs"]  # estado guardado por una versión anterior
+    assert EngineState.from_dict(data).pending[AAA].costs == 0.0

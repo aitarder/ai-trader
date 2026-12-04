@@ -177,12 +177,23 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
+        # Sin apalancamiento de verdad: los topes se miden sobre el capital asignado y, tras pérdidas, la equity
+        # queda por debajo y dejarían operar con dinero que no hay. Condición: Σ|posiciones| + la nueva + sus costes
+        # <= equity, o sea, valor nuevo <= cash − 2 × valor de los cortos (el cobro de un corto no es dinero libre).
+        # Se usa el estado proyectado, que ya descuenta las órdenes pendientes y sus costes.
+        free = self._free_cash(state)
+        cash_room = self._cash_room(proposal.instrument, free, price)
+        if quantity > cash_room + EPS:
+            checks["gross_exposure"] = True
+            quantity = cash_room
+            limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
+
         approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
             if quantity <= EPS:
                 reason = f"sin margen de exposición en {proposal.instrument.symbol}: la cantidad aprobada es 0"
             else:
-                room = max(0.0, min(asset_room, gross_room))
+                room = max(0.0, min(asset_room, gross_room, cash_room * price))
                 reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada", price, room)
             return self._block(proposal, [*limited_by, reason], checks)
 
@@ -232,6 +243,19 @@ class RiskEngine:
                 f"{exposure_room:.2f}"
             )
         return reason
+
+    @staticmethod
+    def _free_cash(state: PortfolioState) -> float:
+        """Cash que se puede gastar sin apalancarse: el cobro de los cortos está comprometido para recomprarlos."""
+        shorts = sum(-p.quantity * p.last_price for p in state.positions if p.quantity < 0)
+        return state.cash - 2 * shorts
+
+    def _cash_room(self, instrument: Instrument, cash: float, price: float) -> float:
+        """Unidades que se pueden pagar con ``cash`` incluyendo costes (estimados por lo alto)."""
+        if cash <= 0:
+            return 0.0
+        upper = cash / price
+        return max(0.0, (cash - self.costs.estimate(instrument, upper, price)) / price)
 
     @staticmethod
     def _block(proposal: TradeProposal, reasons: list[str], checks: dict[str, bool]) -> RiskVerdict:
