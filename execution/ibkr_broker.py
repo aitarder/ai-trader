@@ -315,10 +315,14 @@ class IbkrBroker:
         _require_utc(now)
         self._ensure_ready(now)
         self._sync(now)
-        out = sorted(self._ledger.outbox, key=lambda f: f.filled_at)
-        self._ledger.outbox.clear()
+        # Solo las ejecuciones con hora <= ``now``: ``_sync`` lee de IBKR todo lo ocurrido hasta este instante real,
+        # que ya es posterior a ``now`` (una orden puede ejecutarse mientras corre el paso, o el reloj del servidor
+        # ir unos milisegundos por delante). El motor rechaza un Fill futuro con LookAheadError y, si ya se hubiera
+        # sacado del outbox, se perdería para siempre (sin diario y sin stop). Las demás esperan al siguiente paso.
+        ready = sorted((f for f in self._ledger.outbox if f.filled_at <= now), key=lambda f: f.filled_at)
+        self._ledger.outbox = [f for f in self._ledger.outbox if f.filled_at > now]
         self._save()
-        return out
+        return ready
 
     def state(self, now: datetime) -> PortfolioState:
         _require_utc(now)
@@ -378,9 +382,13 @@ class IbkrBroker:
         return [o for o in self._ledger.orders.values() if not o.status.is_terminal]
 
     def pending_instruments(self) -> frozenset[Instrument]:
-        """Activos con alguna orden viva en IBKR. Una cancelada o rechazada deja de contar: así el motor sabe que
-        no llegará su ``Fill`` y puede volver a decidir sobre el activo."""
-        return frozenset(o.instrument for o in self.open_orders())
+        """Activos con alguna orden viva en IBKR o con una ejecución que ``fills`` aún no ha entregado (esperando
+        su comisión, o con hora posterior al ``now`` del último paso). Una cancelada o rechazada sin ejecuciones
+        deja de contar: así el motor sabe que no llegará su ``Fill`` y puede volver a decidir sobre el activo; y
+        mientras quede un ``Fill`` por llegar, el motor no da la orden por perdida."""
+        undelivered = [f.instrument for f in self._ledger.outbox]
+        undelivered += [p.instrument for p in self._ledger.awaiting_commission.values()]
+        return frozenset([*(o.instrument for o in self.open_orders()), *undelivered])
 
     def connect(self, now: datetime) -> None:
         """Conecta, comprueba que la cuenta es paper y reconcilia. Lo hacen solas las demás llamadas."""
