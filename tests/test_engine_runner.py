@@ -632,3 +632,22 @@ def test_estado_con_equity_nan_para_el_motor_en_vez_de_esconder_el_drawdown() ->
     with pytest.raises(RuntimeError, match="no finito"):
         w.engine.step(avail(1))
     assert any("no finito" in n.message for n in w.journal.notes)
+
+
+def test_capital_infinito_o_nan_desde_la_app_se_rechaza() -> None:
+    """Revisión adversarial: el capital también llega sin pasar por YAML (la app llama a ``set_allocated_capital``).
+    ``inf > 0`` es verdadero: sin comprobar que es finito, un capital infinito desactivaba los topes de exposición
+    sobre el capital asignado y quedaba guardado en disco."""
+    from backtest_and_sim.sim_broker import SimBroker
+
+    w = World({AAA: [100.0] * 5})
+    for bad in (float("inf"), float("nan"), -1.0):
+        with pytest.raises(ValueError):
+            w.engine.set_allocated_capital(bad, avail(0))
+    assert w.engine.allocated_capital == 10_000.0
+    sim = SimBroker(w.reader, FakeCosts(), initial_cash=1_000.0)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            sim.configure(allocated_capital=bad, kill_switch_active=False)
+        with pytest.raises(ValueError):
+            SimBroker(w.reader, FakeCosts(), initial_cash=bad)
