@@ -6,7 +6,10 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   nada. BLOCK no hace nada. FLAT cierra la posición que tiene el libro (si no hay, no hace nada). Abrir en contra
   de una posición, una orden con otra aún viva en el mismo activo o una entrada con el sistema detenido se
   ignoran con aviso en el log (el riesgo ya debería haberlas bloqueado: esto es una segunda barrera).
-- ``fills(now)`` devuelve las ejecuciones de NUESTRAS órdenes desde la última llamada. ``Fill.price`` = precio
+- ``fills(now)`` devuelve las ejecuciones de NUESTRAS órdenes desde la última llamada con ``filled_at <= now``
+  (las posteriores esperan al siguiente ``fills``). El lote entregado queda en el libro hasta ``ack_fills`` (o la
+  siguiente llamada): si el proceso cae antes de que el motor lo apunte, se vuelve a entregar tras reiniciar.
+  ``Fill.price`` = precio
   real de IBKR (ya incluye spread y slippage reales) y ``Fill.costs`` = comisión real de IBKR; solo si no llega
   en ``commission_timeout_s`` se usa ``CostEstimator.estimate``. Así no se cuentan costes dos veces.
   ``Fill.filled_at`` = hora real de la ejecución.
@@ -26,7 +29,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -110,7 +113,11 @@ class IbkrBroker:
         initial_cash: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         quantity_rules: QuantityRules | None = None,
+        universe: Sequence[Instrument] = (),
     ) -> None:
+        """``universe``: los activos del motor. Una posición que se adopta de IBKR (o que ya estaba en el libro)
+        toma de aquí su ``Instrument`` exacto: el contrato solo no distingue un ETF de una acción, y el motor y
+        ``risk/`` buscan las posiciones por ``Instrument``."""
         self._quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
         for asset_class in _WHOLE_UNIT_CLASSES:
             rules = [self._quantity_rules.rule_for_class(asset_class), *self._quantity_rules.symbol_rules(asset_class)]
@@ -124,6 +131,9 @@ class IbkrBroker:
         self._settings = settings if settings is not None else IbkrSettings.load()
         self._sleep = sleep
         self._ledger = Ledger.load(self._settings.ledger_path)
+        self._universe = {self._contract(i).key: i for i in universe}
+        for pos in self._ledger.positions.values():
+            pos.instrument = self._universe.get(pos.contract.key, pos.instrument)
         if self._ledger.cash is None:
             cash = initial_cash if initial_cash is not None else float(load_config("risk_limits")["allocated_capital"])
             if not (math.isfinite(cash) and cash > 0):
@@ -137,6 +147,7 @@ class IbkrBroker:
         self._ever_ready = False
         self._mismatch_strikes = 0
         self._foreign_execs: set[str] = set()
+        self._redelivered = False  # el lote sin confirmar de un proceso anterior ya se volvió a entregar
         self.last_reconciliation: ReconciliationReport | None = None
 
     # --- Broker -------------------------------------------------------------------------------------------
@@ -303,13 +314,24 @@ class IbkrBroker:
                     self._request_cancel(order, why)
         for key, instrument in list(self._ledger.pending_flats.items()):
             live = self._live_orders(key)
+            if any(o.is_exit for o in live):  # el cierre ya está en IBKR (enviado antes de un corte)
+                del self._ledger.pending_flats[key]
+                self._save()
+                continue
             if live:
                 for order in live:  # reintenta si la petición anterior falló (no repite si ya se pidió)
                     self._request_cancel(order, "anulada por un FLAT")
                 continue
+            # El FLAT sigue pendiente hasta que el cierre se envía de verdad: "un FLAT nunca se descarta".
+            try:
+                self._send_close(instrument, self._contract(instrument), now, None)
+            except BrokerConnectionError:
+                raise  # sigue pendiente: al reconectar, la orden se marca perdida y se vuelve a intentar
+            except BrokerError as exc:
+                log.error("cierre de %s no enviado; se reintenta en la siguiente sincronización: %s", key, exc)
+                continue
             del self._ledger.pending_flats[key]
             self._save()
-            self._send_close(instrument, self._contract(instrument), now, None)
 
     def fills(self, now: datetime) -> list[Fill]:
         _require_utc(now)
@@ -321,8 +343,20 @@ class IbkrBroker:
         # sacado del outbox, se perdería para siempre (sin diario y sin stop). Las demás esperan al siguiente paso.
         ready = sorted((f for f in self._ledger.outbox if f.filled_at <= now), key=lambda f: f.filled_at)
         self._ledger.outbox = [f for f in self._ledger.outbox if f.filled_at > now]
+        if not self._redelivered:
+            # Primera llamada de este proceso: el lote que el anterior entregó y no llegó a confirmar se repite
+            # (el motor descarta lo que ya había apuntado). Después, cada llamada confirma la anterior.
+            self._redelivered = True
+            ready = sorted([*self._ledger.inflight, *ready], key=lambda f: f.filled_at)
+        self._ledger.inflight = list(ready)
         self._save()
         return ready
+
+    def ack_fills(self) -> None:
+        """El motor ya apuntó (y guardó) el último lote de ``fills``: no hace falta repetirlo tras un reinicio."""
+        if self._ledger.inflight:
+            self._ledger.inflight = []
+            self._save()
 
     def state(self, now: datetime) -> PortfolioState:
         _require_utc(now)
@@ -388,6 +422,7 @@ class IbkrBroker:
         mientras quede un ``Fill`` por llegar, el motor no da la orden por perdida."""
         undelivered = [f.instrument for f in self._ledger.outbox]
         undelivered += [p.instrument for p in self._ledger.awaiting_commission.values()]
+        undelivered += list(self._ledger.pending_flats.values())  # FLAT esperando a que se anulen las entradas
         return frozenset([*(o.instrument for o in self.open_orders()), *undelivered])
 
     def connect(self, now: datetime) -> None:
@@ -510,7 +545,10 @@ class IbkrBroker:
                 continue
             record.order_id = update.order_id
             record.filled = update.filled
-            if record.status.is_terminal or update.status is record.status:
+            # Solo FILLED y CANCELLED son definitivos. REJECTED (un "Inactive" de IBKR o un envío que falló aquí) y
+            # LOST pueden reabrirse si IBKR informa luego de que la orden está viva: tratarla como muerta dejaría
+            # enviar otra entrada en el mismo activo.
+            if record.status in (OrderStatus.FILLED, OrderStatus.CANCELLED) or update.status is record.status:
                 continue
             record.status = update.status
             if update.status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
@@ -571,12 +609,7 @@ class IbkrBroker:
             ledger.seen_exec_ids.add(exec_id)
             return
         record = ledger.orders.get(execution.order_ref)
-        if record is not None:
-            instrument = record.instrument
-        elif execution.contract.key in ledger.positions:
-            instrument = ledger.positions[execution.contract.key].instrument
-        else:
-            instrument = contract_to_instrument(execution.contract)
+        instrument = record.instrument if record is not None else self._instrument_for(execution.contract)
         signed = execution.shares if execution.side is OrderAction.BUY else -execution.shares
         ledger.apply_trade(instrument, execution.contract, signed, execution.price, self._settings.quantity_tolerance)
         ledger.seen_exec_ids.add(exec_id)
@@ -647,16 +680,19 @@ class IbkrBroker:
                 instrument, contract = mine.instrument, mine.contract
             else:
                 assert theirs is not None
-                instrument, contract = contract_to_instrument(theirs.contract), theirs.contract
-            avg = theirs.avg_cost if theirs is not None else (mine.avg_price if mine is not None else 0.0)
+                instrument, contract = self._instrument_for(theirs.contract), theirs.contract
+            # Sin posición en IBKR (cierre manual): 0 → ``_adopt`` usa el último precio, no el coste medio (que
+            # movería el cash como si se hubiera vendido a ese coste y falsearía equity y drawdown).
+            avg = theirs.avg_cost if theirs is not None else 0.0
             mismatches.append(PositionMismatch(key, instrument, contract, ledger_qty, broker_qty, avg))
         report = ReconciliationReport(now, self._account, tuple(mismatches))
         self.last_reconciliation = report
         return report
 
     def _runtime_reconcile(self, now: datetime) -> None:
-        """En marcha: solo sin órdenes vivas ni comisiones pendientes (si no, hay carreras normales entre
-        posiciones y ejecuciones). Un descuadre debe repetirse dos veces seguidas para detener el sistema."""
+        """En marcha: solo sin órdenes vivas (si no, hay carreras normales entre posiciones y ejecuciones; una
+        ejecución esperando su comisión ya está aplicada a la posición). Un descuadre debe repetirse dos veces
+        seguidas para detener el sistema."""
         if self._ledger.halted_reason is not None or self.open_orders():
             return
         report = self._reconcile(now)
@@ -694,6 +730,20 @@ class IbkrBroker:
         if pos is not None:
             return pos.last_price
         raise BrokerError(f"sin precio para {contract.key}")
+
+    def _instrument_for(self, contract: ContractSpec) -> Instrument:
+        """``Instrument`` de un contrato: el del universo, el de la posición o la última orden del libro en ese
+        contrato y, si no hay ninguno, el que se deduce del contrato."""
+        known = self._universe.get(contract.key)
+        if known is not None:
+            return known
+        pos = self._ledger.positions.get(contract.key)
+        if pos is not None:
+            return pos.instrument
+        for order in reversed(list(self._ledger.orders.values())):
+            if order.contract.key == contract.key:
+                return order.instrument
+        return contract_to_instrument(contract)
 
     def _contract(self, instrument: Instrument) -> ContractSpec:
         s = self._settings
