@@ -82,7 +82,8 @@ class Broker(Protocol):
     """execution/ (IBKR) y backtest_and_sim/ (simulador) implementan exactamente esto.
 
     - ``submit`` NO ejecuta: deja la orden pendiente (simulador) o la envía (IBKR) y no devuelve nada.
-    - ``fills(now)`` devuelve las ejecuciones ocurridas desde la última llamada. El simulador ejecuta cada orden
+    - ``fills(now)`` devuelve las ejecuciones ocurridas desde la última llamada con ``filled_at <= now`` (las
+      posteriores esperan a la siguiente llamada: el motor rechaza un ``Fill`` futuro). El simulador ejecuta cada orden
       pendiente en la APERTURA de la primera vela con ``timestamp`` posterior al envío y ``available_at <= now``.
     - ``Fill.price`` = precio de ejecución bruto; ``Fill.costs`` = ``CostEstimator.estimate`` aparte (no se cuentan
       dos veces). ``Fill.filled_at`` = ``timestamp`` de la vela de ejecución.
