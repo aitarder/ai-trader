@@ -132,7 +132,7 @@ Conclusión: **ventana y umbral van juntos**. Con 50 velas, 0,5 solo lo alcanza 
 - `fast_ma`: 10–50 velas. Mantener **20**. Con medias de 1 a 5 (las de BLL) se opera mucho más.
 - `donchian_window`: solo cambia la `confidence`; conviene que mida un horizonte parecido al de la media lenta.
   Propongo **50** (entre el 55 de las Tortugas y el 50 de BLL); rango 20–100.
-- `min_gap`: BLL usó 0 y 1 %. En la simulación, pasar de 0,2 % a 1 % solo quita ~10 % de entradas: **poco
+- `min_gap`: BLL usó 0 y 1 %. En la simulación, pasar de 0,2 % a 1 % solo quita ~10 % de entradas (estimación aparte: el script del anexo fija `min_gap` = 0,002): **poco
   sensible**. Mantener **0,002** y probar 0 / 0,005 / 0,01.
 - `full_gap`: solo escala `strength`; no hay literatura. Mantener 0,05. Nota: una separación del 5 % no significa lo
   mismo en un bono que en bitcoin; ver "Bloques propuestos" (normalizar por volatilidad, como hace MOP con su
@@ -261,7 +261,7 @@ resultado se hunde en ellos, la meseta es estrecha). Las ventanas se redondean a
 | momentum_v1 | `skip` | 21 | **21** | ±20 % (17–25) | 5 | AMP (1 mes); JT (1 semana) |
 | momentum_v1 | `top_fraction` / `bottom_fraction` | 0,3 | **0,3** | ±20 % (0,24–0,36) | — | AMP (tercios) |
 | momentum_v1 | `min_universe` / `full_universe` | 3 / 10 | **3 / 10** | **fuera de la rejilla** | — | No son parámetros de ventaja |
-| momentum_v1 (cripto) | `lookback` / `skip` | — | **21 / 0** (velas diarias) | ±20 % | 7, 28 | Liu, Tsyvinski y Wu (1–4 semanas) |
+| momentum_v1 (cripto) | `lookback` / `skip` | — | **21 / 0** (velas diarias) | ±20 % solo `lookback` (17–25); `skip` fijo en 0 (fuera de la rejilla) | 7, 28 | Liu, Tsyvinski y Wu (1–4 semanas) |
 
 Además:
 - **Reversión solo en ETF y acciones grandes** hasta que se demuestre ventaja neta (NMV, de Groot, costes de I1).
@@ -271,13 +271,13 @@ Además:
 
 ## Bloques propuestos
 
-(Para que el coordinador los pase a `docs/TAREAS.md`; IDs sugeridos.)
+(Para que el coordinador los pase a `docs/TAREAS.md`; IDs de `docs/TAREAS.md`, Etapa 2b.)
 
-| ID sugerido | Dueño | Rama | Qué entregar |
+| ID | Dueño | Rama | Qué entregar |
 | --- | --- | --- | --- |
-| C7 | Carlos (`strategies/`) | `feat/estrategias-v2` | Nuevas versiones sin tocar las v1 (para que los backtests de v1 sigan siendo reproducibles): (a) **parámetros por clase de activo** en `config/strategies.example.yaml` (p. ej. `momentum_v1.crypto: {lookback: 21, skip: 0}`), leídos según `Instrument.asset_class`; (b) **histéresis** en `momentum_v2`: entrar en el `top_fraction` y seguir votando LONG hasta salir de un `hold_fraction` más amplio (p. ej. 0,5), según Novy-Marx y Velikov; (c) `trend_v2` con la separación de medias **dividida por la volatilidad** (ATR o desviación de retornos) en vez de `full_gap` fijo. Tests con velas sintéticas |
-| C6 (ampliación) | Carlos (`validation/`) | `feat/validation-avanzado` | En `parameter_plateau`: pasos **absolutos** por parámetro (para `min_gap` y umbrales de RSI), parámetros **en espejo** (`rsi_overbought = 100 − rsi_oversold`) y lista de parámetros excluidos (`min_universe`, `full_universe`); añadir el nº de operaciones de cada variante al resultado |
-| S9 | Sebastián (`portfolio/`) | `feat/salida-por-horizonte` | Salida por tiempo: si una posición supera k × el horizonte de las señales con que se abrió (p. ej. 2 × 5 velas para SHORT) y esas estrategias ya votan FLAT, proponer FLAT. Parámetro en `config/portfolio.example.yaml`. Tests |
+| C8 | Carlos (`strategies/`) | `feat/estrategias-v2` | Nuevas versiones sin tocar las v1 (para que los backtests de v1 sigan siendo reproducibles): (a) **parámetros por clase de activo** en `config/strategies.example.yaml` (p. ej. `momentum_v1.crypto: {lookback: 21, skip: 0}`), leídos según `Instrument.asset_class`; (b) **histéresis** en `momentum_v2`: entrar en el `top_fraction` y seguir votando LONG hasta salir de un `hold_fraction` más amplio (p. ej. 0,5), según Novy-Marx y Velikov; (c) `trend_v2` con la separación de medias **dividida por la volatilidad** (ATR o desviación de retornos) en vez de `full_gap` fijo. Tests con velas sintéticas |
+| C7 | Carlos (`validation/`) | `feat/validation-rejilla` | En `parameter_plateau`: pasos **absolutos** por parámetro (para `min_gap` y umbrales de RSI), parámetros **en espejo** (`rsi_overbought = 100 − rsi_oversold`) y lista de parámetros excluidos (`min_universe`, `full_universe`); añadir el nº de operaciones de cada variante al resultado |
+| S9 | Sebastián (`portfolio/`) | `feat/director-v2` | Salida por tiempo: si una posición supera k × el horizonte de las señales con que se abrió (p. ej. 2 × 5 velas para SHORT) y esas estrategias ya votan FLAT, proponer FLAT. Parámetro en `config/portfolio.example.yaml`. Tests |
 
 ## Fuentes
 
@@ -287,7 +287,7 @@ Además:
 - Jegadeesh y Titman (2001), *Profitability of Momentum Strategies* (NBER w7159):
   https://www.nber.org/system/files/working_papers/w7159/w7159.pdf
 - Moskowitz, Ooi y Pedersen (2012), *Time Series Momentum*, Journal of Financial Economics:
-  https://fairmodel.econ.yale.edu/ec439/jpde.pdf · https://econpapers.repec.org/RePEc:eee:jfinec:v:104:y:2012:i:2:p:228-250
+  https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2089463 · https://econpapers.repec.org/RePEc:eee:jfinec:v:104:y:2012:i:2:p:228-250
 - Hurst, Ooi y Pedersen (2017), *A Century of Evidence on Trend-Following Investing*:
   https://www.aqr.com/insights/research/journal-article/a-century-of-evidence-on-trend-following-investing ·
   resumen (67 mercados, 1880–2016, señales de 1/3/12 meses):
@@ -326,7 +326,7 @@ Además:
 - Wong, Manzur y Chew (2003), *How Rewarding Is Technical Analysis? Evidence from Singapore*:
   https://ideas.repec.org/a/taf/apfiec/v13y2003i7p543-551.html
 - Lento, Gradojevic y Wright (2007), *Investment Information Content in Bollinger Bands?*:
-  https://informahealthcare.com/doi/abs/10.1080/17446540701206576
+  https://doi.org/10.1080/17446540701206576
 - RSI de Wilder (14 periodos, 70/30): https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-indicators/relative-strength-index-rsi
 - Reglas de Bollinger: https://www.bollingerbands.com/bollinger-band-rules · 1,9σ con 10 y 2,1σ con 50:
   https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/bollinger-bands ·
