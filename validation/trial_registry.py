@@ -255,10 +255,17 @@ class TrialRegistry:
                 if not line.strip():
                     continue
                 try:
-                    trials.append(_from_json(json.loads(line)))
-                except (ValueError, KeyError, TypeError) as exc:
+                    raw = json.loads(line, parse_constant=_reject_constant)
+                    if not isinstance(raw, dict):
+                        raise TypeError("la línea no es un objeto JSON")
+                    trials.append(_from_json(raw))
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     raise ValueError(f"{self._path}:{number}: línea de registro corrupta ({exc})") from exc
         return trials
+
+
+def _reject_constant(token: str) -> float:
+    raise ValueError(f"valor no finito {token} en el registro")
 
 
 def _finite_or_none(value: float) -> float | None:
