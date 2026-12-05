@@ -556,20 +556,29 @@ def test_invariante_contable_con_operaciones_aleatorias() -> None:
             price = close
         data[inst] = series(inst, rows)
     broker, _, _ = make(data, FakeCosts(rate=0.0007, fixed=0.3))
+    submitted: dict[Instrument, datetime] = {}
 
     for i in range(120):
         now = at(i)
-        broker.fills(now)
+        new_fills = broker.fills(now)
+        # nunca se ejecuta en una vela que no fuera estrictamente posterior al envío ni futura
+        assert all(submitted[f.instrument] < f.filled_at <= now for f in new_fills)
         state = broker.state(now)
         held = {p.instrument: p for p in state.positions}
         for inst in instruments:
             roll = rng.random()
             if inst in held and roll < 0.2:
+                before = broker.pending_orders
                 broker.submit(verdict(inst, Direction.FLAT, abs(held[inst].quantity)), now)
+                if broker.pending_orders != before:  # aceptada (no ignorada por duplicada)
+                    submitted[inst] = now
             elif inst not in held and roll < 0.3:
                 qty = round(rng.uniform(0.1, 5), 3) if inst is BTC else float(rng.randint(1, 20))
                 side = Direction.LONG if rng.random() < 0.6 else Direction.SHORT
+                before = broker.pending_orders
                 broker.submit(verdict(inst, side, qty), now)
+                if broker.pending_orders != before:  # aceptada (no ignorada por duplicada)
+                    submitted[inst] = now
 
         # comprobación independiente a partir del historial de ejecuciones
         last = {inst: [b for b in data[inst] if b.available_at <= now][-1].close for inst in instruments}
@@ -581,8 +590,6 @@ def test_invariante_contable_con_operaciones_aleatorias() -> None:
             assert q == pytest.approx(net[inst], abs=1e-9)
         assert state.peak_equity >= state.equity
         assert state.peak_equity >= CASH
-        # nunca se ejecuta en una vela que no fuera estrictamente posterior al envío ni futura
-        assert all(f.filled_at <= now for f in broker.fill_history)
 
     assert len(broker.fill_history) > 30  # el test ejercitó de verdad la contabilidad
 
@@ -615,3 +622,59 @@ def test_con_point_in_time_reader_real() -> None:
     assert (fill.filled_at, fill.price) == (at(1), 101.0)
     (pos,) = broker.state(at(1) + timedelta(hours=1)).positions
     assert pos.last_price == 101.5
+
+
+# ---------------------------------------------------------------------------------------------- revisión
+
+
+def test_con_kill_switch_activo_submit_ignora_entradas_nuevas_pero_no_los_flat() -> None:
+    """Segunda barrera tras risk/ (como ``IbkrBroker``): con el kill-switch activo no entra nada nuevo."""
+    broker, _, _ = make()
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    broker.fills(at(1))
+    broker.configure(allocated_capital=CASH, kill_switch_active=True)
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(1))
+    broker.submit(verdict(MSFT, Direction.SHORT, 5), at(1))
+    assert broker.pending_orders == ()
+    broker.submit(verdict(AAPL, Direction.FLAT, 5), at(1))
+    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [f.quantity for f in broker.fills(at(2))] == [-5.0]
+
+
+def test_costes_no_finitos_lanzan_error_en_vez_de_envenenar_la_cuenta() -> None:
+    class NanCosts(FakeCosts):
+        def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+            return float("nan")
+
+    broker, _, _ = make(costs=NanCosts())
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    with pytest.raises(ValueError, match="no finitos"):
+        broker.fills(at(1))
+    assert broker.state(at(1)).cash == CASH
+
+
+def test_error_a_mitad_de_fills_no_pierde_ejecuciones_ni_ordenes() -> None:
+    """Si una ejecución falla, lo ya ejecutado se entrega en el siguiente ``fills`` y lo demás sigue pendiente."""
+
+    class FailOnce(FakeCosts):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = True
+
+        def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+            if instrument == MSFT and self.fail:
+                self.fail = False
+                raise ConnectionError("estimador caído")
+            return super().estimate(instrument, quantity, price)
+
+    data = {AAPL: AAPL_BARS, MSFT: series(MSFT, [(50.0, 50.0), (51.0, 51.0), (52.0, 52.0)])}
+    broker, _, _ = make(data, FailOnce())
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    broker.submit(verdict(MSFT, Direction.LONG, 2), at(0))
+    with pytest.raises(ConnectionError):
+        broker.fills(at(1))
+    assert [v.proposal.instrument for v in broker.pending_orders] == [MSFT]
+    fills = broker.fills(at(1))
+    assert [(f.instrument, f.quantity) for f in fills] == [(AAPL, 5.0), (MSFT, 2.0)]
+    assert broker.fills(at(1)) == []
+    assert len(broker.fill_history) == 2
