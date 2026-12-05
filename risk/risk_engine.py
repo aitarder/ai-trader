@@ -75,6 +75,20 @@ class RiskEngine:
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
 
+    def check_state(self, state: PortfolioState, now: datetime) -> None:
+        """Activa el kill-switch si el drawdown llega al máximo. El motor lo llama en CADA paso.
+
+        ``evaluate`` hace lo mismo, pero solo cuando hay una propuesta: sin esto, con el drawdown ya en el máximo
+        y ninguna señal nueva, el kill-switch seguiría apagado (la app y el diario lo mostrarían inactivo y las
+        entradas aún pendientes en el broker no se anularían).
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now debe llevar zona horaria (UTC)")
+        if _at_limit(state.drawdown, self.limits.max_total_drawdown):
+            self.kill_switch.activate(
+                f"drawdown {state.drawdown:.2%} >= máximo {self.limits.max_total_drawdown:.2%}", now
+            )
+
     def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict:
         """Veredicto para ``proposal`` con el estado ``state`` y el último cierre conocido ``price``."""
         if not price > 0 or not math.isfinite(price):
