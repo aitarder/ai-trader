@@ -58,6 +58,8 @@ class ValidationThresholds:
                     raise ValueError(f"thresholds.{f.name}: debe ser true o false")
             elif isinstance(value, bool) or not isinstance(value, int | float):
                 raise ValueError(f"thresholds.{f.name}: debe ser un número")
+            elif not math.isfinite(value):
+                raise ValueError(f"thresholds.{f.name}: debe ser un número finito")
             elif f.type == "int":
                 if value != int(value):
                     raise ValueError(f"thresholds.{f.name}: debe ser un entero")

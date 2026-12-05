@@ -295,3 +295,18 @@ def test_compute_metrics_flat_curve_without_trades_is_undefined() -> None:
     m = compute_metrics(curve([100.0] * 10), [], 365)
     assert math.isnan(m.sharpe) and math.isnan(m.sortino) and math.isnan(m.profit_factor)
     assert m.n_trades == 0 and m.max_drawdown == 0.0 and m.total_return == 0.0
+
+
+def test_cagr_of_short_curve_does_not_overflow() -> None:
+    hourly = curve([100, 110], step=timedelta(hours=1))  # +10 % en 1 hora → (1,1)^8766 no cabe en un float
+    assert cagr(hourly) == math.inf
+    assert compute_metrics(hourly, [], 252 * 7).cagr == math.inf
+    assert cagr(curve([100, 99], step=timedelta(hours=1))) == pytest.approx(0.99 ** (365.25 * 24) - 1)
+
+
+@pytest.mark.parametrize(("price", "costs"), [(math.nan, 0.0), (100.0, math.nan), (math.inf, 0.0)])
+def test_fill_with_non_finite_price_or_costs_is_rejected(price: float, costs: float) -> None:
+    """Revisión: ``Fill`` acepta NaN (``nan <= 0`` es falso); sin esta defensa la operación salía con P&L NaN."""
+    fills = [fill(10, 100.0), fill(-10, price, day=1, costs=costs)]
+    with pytest.raises(ValueError, match="no finitos"):
+        compute_metrics(curve([100, 101]), fills, 252)
