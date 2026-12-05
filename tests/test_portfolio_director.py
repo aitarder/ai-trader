@@ -560,3 +560,29 @@ def test_monte_carlo_seed_depends_on_asset_and_time_but_is_reproducible() -> Non
     seeds = {_path_seed(42, AAA, NOW), _path_seed(42, BBB, NOW), _path_seed(42, AAA, NOW + timedelta(days=1))}
     assert len(seeds) == 3 and _path_seed(43, AAA, NOW) not in seeds
     assert _path_seed(42, AAA, NOW) == 4100733442597595019  # fijo entre ejecuciones (no usa hash())
+
+
+# --- revisión de la auditoría: tope de riesgo por operación de risk/ ---------------------------------------------
+
+
+def test_costs_use_the_risk_per_trade_cap_of_risk() -> None:
+    """base_risk 2 % y risk_per_trade 0,5 %: risk/ recorta la fracción, así que el coste se estima sobre ese tamaño
+    (con comisión mínima, estimarlo sobre uno 4 veces mayor daba un coste porcentual demasiado bajo)."""
+    from core.config import load_config
+    from portfolio.params import params_from_dict
+
+    p = params_from_dict({**load_config("portfolio"), "base_risk": 0.02}, max_risk_per_trade=0.005)
+    costs = FakeCosts(0.0)
+    director = VotingDirector(bars_for(geometric(100.0, 0.0005, 300)), costs, p)
+    proposal = director.propose(AAA, all_long(), [], state(), NOW)
+    assert proposal is not None
+    _, qty, price = costs.calls[-1]
+    assert qty == math.floor(10_000 * 0.005 / proposal.stop_distance / price)
+    with pytest.raises(ValueError):
+        params_from_dict(load_config("portfolio"), max_risk_per_trade=0.0)
+
+
+def test_load_params_reads_risk_per_trade_from_risk_limits() -> None:
+    from core.config import load_config
+
+    assert load_params().max_risk_per_trade == load_config("risk_limits")["risk_per_trade"]

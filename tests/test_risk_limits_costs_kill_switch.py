@@ -122,3 +122,21 @@ def test_kill_switch_requires_reason_and_utc() -> None:
         KillSwitch().activate(" ", NOW)
     with pytest.raises(ValueError):
         KillSwitch().activate("x", NOW.replace(tzinfo=None))
+
+
+# ------------------------------------------------------------------ revisión de la auditoría
+
+
+@pytest.mark.parametrize("bad", ["false", "true", 1, 0, None])
+def test_kill_switch_from_dict_requires_a_real_bool(bad: Any) -> None:
+    """``"false"`` (texto) es verdadero en Python: antes activaba el kill-switch al leerlo de un JSON mal escrito."""
+    with pytest.raises(ValueError):
+        KillSwitch.from_dict({"active": bad, "reason": "", "activated_at": NOW.isoformat()})
+    assert not KillSwitch.from_dict({}).active  # sin la clave: inactivo, como antes
+
+
+@pytest.mark.parametrize(("quantity", "price"), [(10.0, float("nan")), (10.0, float("inf")), (float("nan"), 100.0)])
+def test_costs_reject_non_finite_inputs(quantity: float, price: float) -> None:
+    """``nan <= 0`` es falso: un precio NaN devolvía un coste NaN en silencio."""
+    with pytest.raises(ValueError):
+        CostModel.from_config().estimate(SPY, quantity, price)
