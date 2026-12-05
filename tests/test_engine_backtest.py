@@ -227,3 +227,21 @@ def test_resumen_de_menos_de_un_dia_con_ganancia_no_desborda() -> None:
         output_dir=None,
     )
     assert "10,050.00" in summary(result)
+
+
+def test_resumen_con_un_tramo_de_una_hora_y_ganancia_del_10_no_desborda() -> None:
+    """Revisión (hilo de validación): +10 % en una hora anualizado es 1,1 ** 8766: desborda; se muestra la final."""
+    start = datetime(2024, 1, 2, 14, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    result = BacktestResult(
+        start=start,
+        end=end,
+        initial_equity=10_000.0,
+        equity_curve=[(end, 11_000.0)],
+        daily_equity=[(end, 11_000.0)],
+        fills=[],
+        decisions=[],
+        kill_switch_active=False,
+        output_dir=None,
+    )
+    assert "Equity final 11,000.00" in summary(result)
