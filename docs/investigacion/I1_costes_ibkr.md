@@ -23,7 +23,7 @@
 | Acciones y ETF de Europa (enrutado inteligente) | 0,05 % del valor | 3 € (o 3 £) | — |
 | Cripto (Paxos / Zero Hash) | 0,18 % del valor (baja a 0,12 % con mucho volumen) | 1,75 USD | 1 % del valor |
 | Divisas (spot) | 0,20 pb × valor | 2 USD | — |
-| Futuros CME (E-mini, p. ej. ES) | 0,85 USD de IBKR + ~1,38 USD de bolsa + 0,02 USD de regulador ≈ **2,25 USD por contrato** | — | — |
+| Futuros CME (E-mini, p. ej. ES) | 0,85 USD de IBKR + ~1,38 USD de bolsa + 0,01–0,02 USD de regulador ≈ **2,24–2,25 USD por contrato** (usamos 2,25) | — | — |
 | Micro E-mini (MES, MNQ…) | 0,25 USD de IBKR + tasas de bolsa | — | — |
 
 Fuentes: tabla de comisiones de acciones de IBKR (EE. UU. y Europa), páginas de cripto, divisas y futuros, y la
@@ -57,8 +57,8 @@ engaña.
 Con la cuenta en EUR, operar activos en USD obliga a cambiar moneda. El cambio manual cuesta 0,20 pb con un
 **mínimo de 2 USD por conversión**; la conversión automática de IBKR Ireland cuesta un 0,03 %.
 
-- Si cada operación en EE. UU. lleva su propio cambio, a nuestros tamaños el mínimo se come un **0,2–0,4 %**
-  (más que la comisión).
+- Si cada operación en EE. UU. lleva su propio cambio, a nuestros tamaños el mínimo (2 USD ≈ 1,7 €) se come un
+  **0,1–0,35 % por conversión** en órdenes de 500–2.000 € (el doble si se convierte a la ida y a la vuelta).
 - **Recomendación:** cambiar una vez un bloque de EUR a USD (o dejar que IBKR mantenga saldo en USD) y operar desde
   ese saldo. Así el cambio se paga una vez y no en cada orden. El motor ya trabaja en la moneda del activo, así que
   no hace falta modelar el cambio por operación. Solo hay que no olvidarlo al hacer el ingreso.
@@ -81,7 +81,8 @@ se mueve entre la decisión y la ejecución (slippage).
 - **Divisas:** en los pares principales el spread efectivo está por debajo de 1 pb (estudio de la Reserva Federal
   sobre EBS). Mantenemos 1 + 1 pb.
 - **Futuros E-mini:** un tick del ES (0,25 puntos) sobre un índice de unos 6.000 puntos es menos de 0,5 pb. Medio
-  tick + slippage ≈ 0,2 + 0,3 pb, como está.
+  tick ≈ 0,2 pb. Dejamos `half_spread` 0,0002 (2 pb) y `slippage` 0,0003 (3 pb), unas 10 veces lo medido, como
+  margen prudente para la apertura.
 
 ## 5. Ejemplo: lo que cuesta una operación de ida y vuelta
 
@@ -112,10 +113,10 @@ costs:
   index:  {commission_per_unit: 0.005, commission_min: 1.0,  half_spread: 0.0003, slippage: 0.0008}  # = ETF
 ```
 
-| Clase | Antes (ida y vuelta, sin comisión) | Después | Motivo |
+| Clase | Antes | Después | Motivo |
 | --- | --- | --- | --- |
-| stock | 20 pb | 32 pb | spread medido (≈ 12 pb) + apertura poco líquida |
-| etf | 16 pb | 22 pb | ejecución en la apertura |
+| stock | 20 pb (spread + slippage, ida y vuelta) | 32 pb | spread medido (≈ 12 pb) + apertura poco líquida |
+| etf | 16 pb (spread + slippage, ida y vuelta) | 22 pb | ejecución en la apertura |
 | future | comisión 0,85 USD | 2,25 USD | faltaban las tasas de CME |
 | index | 0,05 % de comisión | como un ETF | un índice no se compra directamente: se opera con su ETF |
 

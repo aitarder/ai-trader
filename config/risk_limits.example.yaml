@@ -1,5 +1,5 @@
 # Límites de riesgo y costes. Copiar a config/risk_limits.yaml para cambiarlos.
-# PROVISIONAL: los límites, hasta que Carlos y Sebastián fijen capital y pérdida máxima;
+# PROVISIONAL: los límites, hasta que Carlos y Sebastián fijen capital y pérdida máxima.
 # Costes: valores de la investigación I1 (docs/investigacion/I1_costes_ibkr.md), IBKR Pro Fixed, dic. 2026.
 
 allocated_capital: 10000        # solo valor inicial del simulador; en marcha manda PortfolioState.allocated_capital
