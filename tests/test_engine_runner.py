@@ -466,3 +466,91 @@ def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     assert EngineState.from_dict(data).pending[AAA].costs == 3.5
     del data["pending"][0]["costs"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(data).pending[AAA].costs == 0.0
+
+
+def test_orden_guardada_antes_de_enviarla_sobrevive_a_un_corte(tmp_path: Path) -> None:
+    """Corte justo después de ``broker.submit``: al reiniciar, la ejecución es de una orden del motor (con stop),
+    no una "orden manual" sin stop, y la misma vela no vuelve a generar otra orden."""
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(2): Direction.LONG}, config=cfg)
+    w.engine.step(avail(1))
+    real_submit = w.broker.submit
+
+    def submit_then_crash(verdict: RiskVerdict, now: datetime) -> None:
+        real_submit(verdict, now)
+        raise KeyboardInterrupt("corte de luz justo después de enviar")
+
+    w.broker.submit = submit_then_crash  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        w.engine.step(avail(2))
+    w.broker.submit = real_submit  # type: ignore[method-assign]
+    assert len(w.broker.submitted) == 1
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=w.broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    assert AAA in engine2.pending
+    engine2.step(avail(2) + timedelta(minutes=5))  # misma vela tras el reinicio: no se reenvía
+    assert len(w.broker.submitted) == 1
+    engine2.step(avail(3))  # se ejecuta la orden enviada antes del corte
+    assert AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
+
+
+def test_envio_que_falla_antes_de_llegar_al_broker_no_bloquea_el_activo_tras_reiniciar(tmp_path: Path) -> None:
+    """Revisión adversarial: la pendiente ya está en disco pero ``submit`` falla sin llegar al broker (conexión
+    caída). Tras reiniciar, el broker no la tiene viva: el motor la suelta y vuelve a decidir con la vela
+    siguiente (no se queda bloqueado esperando un ``Fill`` que nunca llegará)."""
+
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(2, 8)}, config=cfg)
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+
+    def submit_fails(verdict: RiskVerdict, now: datetime) -> None:
+        raise ConnectionError("TWS caído antes de enviar")
+
+    broker.submit = submit_fails  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        w.engine.step(avail(2))
+    saved = load_state(path)
+    assert saved is not None and AAA in saved.pending
+    del broker.submit  # vuelve el submit real (el de la clase)
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    engine2.step(avail(3))
+    assert any("cancelada o rechazada" in n.message for n in w.journal.notes)
+    assert len(broker.submitted) == 1  # se decide de nuevo con la vela 3 y esta vez llega al broker
+    engine2.step(avail(4))
+    assert len(w.journal.fills) == 1 and AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
