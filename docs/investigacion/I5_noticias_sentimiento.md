@@ -18,7 +18,7 @@
 5. La evidencia académica apoya **reducir riesgo cuando sube el miedo/volatilidad** (mejora el riesgo, no garantiza
    más beneficio) y apoya que el sentimiento de prensa predice **volatilidad y movimientos que luego se revierten**, no
    una dirección fiable. Por eso: solo ajuste de riesgo.
-6. Coste total propuesto: **0 $/mes** ahora; **≈ 35–40 $/mes** cuando se active el módulo de noticias.
+6. Coste total propuesto: **0 $/mes** ahora; **≈ 35 $/mes** (30 $ Tiingo + < 5 $ Haiku) cuando se active el módulo de noticias.
 
 ## 1. Qué necesita el motor (recordatorio del contrato)
 
@@ -27,7 +27,7 @@
 - `EventSource.events(as_of)` solo puede devolver eventos con `detected_at <= as_of`: `engine/runner.py` lanza
   `LookAheadError` si no. Por eso, para cada fuente, lo decisivo es **qué fecha usamos como `detected_at`**.
 - El motor pasa al director (`portfolio/`) los eventos del activo y los de todo el mercado. Hoy el director v1 los
-  ignora (paso 10 de S2) y `risk/` no los recibe. C5 (`events/fear.py`, VIX, PR #17) ya produce eventos `miedo`
+  ignora (paso 10 de S2) y `risk/` no los recibe. C5 (`events/fear.py`, VIX, PR #17, aún sin fusionar en `main`) produce eventos `miedo`
   con `expected_direction = FLAT`, que es justo el uso que propone este documento.
 - Las órdenes se ejecutan en la vela siguiente y trabajamos en horas–días–semanas. Un retraso de minutos u horas en
   la noticia **no importa**; lo que sí importa es no fecharla antes de tiempo en el backtest.
@@ -125,15 +125,17 @@ Precios oficiales de Anthropic (consultados hoy): **Haiku 5.5** = 0,10 $ por mil
 millón de salida (para prompts de hasta 100.000 tokens); **Haiku 4.5** = 1 $ y 5 $. La **Batch API** descuenta un 50 %
 y las lecturas de caché de prompt cuestan 0,1× la entrada.
 
-Supuestos (míos, a medir en real): instrucciones fijas de ~400 tokens (cacheadas), noticia de ~250 tokens,
-respuesta de ~60 tokens.
+Supuestos (míos, a medir en real): instrucciones fijas de ~400 tokens (por debajo del mínimo cacheable de 512 tokens
+de Haiku 5.5 y de 4.096 de Haiku 4.5: **no se cachean**), noticia de ~250 tokens, respuesta de ~60 tokens con
+`effort: low` (Haiku 5.5 piensa por defecto y esos tokens se cobran como salida; su tokenizador cuenta ~1–1,35× más
+tokens que el de 4.5).
 
 | Modelo | Normal | Con Batch API |
 | --- | --- | --- |
-| Haiku 5.5 | ≈ 0,06 $ por 1.000 noticias | ≈ 0,03 $ |
-| Haiku 4.5 | ≈ 0,60 $ por 1.000 noticias | ≈ 0,30 $ |
+| Haiku 5.5 | ≈ 0,10–0,15 $ por 1.000 noticias | ≈ 0,05–0,08 $ |
+| Haiku 4.5 | ≈ 0,95 $ por 1.000 noticias | ≈ 0,48 $ |
 
-Volumen realista: 50 activos × ~10 noticias/día ≈ 15.000 noticias/mes → **< 1 $/mes con Haiku 5.5** (unos 9 $/mes con
+Volumen realista: 50 activos × ~10 noticias/día ≈ 15.000 noticias/mes → **≈ 1,5–2,5 $/mes con Haiku 5.5** (unos 14 $/mes con
 Haiku 4.5). Aunque se mande el texto completo (~1.500 tokens) seguimos por debajo de 5 $/mes. Encaja con los 15–25 $/mes
 de API que ya prevé `docs/ARQUITECTURA.md`.
 
@@ -147,7 +149,8 @@ de API que ya prevé `docs/ARQUITECTURA.md`.
    `prompt_version` y solo se usa en backtest desde la fecha en que empezó a funcionar.
 3. **`detected_at = max(received_at, classified_at)`**. Una noticia clasificada con 3 horas de retraso no existe
    para el motor hasta 3 horas después.
-4. **Mismo resultado ante la misma entrada:** `temperature = 0`, salida JSON validada con esquema; si no valida,
+4. **Mismo resultado ante la misma entrada:** salida JSON validada con esquema (structured outputs) y `effort: low`; sin
+   `temperature` (Haiku 5.5 rechaza con error 400 cualquier valor de muestreo distinto del de por defecto); si no valida,
    la noticia queda "sin clasificar" (neutral), no se reintenta con otro texto. Aun así un modelo por API no garantiza
    respuestas idénticas siempre: por eso lo que manda es lo guardado, no volver a llamar.
 5. **Si Claude falla o no hay saldo:** el módulo devuelve `[]` (neutral) y el motor sigue con el resto, como pide
@@ -162,7 +165,7 @@ momento. El backtest saldría bonito y falso. La literatura lo confirma:
 - **Glasserman y Lin (2023)** separan dos efectos: el *look-ahead* (el modelo conoce lo que pasó después) y la
   *distracción* (lo que sabe de la empresa contamina la lectura del titular). Proponen anonimizar el nombre de la
   empresa; encontraron que la distracción pesaba más, sobre todo en empresas grandes.
-- **Sarkar y Vafa (2024)** dan tests directos y encuentran sesgo de anticipación en dos aplicaciones de predicción;
+- **Sarkar y Vafa (2024; ICML 2025)** dan tests directos y encuentran sesgo de anticipación en dos aplicaciones de predicción;
   su remedio es usar modelos entrenados solo con texto anterior al periodo analizado.
 - **He, Lv, Manela y Wu (2025)** entrenan modelos "cronológicamente consistentes" (ChronoBERT/ChronoGPT) y estiman
   que en su aplicación de noticias el sesgo es **modesto**, pero dependiente del modelo y la tarea.
@@ -231,7 +234,7 @@ Detalles importantes:
 | --- | --- | --- |
 | Ya (Etapa 1–3, paper) | Finnhub gratis (calendario de resultados y noticias de 1 año para pruebas), Cboe put/call (CSV 2006–2019 + página diaria), alternative.me (con atribución en la app), GDELT, noticias gratis de IBKR (BRFG, BRFUPDN, DJNL) | **0 $** |
 | Ya | **Empezar a grabar noticias en vivo** con `received_at` (IBKR gratis + Finnhub gratis): es nuestro histórico point-in-time de verdad | 0 $ |
-| Al empezar el bloque de noticias (C9 abajo) | **Tiingo Power** (por `crawlDate`; si I2 elige Massive para precios, usar Massive Starter + sus noticias y añadir margen de 2 h) | **30 $** (o 29 $) |
+| Al empezar el bloque de noticias (C15) | **Tiingo Power** (por `crawlDate`; si I2 elige Massive para precios, usar Massive Starter + sus noticias y añadir margen de 2 h) | **30 $** (o 29 $) |
 | Mismo momento | Claude **Haiku 5.5** por API con Batch API y límite de gasto de 10 $/mes en la consola | **< 5 $** |
 | Solo al pasar a dinero real, si hace falta velocidad | Benzinga vía IBKR | 35 $ |
 | No contratar | NewsAPI (449 $, generalista), Alpha Vantage premium solo por noticias (sentimiento opaco, sin hora de llegada), CNN Fear & Greed (sin API oficial), sentimiento social de pago | — |
@@ -242,7 +245,7 @@ si en real se añade Benzinga.
 **Cambios en `config/events.example.yaml`** (secciones nuevas, todo PROVISIONAL):
 
 ```yaml
-earnings_v1:
+earnings_calendar_v1:
   block_sessions_before: 2      # R3: sin entradas desde 2 sesiones antes...
   block_sessions_after: 1       # ...hasta 1 sesión después de la presentación
   assume_known_sessions_before: 5  # backtest: la fecha se da por conocida solo 5 sesiones antes
@@ -259,6 +262,7 @@ crypto_fear_v1:
 news_v1:
   mode: shadow                  # shadow = se graba y se clasifica, pero no ajusta riesgo
   model_id: claude-haiku-5-5
+  effort: low
   anonymize_entities: true
   publish_margin_hours: 2       # fuentes sin hora de llegada: published + 2 h
   severe_threshold: 0.7
@@ -271,16 +275,16 @@ event_overlay_v1:               # la usaría portfolio/ (bloque de Sebastián)
 
 ## Bloques propuestos
 
-IDs sugeridos; el coordinador los pasa a `docs/TAREAS.md`.
+IDs de `docs/TAREAS.md` (Etapa 2b).
 
-| ID sugerido | Dueño | Rama | Qué entregar |
+| ID | Dueño | Rama | Qué entregar |
 | --- | --- | --- | --- |
-| C7 | Carlos | `feat/events-resultados` | `events/earnings.py`: `EarningsEventSource` (cumple `EventSource`) con calendario de Finnhub en vivo y fichero histórico de fechas; evento `resultados` por acción con `urgency` según sesiones que faltan; regla `assume_known_sessions_before` en backtest; `received_at` guardado en vivo. Tests: evento dentro de la ventana, nada fuera, nunca antes de conocerse la fecha |
-| C8 | Carlos | `feat/events-sentimiento` | `events/put_call.py` (Cboe, percentil móvil sin mirar al futuro, dato del día disponible tras el cierre) y `events/crypto_fear.py` (alternative.me, solo `instruments` cripto). Categoría `miedo`, `expected_direction = FLAT`. Tests con series sintéticas y datos que faltan → neutral |
-| C9 | Carlos | `feat/events-noticias` | `events/news_store.py` (grabación de noticias con `published_at`, `received_at`, proveedor, id), `events/news_classifier.py` (Haiku, prompt versionado y anonimizado, JSON validado, guarda `classified_at`/`model_id`/`prompt_version`, nunca reclasifica), `events/news.py` (`NewsEventSource` que lee SOLO lo guardado; `detected_at = max(llegada, clasificación)`). Modo `shadow` por defecto. Tests con cliente de Claude falso; sin clave → `[]` |
-| S-ev (S8 o siguiente libre) | Sebastián | `feat/portfolio-eventos` | `portfolio/event_overlay.py`: función determinista `(eventos, instrumento, clase de activo) → (multiplicador 0..1, motivos)` con las reglas R1–R6 y la sección `event_overlay_v1`; el director la aplica a `proposed_fraction` (0 → `None` con motivo) y nunca toca un `FLAT`. Sin IA ni azar. Tests de cada regla y de "nunca > 1". Alternativa si preferís que lo decida `risk/`: añadir `events` a `RiskGate.evaluate` (cambia `core/`, hay que acordarlo los dos) |
+| C10 | Carlos | `feat/events-resultados` | `events/earnings.py`: `EarningsEventSource` (cumple `EventSource`) con calendario de Finnhub en vivo y fichero histórico de fechas; evento `resultados` por acción con `urgency` según sesiones que faltan; regla `assume_known_sessions_before` en backtest; `received_at` guardado en vivo. Tests: evento dentro de la ventana, nada fuera, nunca antes de conocerse la fecha |
+| C14 | Carlos | `feat/events-sentimiento` | `events/put_call.py` (Cboe, percentil móvil sin mirar al futuro, dato del día disponible tras el cierre) y `events/crypto_fear.py` (alternative.me, solo `instruments` cripto). Categoría `miedo`, `expected_direction = FLAT`. Tests con series sintéticas y datos que faltan → neutral |
+| C15 | Carlos | `feat/events-noticias` | `events/news_store.py` (grabación de noticias con `published_at`, `received_at`, proveedor, id), `events/news_classifier.py` (Haiku, prompt versionado y anonimizado, JSON validado, guarda `classified_at`/`model_id`/`prompt_version`, nunca reclasifica), `events/news.py` (`NewsEventSource` que lee SOLO lo guardado; `detected_at = max(llegada, clasificación)`). Modo `shadow` por defecto. Tests con cliente de Claude falso; sin clave → `[]` |
+| S11 | Sebastián | `feat/portfolio-eventos` | `portfolio/event_overlay.py`: función determinista `(eventos, instrumento, clase de activo) → (multiplicador 0..1, motivos)` con las reglas R1–R6 y la sección `event_overlay_v1`; el director la aplica a `proposed_fraction` (0 → `None` con motivo) y nunca toca un `FLAT`. Sin IA ni azar. Tests de cada regla y de "nunca > 1". Alternativa si preferís que lo decida `risk/`: añadir `events` a `RiskGate.evaluate` (cambia `core/`, hay que acordarlo los dos) |
 
-Orden sugerido: C7 → C8 → S-ev (con C5 ya fusionado) → walk-forward con y sin overlay → C9 en modo sombra
+Orden sugerido: C10 → C14 → S11 (con C5 ya fusionado) → walk-forward con y sin overlay → C15 en modo sombra
 → activar R4/R6 solo tras ≥ 6 meses de noticias clasificadas posteriores a la fecha de corte del modelo.
 
 ## Fuentes
@@ -328,5 +332,5 @@ Estudios:
 - Shao, Stoumbos y Zhang (2021), resultados y ~20 % del rendimiento anual, Review of Accounting Studies: https://link.springer.com/10.1007/s11142-020-09572-7
 - Lopez-Lira y Tang (2023), "Can ChatGPT Forecast Stock Price Movements?": https://arxiv.org/abs/2304.07619
 - Glasserman y Lin (2023), sesgo de anticipación en sentimiento con GPT: https://arxiv.org/abs/2309.17322
-- Sarkar y Vafa (2024), "Lookahead Bias in Pretrained Language Models": https://icml.cc/virtual/2025/48685
+- Sarkar y Vafa (2024; ICML 2025), "Lookahead Bias in Pretrained Language Models": https://icml.cc/virtual/2025/48685
 - He, Lv, Manela y Wu (2025), "Chronologically Consistent Large Language Models": https://arxiv.org/abs/2502.21206
