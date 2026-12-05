@@ -274,7 +274,7 @@ class SimBroker:
             return None  # FLAT sin posición en el momento de ejecutar
 
         price = bar.open
-        costs = float(self._costs.estimate(instrument, abs(quantity), price))
+        costs = float(self._costs.estimate(instrument, quantity, price))
         if costs < 0:
             raise ValueError(f"el estimador devolvió costes negativos ({costs})")
         self._cash -= quantity * price + costs

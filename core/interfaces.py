@@ -74,7 +74,12 @@ class CostEstimator(Protocol):
     solo de esta interfaz (en sus tests, un objeto falso)."""
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
-        """Coste total (comisión + spread + slippage) en la moneda del activo para ``|quantity|`` unidades."""
+        """Coste total (comisión + impuestos + spread + slippage) en la moneda del activo para ``|quantity|`` unidades.
+
+        Signo de ``quantity``: positiva = compra, negativa = venta (una venta o el cierre FLAT de un largo es
+        negativa). Solo cambia el impuesto de compra, que se cobra en compras. Si el llamador no sabe el lado,
+        pasa la cantidad en positivo y se cobra el impuesto (lado prudente). Siempre devuelve un coste >= 0.
+        """
         ...
 
 

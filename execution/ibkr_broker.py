@@ -517,7 +517,7 @@ class IbkrBroker:
         for exec_id, pending in list(self._ledger.awaiting_commission.items()):
             if (now - pending.filled_at).total_seconds() >= timeout:
                 log.warning("ejecución %s sin comisión de IBKR tras %gs: se usa el CostEstimator", exec_id, timeout)
-                estimate = self._costs.estimate(pending.instrument, abs(pending.quantity), pending.price)
+                estimate = self._costs.estimate(pending.instrument, pending.quantity, pending.price)
                 self._finalize(pending, estimate)
         self._save()
         if self._ready:
@@ -568,7 +568,7 @@ class IbkrBroker:
                 currency,
                 pending.instrument.currency,
             )
-            commission = self._costs.estimate(pending.instrument, abs(pending.quantity), pending.price)
+            commission = self._costs.estimate(pending.instrument, pending.quantity, pending.price)
         self._finalize(pending, commission)
 
     def _finalize(self, pending: PendingFill, costs: float) -> None:

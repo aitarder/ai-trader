@@ -147,7 +147,10 @@ class VotingDirector:
         fraction = p.base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
             notional = min(fraction / stop, p.max_exposure) * state.allocated_capital
-            cost_fraction = 2 * self.costs.estimate(instrument, notional / price, price) / notional
+            # Ida y vuelta = una compra (con impuesto de compra, si lo hay) + una venta, sea largo o corto.
+            units = notional / price
+            round_trip = self.costs.estimate(instrument, units, price) + self.costs.estimate(instrument, -units, price)
+            cost_fraction = round_trip / notional
             mc = simulate(
                 returns,
                 direction=direction,
