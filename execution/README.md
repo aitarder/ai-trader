@@ -20,7 +20,8 @@ from execution.ib_async_client import IbAsyncClient
 from execution.ibkr_broker import IbkrBroker
 from risk.costs import CostModel  # cualquier CostEstimator
 
-broker = IbkrBroker(IbAsyncClient(), CostModel(...))  # lee .env y config/execution.example.yaml
+# universe = los Instrument del motor: una posición adoptada de IBKR toma de ahí su Instrument (ETF, no "acción")
+broker = IbkrBroker(IbAsyncClient(), CostModel(...), universe=universe)  # lee .env y config/execution.example.yaml
 broker.configure(allocated_capital=10_000, kill_switch_active=False)
 broker.connect(datetime.now(UTC))  # comprueba cuenta paper y reconcilia
 ```
@@ -43,8 +44,12 @@ una cuenta paper dedicada al sistema (cualquier posición que no venga de nuestr
 - **Sin duplicados**: cada orden lleva `orderRef` único (`prefijo-<id del libro>-<n>`) guardado ANTES de enviarla;
   solo cuentan las ejecuciones de órdenes de ESTE libro (las de otro libro con el mismo prefijo se ignoran y, si
   dejan posición, las detecta la reconciliación); cada ejecución se cuenta una vez por `execId`; no se envía una
-  entrada si ya hay una orden viva en el activo.
-- **FLAT nunca se descarta**: si hay entradas vivas, las cancela (reintenta si IBKR falla) y cierra lo que haya cuando IBKR lo confirme.
+  entrada si ya hay una orden viva en el activo (un REJECTED/LOST que IBKR reabre vuelve a contar como viva).
+- **Entrega de `Fill`**: `fills(now)` solo entrega ejecuciones con hora `<= now`. El lote entregado queda en el
+  libro hasta `ack_fills()` (el motor lo llama tras apuntarlo y guardar) o la siguiente llamada: si el proceso cae
+  antes, el broker nuevo lo vuelve a entregar una vez y el motor descarta lo que ya tenía apuntado.
+- **FLAT nunca se descarta**: si hay entradas vivas, las cancela (reintenta si IBKR falla) y cierra lo que haya cuando IBKR lo confirme;
+  si el envío del cierre falla, sigue pendiente y se reintenta en la siguiente sincronización.
   `configure(kill_switch_active=True)` cancela las entradas vivas (no los cierres).
 - **Cripto**: IBKR no acepta compras a mercado por cantidad, así que va como LMT IOC con límite = último precio
   ± `crypto_limit_slippage`. Si no se ejecuta, no hay posición (el motor lo verá en el siguiente paso).

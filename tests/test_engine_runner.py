@@ -651,3 +651,53 @@ def test_capital_infinito_o_nan_desde_la_app_se_rechaza() -> None:
             sim.configure(allocated_capital=bad, kill_switch_active=False)
         with pytest.raises(ValueError):
             SimBroker(w.reader, FakeCosts(), initial_cash=bad)
+
+
+def test_decision_queda_en_el_diario_aunque_submit_falle_tras_enviar() -> None:
+    """Revisión: si ``submit`` lanza después de llegar al broker, la orden enviada tiene su decisión (y motivo) en el
+    diario: se apunta antes de enviar."""
+    w = World({AAA: [100.0] * 8}, {day(2): Direction.LONG})
+    w.engine.step(avail(1))
+    real_submit = w.broker.submit
+
+    def sent_then_fail(verdict: RiskVerdict, now: datetime) -> None:
+        real_submit(verdict, now)
+        raise TimeoutError("timeout tras enviar")
+
+    w.broker.submit = sent_then_fail  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        w.engine.step(avail(2))
+    assert len(w.journal.decisions) == len(w.broker.submitted) == 1
+
+
+def test_estado_guardado_con_fechas_sin_zona_se_rechaza_al_cargar(tmp_path: Path) -> None:
+    """Revisión: una fecha sin zona en el estado (editado a mano o antiguo) se rechaza al leerlo, no en mitad del
+    primer paso con un ``TypeError`` al compararla con ``now``."""
+    import json
+
+    from engine.state import EngineState
+
+    data = EngineState(allocated_capital=1_000, last_now=day(1)).to_dict()
+    data["last_now"] = "2024-01-02T00:00:00"
+    with pytest.raises(ValueError, match="sin zona"):
+        EngineState.from_dict(json.loads(json.dumps(data)))
+
+
+def test_capital_infinito_en_la_config_del_motor_se_rechaza() -> None:
+    for bad in (float("inf"), float("nan"), 0.0):
+        with pytest.raises(ValueError):
+            EngineConfig(allocated_capital=bad)
+
+
+def test_estado_antiguo_sin_soltadas_ni_lote_ni_base_se_carga() -> None:
+    """Compatibilidad: estados guardados antes de ``released``, ``last_fills`` y ``base_quantity``."""
+    from engine.state import EngineState, PendingOrder
+
+    order = PendingOrder(day(1), Direction.LONG, 10, 100.0, 0.02, base_quantity=5.0)
+    state = EngineState(allocated_capital=1_000, pending={AAA: order}, released={AAA: order})
+    data = state.to_dict()
+    assert EngineState.from_dict(data).released[AAA] == order
+    del data["released"], data["last_fills"], data["pending"][0]["base_quantity"]
+    old = EngineState.from_dict(data)
+    assert old.released == {} and old.last_fills == [] and old.pending[AAA].base_quantity is None
+    assert old.pending[AAA].remaining(15.0) == 10  # sin base conocida se proyecta la orden entera

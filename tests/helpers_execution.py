@@ -242,6 +242,7 @@ def make_broker(
     sleeps: list[float] | None = None,
     configure: bool = True,
     quantity_rules: QuantityRules | None = None,
+    universe: Sequence[Instrument] = (),
     **overrides: object,
 ) -> tuple[IbkrBroker, FakeIbkrClient]:
     client = client or FakeIbkrClient()
@@ -253,6 +254,7 @@ def make_broker(
         initial_cash=cash,
         sleep=sleep_log.append,
         quantity_rules=quantity_rules,
+        universe=universe,
     )
     if configure:
         broker.configure(allocated_capital=10_000.0, kill_switch_active=False)

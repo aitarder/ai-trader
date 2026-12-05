@@ -8,7 +8,7 @@ probada con un cliente falso. Este archivo es fino a propósito: solo traduce.
 Uso:
 
     client = IbAsyncClient()
-    broker = IbkrBroker(client, CostModel(...))
+    broker = IbkrBroker(client, CostModel(...), universe=universo_del_motor)
     broker.connect(datetime.now(UTC))
 """
 
