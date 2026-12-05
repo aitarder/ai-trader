@@ -30,6 +30,7 @@ Decisiones de diseño (ver el PR de S5):
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -59,6 +60,14 @@ from strategies.base_strategy import BaseStrategy
 
 MODES = ("backtest", "paper", "live")
 CAPITAL_TOLERANCE = 1e-6
+
+
+@runtime_checkable
+class ChecksState(Protocol):
+    """Extra opcional de ``RiskGate`` (``RiskEngine`` lo cumple): revisa la cuenta en cada paso y activa el
+    kill-switch si el drawdown llega al máximo, aunque ese paso no haya ninguna propuesta que evaluar."""
+
+    def check_state(self, state: PortfolioState, now: datetime) -> None: ...
 
 
 @runtime_checkable
@@ -301,6 +310,12 @@ class Engine:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
         self._check_state(state, now)
+        if isinstance(self.risk, ChecksState):
+            self.risk.check_state(state, now)
+            if self.kill_switch.active and not kill_active:
+                self.journal.record_note(Note(now, f"kill-switch activado: {self.kill_switch.reason}"), self.mode)
+                self._apply_kill_switch(now)
+                kill_active = True
         self.journal.record_equity(EquityPoint.from_state(state), self.mode)
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
@@ -323,6 +338,7 @@ class Engine:
         if self.kill_switch.active and not kill_active:
             # risk/ lo ha activado en este paso (drawdown): las entradas aún pendientes no deben ejecutarse en la
             # próxima apertura, que llega antes del siguiente ``configure``.
+            self.journal.record_note(Note(now, f"kill-switch activado: {self.kill_switch.reason}"), self.mode)
             self._apply_kill_switch(now)
 
         self._state.last_now = now
@@ -359,6 +375,12 @@ class Engine:
         return fills
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
+        numbers = (state.cash, state.equity, state.peak_equity, state.day_start_equity)
+        if not all(math.isfinite(v) for v in numbers):
+            # ``PortfolioState.drawdown`` con equity NaN da 0 (``max(0, nan)``): el kill-switch no saltaría nunca.
+            raise RuntimeError(
+                f"el broker devolvió un estado no finito (cash, equity, pico, inicio de día) = {numbers}"
+            )
         if state.as_of > now:
             raise LookAheadError(f"el broker devolvió un estado futuro ({state.as_of.isoformat()})")
         if abs(state.allocated_capital - self._state.allocated_capital) > CAPITAL_TOLERANCE:
