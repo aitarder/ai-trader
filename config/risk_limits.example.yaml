@@ -21,10 +21,10 @@ costs:
   crypto: {commission_rate: 0.0018, commission_min: 1.75, commission_max_rate: 0.01, half_spread: 0.0010, slippage: 0.0010}
   future: {commission_per_unit: 2.25, commission_min: 2.25, half_spread: 0.0002, slippage: 0.0003}  # ES con tasas de CME
   forex:  {commission_rate: 0.00002, commission_min: 2.0, half_spread: 0.0001, slippage: 0.0001}
-  index:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0008}  # se opera vía ETF
+  index:  {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0003, slippage: 0.0008}  # vía ETF
 
-  # Sobrescrituras por bolsa (clave = Instrument.exchange, la misma que en config/data.example.yaml; sin distinguir
-  # mayúsculas). Sustituyen las claves indicadas de la clase de activo. Si ponen commission_rate o
+  # Sobrescrituras por bolsa (clave = Instrument.exchange, sin distinguir mayúsculas; SBF, BVME e IBIS aún no tienen
+  # sesión de cierre en config/data.example.yaml). Sustituyen las claves indicadas de la clase de activo. Si ponen commission_rate o
   # commission_per_unit, TODA la comisión sale de aquí (sin tope si no ponen commission_max_rate).
   # Europa (IBKR Fixed, I1): 0,05 % con mínimo 3 (EUR o GBP). Impuestos de compra por país, aplicados a todo lo
   # de esa bolsa (prudente: en la realidad solo pagan las grandes empresas en ES/FR y no los ETF en FR/IT/UK).
