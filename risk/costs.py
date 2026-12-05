@@ -1,26 +1,38 @@
-"""Modelo de costes: comisión + medio spread + slippage. **Única fuente de costes** del sistema.
+"""Modelo de costes: comisión + impuesto de compra + medio spread + slippage. **Única fuente de costes** del sistema.
 
 Lo usan ``risk/`` (``RiskVerdict.estimated_costs``), ``portfolio/`` y el simulador a través de la interfaz
 ``core.interfaces.CostEstimator``. Los valores salen de la sección ``costs`` de ``config/risk_limits.example.yaml``.
 
-Fórmula para ``|quantity|`` unidades a ``price``:
-    comisión = max(commission_min, commission_per_unit × |q|)   (acciones, ETF, futuros)
-             o max(commission_min, commission_rate × |q| × price) (cripto, forex, índices)
-    spread + slippage = |q| × price × (half_spread + slippage)
+Signo de ``quantity``: **positiva = compra, negativa = venta** (solo importa para el impuesto de compra). Un llamador
+que no sepa el lado pasa la cantidad en positivo y se cobra el impuesto (lado prudente).
+
+Fórmula para ``q`` unidades a ``price`` (``notional = |q| × price``):
+    comisión = max(commission_min, commission_per_unit × |q| + commission_rate × notional)
+    si hay commission_max_rate: comisión = min(comisión, commission_max_rate × notional)   (tope de IBKR)
+    impuesto = buy_tax_rate × notional solo si q > 0 (compra)
+    spread + slippage = notional × (half_spread + slippage)
 Con cantidad 0 no hay operación y el coste es 0.
+
+Parámetros: primero los de la clase de activo (``costs.stock``, ``costs.etf``…); si el ``exchange`` del instrumento
+tiene entrada en ``costs.exchanges``, sus claves sustituyen a las de la clase. Si la entrada de la bolsa define
+``commission_per_unit`` o ``commission_rate``, **toda la comisión** sale de ella (las claves de comisión que no
+ponga valen 0 / sin tope), para no mezclar una comisión por acción de EE. UU. con un porcentaje europeo.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
 from risk.limits import CONFIG_NAME
 
-_KNOWN_KEYS = {"commission_per_unit", "commission_rate", "commission_min", "half_spread", "slippage"}
+_RATE_KEYS = ("commission_per_unit", "commission_rate", "commission_min", "half_spread", "slippage", "buy_tax_rate")
+_KNOWN_KEYS = {*_RATE_KEYS, "commission_max_rate"}
+_COMMISSION_KEYS = {"commission_per_unit", "commission_rate", "commission_min", "commission_max_rate"}
+EXCHANGES_KEY = "exchanges"
 
 
 def _non_negative(data: Mapping[str, Any], key: str, where: str) -> float:
@@ -30,46 +42,86 @@ def _non_negative(data: Mapping[str, Any], key: str, where: str) -> float:
     return float(value)
 
 
+def _validate_keys(data: Mapping[str, Any], where: str) -> None:
+    unknown = set(data) - _KNOWN_KEYS
+    if unknown:
+        raise ValueError(f"costs.{where}: claves desconocidas {sorted(unknown)}")
+    if "commission_per_unit" in data and "commission_rate" in data:
+        raise ValueError(f"costs.{where}: usa commission_per_unit O commission_rate, nunca las dos")
+    for key in data:
+        _non_negative(data, key, where)
+
+
 @dataclass(frozen=True, slots=True)
 class CostParams:
-    """Costes de una clase de activo. Solo una de ``commission_per_unit`` o ``commission_rate`` es > 0."""
+    """Costes de una clase de activo (o de una bolsa). Solo una de ``commission_per_unit`` o ``commission_rate``
+    es > 0. ``commission_max_rate`` ``None`` = sin tope. ``buy_tax_rate`` se cobra solo en compras."""
 
     commission_per_unit: float = 0.0
     commission_rate: float = 0.0
     commission_min: float = 0.0
     half_spread: float = 0.0
     slippage: float = 0.0
+    buy_tax_rate: float = 0.0
+    commission_max_rate: float | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], where: str) -> CostParams:
         """Valida una entrada de la sección ``costs``."""
-        unknown = set(data) - _KNOWN_KEYS
-        if unknown:
-            raise ValueError(f"costs.{where}: claves desconocidas {sorted(unknown)}")
-        if "commission_per_unit" in data and "commission_rate" in data:
-            raise ValueError(f"costs.{where}: usa commission_per_unit O commission_rate, nunca las dos")
-        return cls(**{key: _non_negative(data, key, where) for key in _KNOWN_KEYS})
+        _validate_keys(data, where)
+        max_rate = _non_negative(data, "commission_max_rate", where) if "commission_max_rate" in data else None
+        return cls(**{key: _non_negative(data, key, where) for key in _RATE_KEYS}, commission_max_rate=max_rate)
+
+    def with_override(self, data: Mapping[str, Any]) -> CostParams:
+        """Copia con las claves de ``data`` (ya validadas) sustituidas; ver la regla de la comisión en el módulo."""
+        base = self
+        if "commission_per_unit" in data or "commission_rate" in data:
+            base = replace(
+                self, commission_per_unit=0.0, commission_rate=0.0, commission_min=0.0, commission_max_rate=None
+            )
+        changes: dict[str, Any] = {key: float(value) for key, value in data.items()}
+        return replace(base, **changes)
 
 
 class CostModel:
     """Implementa ``CostEstimator``: coste total pesimista de una operación en la moneda del activo."""
 
-    def __init__(self, params: Mapping[AssetClass, CostParams]) -> None:
+    def __init__(
+        self,
+        params: Mapping[AssetClass, CostParams],
+        exchanges: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> None:
         self._params = dict(params)
+        self._exchanges: dict[str, dict[str, Any]] = {}
+        for name, entry in (exchanges or {}).items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"costs.{EXCHANGES_KEY}: nombre de bolsa inválido {name!r}")
+            where = f"{EXCHANGES_KEY}.{name}"
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"costs.{where} debe ser un diccionario")
+            _validate_keys(entry, where)
+            key = name.strip().upper()
+            if key in self._exchanges:
+                raise ValueError(f"costs.{EXCHANGES_KEY}: bolsa '{name}' repetida")
+            self._exchanges[key] = dict(entry)
 
     @classmethod
     def from_dict(cls, costs: Mapping[str, Any]) -> CostModel:
-        """Construye el modelo desde la sección ``costs`` (clave = clase de activo)."""
+        """Construye el modelo desde la sección ``costs`` (clave = clase de activo, más ``exchanges`` opcional)."""
         params: dict[AssetClass, CostParams] = {}
+        exchanges: Mapping[str, Any] = {}
         for name, entry in costs.items():
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"costs.{name} debe ser un diccionario")
+            if name == EXCHANGES_KEY:
+                exchanges = entry
+                continue
             try:
                 asset_class = AssetClass(name)
             except ValueError as exc:
                 raise ValueError(f"costs: clase de activo desconocida '{name}'") from exc
-            if not isinstance(entry, Mapping):
-                raise ValueError(f"costs.{name} debe ser un diccionario")
             params[asset_class] = CostParams.from_dict(entry, name)
-        return cls(params)
+        return cls(params, exchanges)
 
     @classmethod
     def from_config(cls) -> CostModel:
@@ -80,14 +132,21 @@ class CostModel:
         return cls.from_dict(costs)
 
     def params_for(self, instrument: Instrument) -> CostParams:
-        """Parámetros de la clase del activo; sin costes configurados no se opera (``KeyError``)."""
+        """Parámetros de la clase del activo con la sobrescritura de su bolsa, si la hay.
+
+        Sin costes configurados para la clase no se opera (``KeyError``), aunque la bolsa tenga entrada.
+        """
         try:
-            return self._params[instrument.asset_class]
+            base = self._params[instrument.asset_class]
         except KeyError as exc:
             raise KeyError(f"no hay costes configurados para '{instrument.asset_class}'") from exc
+        if instrument.exchange is None:
+            return base
+        override = self._exchanges.get(instrument.exchange.strip().upper())
+        return base if override is None else base.with_override(override)
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
-        """Coste total (comisión + spread + slippage) para ``|quantity|`` unidades a ``price``."""
+        """Coste total para ``quantity`` unidades a ``price``: positiva = compra (paga impuesto), negativa = venta."""
         if price <= 0:
             raise ValueError("el precio debe ser positivo")
         units = abs(quantity)
@@ -96,4 +155,7 @@ class CostModel:
         p = self.params_for(instrument)
         notional = units * price
         commission = max(p.commission_min, p.commission_per_unit * units + p.commission_rate * notional)
-        return commission + notional * (p.half_spread + p.slippage)
+        if p.commission_max_rate is not None:
+            commission = min(commission, p.commission_max_rate * notional)
+        tax = p.buy_tax_rate * notional if quantity > 0 else 0.0
+        return commission + tax + notional * (p.half_spread + p.slippage)
