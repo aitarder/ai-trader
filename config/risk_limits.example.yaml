@@ -1,6 +1,6 @@
 # Límites de riesgo y costes. Copiar a config/risk_limits.yaml para cambiarlos.
 # PROVISIONAL: los límites, hasta que Carlos y Sebastián fijen capital y pérdida máxima;
-# los costes, hasta la investigación I1 (costes reales IBKR).
+# Costes: valores de la investigación I1 (docs/investigacion/I1_costes_ibkr.md), IBKR Pro Fixed, dic. 2026.
 
 allocated_capital: 10000        # solo valor inicial del simulador; en marcha manda PortfolioState.allocated_capital
 risk_per_trade: 0.005           # máximo a perder por operación si salta el stop (0,5 % del capital asignado)
@@ -14,9 +14,9 @@ allow_short: false              # decisión pendiente; mientras sea false, una p
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
 # Futuros: el multiplicador del contrato no se modela todavía.
 costs:
-  stock:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0005, slippage: 0.0005}
-  etf:    {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0005}
+  stock:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0006, slippage: 0.0010}  # EE. UU.; Europa: ver S8
+  etf:    {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0008}
   crypto: {commission_rate: 0.0018, commission_min: 1.75, half_spread: 0.0010, slippage: 0.0010}
-  future: {commission_per_unit: 0.85, commission_min: 0.85, half_spread: 0.0002, slippage: 0.0003}
+  future: {commission_per_unit: 2.25, commission_min: 2.25, half_spread: 0.0002, slippage: 0.0003}  # ES con tasas de CME
   forex:  {commission_rate: 0.00002, commission_min: 2.0, half_spread: 0.0001, slippage: 0.0001}
-  index:  {commission_rate: 0.0005, commission_min: 1.0, half_spread: 0.0005, slippage: 0.0005}
+  index:  {commission_per_unit: 0.005, commission_min: 1.0, half_spread: 0.0003, slippage: 0.0008}  # se opera vía ETF
