@@ -43,7 +43,7 @@ ya no cotizan** (en Europa cerca del 50 %) [P5].
 | --- | --- | --- |
 | Price Action Lab con datos de Norgate [P1] | Momentum: comprar las 10 acciones del S&P 100 con mayor subida a 6 meses, rebalanceo mensual, 1993–2020 | Rentabilidad anual **26 % sin deslistadas → 12,2 % con ellas** (casi la mitad). En el Nasdaq-100: **~46 % → 16,4 %**, y el drawdown máximo pasa de 41 % a más del 83 % |
 | Shumway y Warther, *Journal of Finance* 1999 [P2] | Acciones del Nasdaq deslistadas por malos resultados cuyo último retorno falta en CRSP | Ese retorno perdido es grande y negativo; proponen imputar **−55 %**. Tras corregirlo, el "efecto tamaño" del Nasdaq desaparece |
-| Shumway, *Journal of Finance* 1997 [P3] | Retornos de deslistado en CRSP | Las bajas por quiebra suelen ser sorpresa y su retorno real falta en la mayoría de casos |
+| Shumway, *Journal of Finance* 1997 [P3] | Retornos de deslistado en CRSP | Las bajas por quiebra suelen ser sorpresa y su retorno real falta en la mayoría de casos. Para NYSE/AMEX se le atribuye a menudo un retorno medio de **~−30 %** en bajas por malos resultados, pero **no pude confirmarlo**: el texto completo es de pago y el resumen público no da la cifra |
 | Elton, Gruber y Blake 1996 (citado en [P6]) | Fondos de inversión | Sobrestima de **~1,4 % al año** |
 | Carhart, Carpenter, Lynch y Musto 2002 [P7] | Fondos de inversión 1962–1995 | Sesgo de **0,07 % al año en muestras de 1 año y ~1 % al año en muestras de más de 15 años** |
 | Dimensional 2020 [P8] | Fondos activos de EE. UU. 1991–2020 | Sobrestima el alfa mediano en **0,60 % al año** |
@@ -170,7 +170,9 @@ Comprar datos no basta: el motor tiene que **usarlos** bien. Hoy faltan cuatro c
    falta una tabla que mapee "valor permanente ↔ ticker en cada periodo" (Sharadar `tickers`, Norgate `assetid`).
 3. **Deslistado como evento.** Cuando un valor deja de cotizar, el motor debe **cerrar la posición** con el último
    precio (o el pago de la compra). Si el proveedor no da ese retorno final y el deslistado fue por malos resultados,
-   usar una hipótesis pesimista como el −55 % de Shumway y Warther [P2] en vez de 0 %.
+   usar una hipótesis pesimista **según la bolsa** en vez de 0 %: **−55 % en Nasdaq** (Shumway y Warther [P2],
+   confirmado en su resumen) y **~−30 % en NYSE/AMEX** (atribuido a Shumway 1997 [P3], **sin confirmar**: el
+   texto completo es de pago). Para otras bolsas o si no se sabe, usar el valor más pesimista, −55 %.
 4. **Conector del proveedor** que entregue velas **sin ajustar** (`RawBar`, como hoy) y acciones corporativas en el
    formato de C3 (`CorporateAction.from_ex_date`, o el CSV de `load_actions_csv` con `symbol, ex_date, kind, value`
    y `available_at` opcional). Ojo: C3 espera el dividendo en acciones de **antes** del ex-date; Sharadar, EODHD
@@ -205,7 +207,7 @@ Dependen de C3 (PR #24) en `main`. El coordinador los pasará a `docs/TAREAS.md`
 | --- | --- | --- | --- |
 | **C7** | `data/` universo point-in-time | `feat/data-universo` | `data/universe.py`: `Listing` (id permanente, ticker, clase de activo, bolsa, primera y última fecha de cotización, motivo de baja) y `UniverseSource` con `members(as_of)` (valores que cotizaban y ya se conocían en `as_of`) y `index_members(index, as_of)` (pertenencia histórica a un índice; leer el futuro → `LookAheadError`). Fuente en memoria + carga desde CSV. Mapa id permanente ↔ ticker por periodo para tickers reutilizados. Tests: una empresa deslistada en 2008 aparece en 2007 y no en 2009; un ticker reutilizado da dos `Listing` distintos |
 | **C8** | `data/` conector Sharadar | `feat/data-sharadar` | `data/sources/sharadar.py`: lee la exportación en bloque (CSV) de `stocks`, `funds`, `actions`, `tickers` y `sp500` → `RawBar` **sin ajustar**, `CorporateAction` (splits y dividendos con `from_ex_date`) y `Listing` de C7. Sin red en los tests (CSV de ejemplo pequeños en `tests/`). Clave en `.env`, nunca en el repo. Test de control: el split 4×1 de AAPL (31-08-2020) ajustado con C3 da una serie continua. Si se elige EODHD, el mismo bloque con `data/sources/eodhd.py` |
-| **C9** | `data/` deslistados y aviso de sesgo | `feat/data-deslistados` | Evento de deslistado con último precio y retorno final (si falta y el motivo es de malos resultados: parámetro `delisting_return_default: -0.55` en `config/data.example.yaml`, fuente [P2]). Comprobación `survivorship_check(universe, as_of)` que avise si el universo de un backtest se eligió con la lista de hoy. Para cripto: lector del archivo público de Binance. **Avisar en el PR a Sebastián**: el motor (S5) tendrá que consumir el evento para cerrar posiciones |
+| **C9** | `data/` deslistados y aviso de sesgo | `feat/data-deslistados` | Evento de deslistado con último precio y retorno final (si falta y el motivo es de malos resultados: parámetro `delisting_return_default` **por bolsa** en `config/data.example.yaml`: `NASDAQ: -0.55` [P2], `NYSE`/`AMEX: -0.30` [P3, sin confirmar, PROVISIONAL], `default: -0.55`). Comprobación `survivorship_check(universe, as_of)` que avise si el universo de un backtest se eligió con la lista de hoy. Para cripto: lector del archivo público de Binance. **Avisar en el PR a Sebastián**: el motor (S5) tendrá que consumir el evento para cerrar posiciones |
 
 Cambios en `config/` que traerían estos bloques (provisionales):
 
@@ -213,7 +215,11 @@ Cambios en `config/` que traerían estos bloques (provisionales):
 # config/data.example.yaml
 survivorship:
   provider: sharadar          # sharadar | eodhd | norgate | none
-  delisting_return_default: -0.55   # Shumway y Warther (1999), solo bajas por malos resultados sin precio final
+  delisting_return_default:   # solo bajas por malos resultados sin precio final
+    NASDAQ: -0.55   # Shumway y Warther (1999) [P2], confirmado en el resumen
+    NYSE: -0.30     # Shumway (1997) [P3], PROVISIONAL: sin confirmar (texto completo de pago)
+    AMEX: -0.30     # igual que NYSE, PROVISIONAL
+    default: -0.55  # otras bolsas o desconocida: el valor más pesimista
   warn_if_universe_is_current: true
 ```
 
