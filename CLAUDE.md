@@ -42,8 +42,10 @@ Tu humano es principiante: haz tú todo lo técnico. Español, directo, pocas l�
 
 - **Etapa 1, el motor, a la vez:** **Carlos:** `data/` (hecho), `strategies/`, `validation/`, `events/`.
   **Sebastián:** `risk/`, `portfolio/`, `backtest_and_sim/`, `execution/`.
-- **Etapa 2:** **Sebastián** junta todo (`engine/`) y hace la interfaz (`product_api/`, `app/`).
-  **Carlos** investiga (`docs/investigacion/`) y deja propuestas concretas.
+- **Etapa 2:** **Sebastián** junta todo (`engine/`). **Carlos** investiga (`docs/investigacion/`) y deja propuestas
+  concretas.
+- **Etapa 3, al final de todo:** **Sebastián** hace la interfaz (`product_api/`, `app/`). Primero el producto para
+  nosotros (decisión #24).
 - Si tu humano te pide un bloque del otro: no lo hagas; dile de quién es y ofrécele su siguiente bloque.
   Solo se cambia el reparto si los dos lo deciden y se edita `docs/TAREAS.md`.
 - Los módulos se conectan solo por `core/interfaces.py` y `core/contracts.py` (lee sus docstrings: ahí están

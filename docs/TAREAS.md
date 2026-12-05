@@ -41,17 +41,15 @@
 | S3 | `backtest_and_sim/` simulador | `feat/simulador` | `sim_broker.py` → `SimBroker(reader, costs)` cumple `Broker` tal como lo describe su docstring en `core/interfaces.py` (`submit` deja pendiente, `fills(now)` ejecuta en la apertura de la vela siguiente, `configure`, `state`); lleva cash, posiciones (con `last_price`), equity, pico y equity de inicio de día UTC. Tests: compra, cierre FLAT, costes, BLOCK no hace nada, nunca usa datos del futuro |
 | S4 | `execution/` IBKR en paper | `feat/ibkr-paper` | `ibkr_broker.py` → `IbkrBroker` cumple `Broker` (mismo docstring) contra la cuenta **paper** de IBKR (TWS/Gateway, puerto 7497, datos en `.env`); reconcilia posiciones al arrancar. Tests con un cliente falso (sin conexión real) |
 
-## Etapa 2 · Juntarlo todo y la interfaz (Sebastián) · Investigación (Carlos)
+## Etapa 2 · Juntarlo todo (Sebastián) · Investigación (Carlos)
 
 Cada uno empieza su Etapa 2 al acabar sus bloques de la Etapa 1. Sebastián integra lo que ya esté en `main`.
 
-### Sebastián — integración e interfaz
+### Sebastián — integración
 
 | ID | Bloque | Rama | Qué entregar |
 | --- | --- | --- | --- |
 | S5 | `engine/` integración | `feat/integracion` | `engine/runner.py`: en cada paso de tiempo `now`: `broker.fills(now)` → `broker.configure(...)` con capital y `KillSwitch` → `broker.state(now)` → para cada activo: `PointInTimeReader(adjusted=True)` → estrategias → `Director` → `RiskGate` → `broker.submit` → `Journal` (mismo código con `SimBroker` e `IbkrBroker`). Acciones corporativas: la fuente en memoria de `data/` hasta que I2 proponga una real. `engine/journal.py`: diario en DuckDB/JSON. `engine/backtest.py`: `python -m engine.backtest --desde 2015-01-01` lanza un backtest completo y muestra el informe de `validation/`. Guarda el kill-switch entre reinicios. Test de punta a punta con datos sintéticos |
-| S6 | `product_api/` API local | `feat/api` | FastAPI: estado de la cuenta, posiciones, diario, estrategias, lanzar backtest, capital asignado, modo (simulación / semiautomático / automático) y kill-switch. Tests con el cliente de pruebas de FastAPI |
-| S7 | `app/` escritorio | `feat/app` | Tauri + React con las pantallas de ARQUITECTURA (primero Panel principal, Diario y Ajustes con kill-switch) y notificaciones nativas, conectada a `product_api/` |
 
 ### Carlos — investigación
 
@@ -66,6 +64,18 @@ código o en `config/`, con números y fuentes). Rama `docs/investigacion-<ID>`.
 | I3 | Parámetros de las 3 ★ | `docs/investigacion-I3` | Evidencia académica sobre medias, RSI/Bollinger y momentum relativo; rangos razonables (mesetas, no picos) |
 | I4 | Fichas de las estrategias 4–12 | `docs/investigacion-I4` | Una ficha por estrategia: lógica, datos, régimen, evidencia, riesgos |
 | I5 | Noticias y sentimiento | `docs/investigacion-I5` | Fuentes por API, coste y cómo usarlas solo para ajustar riesgo |
+
+## Etapa 3 · Interfaz (al final de todo)
+
+Primero queremos el producto funcionando para nosotros (decisión #24 de `docs/DECISIONES.md`): la API y la app
+se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadie empieza S6 ni S7.
+
+### Sebastián — interfaz
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S6 | `product_api/` API local | `feat/api` | FastAPI: estado de la cuenta, posiciones, diario, estrategias, lanzar backtest, capital asignado, modo (simulación / semiautomático / automático) y kill-switch. Tests con el cliente de pruebas de FastAPI |
+| S7 | `app/` escritorio | `feat/app` | Tauri + React con las pantallas de ARQUITECTURA (primero Panel principal, Diario y Ajustes con kill-switch) y notificaciones nativas, conectada a `product_api/` |
 
 ## Decisiones que solo podéis tomar vosotros (bloquean valores, no código)
 
