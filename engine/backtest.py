@@ -1,7 +1,7 @@
 """Backtest completo con el mismo motor que opera en paper/real.
 
 Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simbolos SPY QQQ ...]
-[--capital 10000] [--salida runs/mi_prueba]``
+[--capital 10000] [--acciones acciones.csv] [--salida runs/mi_prueba]``
 
 - Datos: almacén Parquet de ``data/`` (``config/data``: ``store_path``). Velas anteriores a ``--desde`` se usan
   solo como historia (calentamiento de indicadores); las decisiones empiezan en ``--desde``.
@@ -9,7 +9,8 @@ Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simb
 - Acciones corporativas (C3): CSV de ``--acciones`` o ``corporate_actions_path`` de ``config/data``. Estrategias y
   director ven precios ajustados point-in-time; el simulador ejecuta a precios reales y ajusta posiciones.
 - Piezas reales: estrategias ★ (C2), ``VotingDirector`` (S2), ``RiskEngine`` + ``CostModel`` + ``KillSwitch`` (S1)
-  y ``SimBroker`` (S3), todas leyendo del mismo ``GuardedReader``.
+  y ``SimBroker`` (S3). Estrategias y director leen del mismo ``GuardedReader`` (ajustado si hay acciones
+  corporativas); el ``SimBroker``, de otro también vigilado pero sin ajustar (precios reales).
 - Salida (``--salida``, por defecto ``runs/backtest-<fecha>``): ``journal.jsonl`` (diario completo),
   ``equity.csv`` (curva diaria), ``engine_state.json`` (estado final; nunca el del modo paper/live).
 
