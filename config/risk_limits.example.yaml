@@ -34,3 +34,5 @@ costs:
     BVME:  {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.001}   # Italia: FTT 0,1 %
     LSE:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.005}   # Reino Unido: stamp duty 0,5 %
     XETRA: {commission_rate: 0.0005, commission_min: 3.0}                        # Alemania: sin impuesto de compra
+    IBIS:  {commission_rate: 0.0005, commission_min: 3.0}                        # = XETRA (código que usa IBKR)
+  # Acciones, ETF e índices fuera de USD cuya bolsa no esté aquí dan error (no se usan los costes de EE. UU.).

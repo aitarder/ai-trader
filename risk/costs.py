@@ -17,6 +17,8 @@ Parámetros: primero los de la clase de activo (``costs.stock``, ``costs.etf``�
 tiene entrada en ``costs.exchanges``, sus claves sustituyen a las de la clase. Si la entrada de la bolsa define
 ``commission_per_unit`` o ``commission_rate``, **toda la comisión** sale de ella (las claves de comisión que no
 ponga valen 0 / sin tope), para no mezclar una comisión por acción de EE. UU. con un porcentaje europeo.
+Acciones, ETF e índices en una moneda distinta de USD **sin** entrada de su bolsa dan ``ValueError`` (no se usan en
+silencio los costes de EE. UU., que son más baratos).
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ _RATE_KEYS = ("commission_per_unit", "commission_rate", "commission_min", "half_
 _KNOWN_KEYS = {*_RATE_KEYS, "commission_max_rate"}
 _COMMISSION_KEYS = {"commission_per_unit", "commission_rate", "commission_min", "commission_max_rate"}
 EXCHANGES_KEY = "exchanges"
+# Clases cuyas comisiones por defecto son las de EE. UU.: fuera de USD exigen una entrada de su bolsa.
+_US_DEFAULT_CLASSES = {AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX}
 
 
 def _non_negative(data: Mapping[str, Any], key: str, where: str) -> float:
@@ -135,15 +139,23 @@ class CostModel:
         """Parámetros de la clase del activo con la sobrescritura de su bolsa, si la hay.
 
         Sin costes configurados para la clase no se opera (``KeyError``), aunque la bolsa tenga entrada.
+        Acciones, ETF e índices fuera de USD sin entrada de su bolsa → ``ValueError``: los costes por defecto son los
+        de EE. UU., más baratos que los europeos, y usarlos en silencio infravaloraría los costes.
         """
         try:
             base = self._params[instrument.asset_class]
         except KeyError as exc:
             raise KeyError(f"no hay costes configurados para '{instrument.asset_class}'") from exc
-        if instrument.exchange is None:
-            return base
-        override = self._exchanges.get(instrument.exchange.strip().upper())
-        return base if override is None else base.with_override(override)
+        exchange = (instrument.exchange or "").strip().upper()
+        override = self._exchanges.get(exchange) if exchange else None
+        if override is not None:
+            return base.with_override(override)
+        if instrument.asset_class in _US_DEFAULT_CLASSES and instrument.currency.strip().upper() != "USD":
+            raise ValueError(
+                f"costes desconocidos para {instrument.symbol} ({instrument.exchange}, {instrument.currency}): "
+                f"añade costs.{EXCHANGES_KEY}.{exchange or '<EXCHANGE>'} en config/risk_limits"
+            )
+        return base
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
         """Coste total para ``quantity`` unidades a ``price``: positiva = compra (paga impuesto), negativa = venta."""

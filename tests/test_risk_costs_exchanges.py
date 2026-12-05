@@ -22,6 +22,7 @@ EUROPE = {"commission_rate": 0.0005, "commission_min": 3.0}
 COSTS: dict[str, Any] = {
     "stock": {**US, "half_spread": 0.0006, "slippage": 0.001},
     "etf": US,
+    "index": US,
     "crypto": {"commission_rate": 0.0018, "commission_min": 1.75, "commission_max_rate": 0.01},
     "exchanges": {
         "BME": {**EUROPE, "buy_tax_rate": 0.002},
@@ -146,3 +147,33 @@ def test_risk_engine_passes_sign_to_costs() -> None:
     held_short = Position(SAN, -100, 10.0, 10.0)
     cover = gate.evaluate(proposal(instrument=SAN, direction=Direction.FLAT), state(held_short), 10.0, NOW)
     assert cover.estimated_costs == pytest.approx(m.estimate(SAN, 100, 10.0))
+
+
+# ------------------------------------------------------------------ moneda no USD sin entrada de su bolsa
+
+
+@pytest.mark.parametrize("exchange", [None, "IBIS_DESCONOCIDA", "EBS"])
+@pytest.mark.parametrize("asset_class", [AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX])
+def test_non_usd_without_exchange_entry_raises(asset_class: AssetClass, exchange: str | None) -> None:
+    instrument = Instrument("X", asset_class, "EUR", exchange)
+    with pytest.raises(ValueError, match=r"costes desconocidos para X .*añade costs\.exchanges\."):
+        model().estimate(instrument, 10, 100.0)
+
+
+def test_non_usd_other_classes_unchanged() -> None:
+    m = CostModel.from_dict({**COSTS, "forex": {"commission_rate": 0.00002, "commission_min": 2.0}})
+    assert m.estimate(Instrument("BTC-EUR", AssetClass.CRYPTO, "EUR"), 0.1, 40_000.0) > 0
+    assert m.estimate(Instrument("EURGBP", AssetClass.FOREX, "GBP"), 10_000, 0.85) > 0
+
+
+def test_ibis_alias_costs_like_xetra() -> None:
+    m = CostModel.from_config()
+    xetra = Instrument("SAP", AssetClass.STOCK, "EUR", "XETRA")
+    ibis = Instrument("SAP", AssetClass.STOCK, "EUR", "IBIS")
+    assert m.params_for(ibis) == m.params_for(xetra)
+    assert m.estimate(ibis, 10, 100.0) == pytest.approx(m.estimate(xetra, 10, 100.0))
+
+
+def test_usd_without_exchange_works_as_before() -> None:
+    m = CostModel.from_config()
+    assert m.estimate(Instrument("AAPL", AssetClass.STOCK), 10, 100.0) == pytest.approx(1.0 + 1000 * SPREAD)
