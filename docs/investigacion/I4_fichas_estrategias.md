@@ -15,8 +15,9 @@
   **26 % menor fuera de la muestra** del estudio y un **58 % menor después de publicarse**
   ([McLean y Pontiff, 2016](https://econpapers.repec.org/RePEc:bla:jfinan:v:71:y:2016:i:1:p:5-32)). Regla práctica
   para todas las fichas: **esperar como mucho la mitad** de lo que dice el estudio original.
-- **Costes de referencia (de I1):** ida y vuelta ≈ **0,22 %** en ETF, **0,32 %** en acciones de EE. UU. líquidas y
-  **0,42–0,52 %** en órdenes pequeñas de acciones (el mínimo de 1 USD de comisión pesa). Cripto ≈ 0,4 % + comisión.
+- **Costes de referencia (de I1):** ida y vuelta **sin comisión** ≈ **0,22 %** en ETF y **0,32 %** en acciones de
+  EE. UU. líquidas; con la comisión mínima de 1 USD, **0,42–0,52 %** en órdenes de 1.000–2.000 USD de acciones
+  (0,32–0,42 % en ETF). Cripto ≈ 0,4 % + comisión.
 - **Las 3 ★ ya hechas:** `trend_v1` (cruce de medias 20/50 + Donchian 20), `mean_reversion_v1` (RSI 14 + Bollinger
   20, FLAT con tendencia fuerte) y `momentum_v1` (ranking 6-1 meses dentro de un universo; recibe `BarReader`).
 
@@ -261,7 +262,7 @@ comprado; si ha bajado, fuera (o corto). A diferencia de `momentum_v1`, no compa
 - `strength` = |puntuación| (1/3, 2/3 o 1). `confidence` = 0,5, bajando a 0,25 si la volatilidad de 20 velas está
   por encima del doble de la de 252 (los giros bruscos tras pánicos son donde el momentum se estrella:
   [Daniel y Moskowitz, 2016](https://www.nber.org/papers/w20439)).
-- `min_history` = 253.
+- `min_history` = 276 (252 velas antes del último cierre de mes, más hasta 23 sesiones del mes en curso).
 
 **Datos:** cierres diarios. **Ya los tenemos.** Universo recomendado: ETF de índices de bolsa de varias regiones,
 ETF de bonos (p. ej. de Tesoro), oro y materias primas, y BTC/ETH. Tipo sin riesgo: `^IRX` (letra a 13 semanas)
@@ -463,7 +464,7 @@ materias primas.
 
 - Escalar las carteras por la inversa de la varianza del mes anterior aumentó los ratios de Sharpe del mercado y
   de varios factores, porque cuando sube la volatilidad no sube igual la rentabilidad esperada
-  ([Moreira y Muir, 2017](https://www.nber.org/papers/22208)).
+  ([Moreira y Muir, 2017](https://www.nber.org/papers/w22208)).
 - En 60 activos desde 1926, el Sharpe mejora en los "activos de riesgo" (bolsa y crédito) pero apenas cambia en
   bonos, divisas y materias primas; en todos reduce los extremos (colas)
   ([Harvey y otros, 2018](https://people.duke.edu/~charvey/Research/Published_Papers/P135_The_impact_of.pdf)).
@@ -523,12 +524,12 @@ pueden ser negativos (solo son "menos malos").
   se limita a acciones pequeñas ni a fin de año, y aparece en 31 de 35 países
   ([McConnell y Xu, 2008](https://econpapers.repec.org/RePEc:taf:ufajxx:v:64:y:2008:i:2:p:49-64);
   [resumen CFA](https://rpc.cfainstitute.org/research/financial-analysts-journal/2008/equity-returns-at-the-turn-of-the-month)).
-  El primero en documentarlo fue Lakonishok y Smidt (1988) con el Dow Jones 1897–1986, según
+  Los primeros en documentarlo fueron Lakonishok y Smidt (1988) con el Dow Jones 1897–1986, según
   [esta versión del trabajo](https://docs.lib.purdue.edu/ciberwp/43).
-- Sell in May: en 36 de 37 países, la rentabilidad de noviembre–abril fue significativamente mayor que la de
+- Sell in May: en 36 de 37 países, la rentabilidad de noviembre–abril fue mayor (significativamente en muchos de ellos) que la de
   mayo–octubre ([Bouman y Jacobsen, 2002](https://ideas.repec.org/a/aea/aecrev/v92y2002i5p1618-1635.html)); hay una
   revisión posterior que lo vuelve a examinar con más datos
-  ([Jacobsen, "an even bigger puzzle"](https://www.tias.edu/docs/default-source/Kennisartikelen/ssrn-id2154873.pdf)).
+  ([Jacobsen y Zhang, "an even bigger puzzle"](https://www.tias.edu/docs/default-source/Kennisartikelen/ssrn-id2154873.pdf)).
 - **Caída tras publicarse:** McConnell y Xu muestran que el cambio de mes siguió en 1987–2005, después de publicarse
   en 1988. No he encontrado datos fiables de 2006 en adelante: **es lo primero que hay que medir** en nuestro
   backtest. Otros efectos de calendario (enero, fin de semana) se debilitaron y no los propongo.
@@ -537,9 +538,9 @@ pueden ser negativos (solo son "menos malos").
 siempre sale alguno "bueno"): solo se prueban estas dos reglas, fijadas de antemano por la literatura, y se
 registran en `trial_registry`. También: cerrar en el día equivocado por un festivo mal calculado.
 
-**Frecuencia y costes:** cambio de mes = 12 operaciones al año por ETF. Coste ≈ 12 × 0,22 % ≈ **2,6 % al año**.
+**Frecuencia y costes:** cambio de mes = 12 operaciones al año por ETF. Coste ≈ 12 × 0,22 % ≈ **2,6 % al año sin comisión** (≈ 3,8 % con órdenes de 2.000 USD).
 Ganancia bruta histórica ≈ 4 × 0,15 % ≈ 0,6 % al mes ≈ 7 % al año (1926–2005). Con la regla de "la mitad" (≈ 3,5 %)
-queda poco margen sobre 2,6 %: **los costes deciden**. Operar solo un ETF muy líquido (spread mínimo) y con
+queda poco margen sobre 2,6–3,8 %: **los costes deciden**. Operar solo un ETF muy líquido (spread mínimo) y con
 órdenes grandes para que la comisión mínima pese poco.
 
 **Correlación esperada:** casi nula con las tres ★ (depende de la fecha, no del precio) — la que **más diversifica**
@@ -583,7 +584,7 @@ llega tarde), justo cuando el momentum se estrella y el rebote es más fuerte.
 
 - Una regla de media de 10 meses aplicada desde 1900 a la bolsa de EE. UU. y desde 1973 a otras clases de activos
   mejoró la rentabilidad ajustada por riesgo y redujo los drawdowns
-  ([Faber, 2007, SSRN 962461](https://www.scribd.com/doc/116881446/SSRN-id962461)). Es un trabajo de un gestor,
+  ([Faber, 2007, SSRN 962461](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=962461)). Es un trabajo de un gestor,
   publicado en una revista práctica: tomarlo con cautela.
 - Modelos de cambio de régimen (Markov) para turbulencia, inflación y crecimiento: una asignación dinámica según el
   régimen previsto batió a la estática **fuera de muestra**, sobre todo para quien quiere evitar grandes pérdidas
@@ -666,20 +667,20 @@ Al estilo de C2 en `docs/TAREAS.md`. Todos: hereda de `BaseStrategy` (salvo los 
 motivo, parámetros en `config/strategies.example.yaml` (`params=None` = leer la config), tests con velas
 sintéticas que incluyan un caso de "no mirar el futuro". El coordinador los pasará a `TAREAS.md`.
 
-| ID sugerido | Dueño | Rama | Qué entregar |
+| ID | Dueño | Rama | Qué entregar |
 | --- | --- | --- | --- |
-| C7 | Carlos | `feat/estrategia-tsmom` | `strategies/tsmom.py` → `TimeSeriesMomentumStrategy(params=None)`, id `tsmom_v1`, horizonte LONG. Signo medio de rentabilidades a 21/63/252 velas calculadas al **último cierre de mes ya cerrado**; `strength` = \|media\|; `confidence` 0,5 (0,25 si vol 20 > 2 × vol 252). Tests: tendencia sintética al alza → LONG, a la baja → SHORT, mes sin cerrar no cambia la señal, historia < 253 → FLAT |
-| C8 | Carlos | `feat/estrategia-estacionalidad` | `strategies/seasonality.py` → `SeasonalityStrategy(params=None)`, id `seasonality_v1`, SHORT. Cambio de mes (LONG del cierre del penúltimo día hábil al cierre del 3.º día hábil del mes siguiente) y Sell in May opcional (`enabled: false` por defecto, `strength` 0,3). Solo bolsa (STOCK/ETF/INDEX); resto → FLAT con `confidence` 0. Festivos: lista por bolsa en config (`holidays`), lunes–viernes si falta. Tests: fechas de ejemplo dentro y fuera de la ventana, mes con festivo al final, cripto → FLAT |
-| C9 | Carlos | `feat/estrategia-panico` | `strategies/panic_rebound.py` → `PanicReboundStrategy(reader, eligible, params=None)`, id `panic_rebound_v1`, SHORT. Lee `^VIX` con el `BarReader` (`as_of=now`); percentil en 500 velas ≥ 0,90 y VIX ≥ 1,15 × media 10 → LONG; mantener con percentil ≥ 0,60 hasta 10 velas; activo fuera de `eligible` o sin VIX suficiente → FLAT con `confidence` 0. Tests con un lector falso: VIX en pico → LONG, VIX normal → FLAT, lector que devuelve velas futuras → `LookAheadError` |
-| C10 | Carlos | `feat/events-regimen` | `events/regime.py` → `RegimeEventSource(reader, market, vix, params=None)` cumple `EventSource`; `MarketEvent` categoría `"regimen"` según la ficha 12 (tendencia 200, percentil VIX, ratio de volatilidad; histéresis; sin estado). Parámetros en `config/events.example.yaml`, sección `regime_v1`, PROVISIONALES. Tests: mercado alcista tranquilo → LONG, caída con VIX alto → SHORT, oscilación alrededor del umbral no cambia de régimen cada día |
-| C11 | Carlos | `feat/estrategia-ruptura` | `strategies/breakout.py` → `BreakoutStrategy(params=None)`, id `breakout_v1`, SHORT. Rango de 20 velas **anteriores**, consolidación ≤ 5 × ATR(14), volumen ≥ 1,5 × media 20; mantener hasta 10 velas por encima del nivel; ruptura fallida → SHORT 0,5. Modo opcional `trigger: squeeze` (ficha 5) para probar la compresión sin otra clase. Tests: ruptura con y sin volumen, rango ancho → FLAT, la vela actual no entra en el rango |
-| C12 | Carlos | `feat/events-resultados` | **Solo cuando I2/I5 decidan la fuente.** `events/earnings.py` → `EarningsEventSource` (resultados con hora de publicación point-in-time: post-market = conocido al día siguiente) y `strategies/earnings.py` → `EarningsStrategy(events, params=None)`, id `earnings_v1`, SHORT, según la ficha 8. Tests: resultado publicado después del cierre no se usa ese día |
-| C13 | Carlos | `feat/estrategia-pares` | **Bloqueado** hasta decidir cortos y órdenes en paquete. `strategies/pairs.py` → `PairsStrategy(reader, pairs, params=None)`, id `pairs_v1`, según la ficha 6 (β y prueba re-estimados cada 63 velas solo con pasado) |
-| S8b | Sebastián | `feat/director-v2` | En `portfolio/`: (a) salida por tiempo `max_holding_bars` por estrategia; (b) abstención si se decide (FLAT con `confidence` 0 fuera del denominador); (c) usar el evento `"regimen"` para multiplicar pesos de grupo y `base_risk` (multiplicadores PROVISIONALES en `config/portfolio.example.yaml`); (d) nuevos `correlation_groups`. Avisar en el PR del cambio de la regla (1) de S2 |
-| S9 | Sebastián | `feat/risk-vol-cartera` | Volatilidad objetivo de cartera (ficha 10): factor min(1, 10 % / vol realizada de la cartera en 20 velas) aplicado al riesgo por operación o a la exposición total, en `risk/` (determinista). Tests: cartera volátil → tamaños menores; nunca > 1 |
+| C9 | Carlos | `feat/estrategia-tsmom` | `strategies/tsmom.py` → `TimeSeriesMomentumStrategy(params=None)`, id `tsmom_v1`, horizonte LONG. Signo medio de rentabilidades a 21/63/252 velas calculadas al **último cierre de mes ya cerrado**; `strength` = \|media\|; `confidence` 0,5 (0,25 si vol 20 > 2 × vol 252). Tests: tendencia sintética al alza → LONG, a la baja → SHORT, mes sin cerrar no cambia la señal, historia < 276 → FLAT |
+| C11 | Carlos | `feat/estrategia-estacionalidad` | `strategies/seasonality.py` → `SeasonalityStrategy(params=None)`, id `seasonality_v1`, SHORT. Cambio de mes (LONG del cierre del penúltimo día hábil al cierre del 3.º día hábil del mes siguiente) y Sell in May opcional (`enabled: false` por defecto, `strength` 0,3). Solo bolsa (STOCK/ETF/INDEX); resto → FLAT con `confidence` 0. Festivos: lista por bolsa en config (`holidays`), lunes–viernes si falta. Tests: fechas de ejemplo dentro y fuera de la ventana, mes con festivo al final, cripto → FLAT |
+| C12 | Carlos | `feat/estrategia-panico` | `strategies/panic_rebound.py` → `PanicReboundStrategy(reader, eligible, params=None)`, id `panic_rebound_v1`, SHORT. Lee `^VIX` con el `BarReader` (`as_of=now`); percentil en 500 velas ≥ 0,90 y VIX ≥ 1,15 × media 10 → LONG; mantener con percentil ≥ 0,60 hasta 10 velas; activo fuera de `eligible` o sin VIX suficiente → FLAT con `confidence` 0. Tests con un lector falso: VIX en pico → LONG, VIX normal → FLAT, lector que devuelve velas futuras → `LookAheadError` |
+| C13 | Carlos | `feat/events-regimen` | `events/regime.py` → `RegimeEventSource(reader, market, vix, params=None)` cumple `EventSource`; `MarketEvent` categoría `"regimen"` según la ficha 12 (tendencia 200, percentil VIX, ratio de volatilidad; histéresis; sin estado). Parámetros en `config/events.example.yaml`, sección `regime_v1`, PROVISIONALES. Tests: mercado alcista tranquilo → LONG, caída con VIX alto → SHORT, oscilación alrededor del umbral no cambia de régimen cada día |
+| C20 | Carlos | `feat/estrategia-ruptura` | `strategies/breakout.py` → `BreakoutStrategy(params=None)`, id `breakout_v1`, SHORT. Rango de 20 velas **anteriores**, consolidación ≤ 5 × ATR(14), volumen ≥ 1,5 × media 20; mantener hasta 10 velas por encima del nivel; ruptura fallida → SHORT 0,5. Modo opcional `trigger: squeeze` (ficha 5) para probar la compresión sin otra clase. Tests: ruptura con y sin volumen, rango ancho → FLAT, la vela actual no entra en el rango |
+| C10 + C21 | Carlos | `feat/events-resultados` + `feat/estrategia-resultados` | **Solo cuando I2/I5 decidan la fuente.** `events/earnings.py` → `EarningsEventSource` (resultados con hora de publicación point-in-time: post-market = conocido al día siguiente) y `strategies/earnings.py` → `EarningsStrategy(events, params=None)`, id `earnings_v1`, SHORT, según la ficha 8. Tests: resultado publicado después del cierre no se usa ese día |
+| C22 | Carlos | `feat/estrategia-pares` | **Bloqueado** hasta decidir cortos y órdenes en paquete. `strategies/pairs.py` → `PairsStrategy(reader, pairs, params=None)`, id `pairs_v1`, según la ficha 6 (β y prueba re-estimados cada 63 velas solo con pasado) |
+| S9 | Sebastián | `feat/director-v2` | En `portfolio/`: (a) salida por tiempo `max_holding_bars` por estrategia; (b) abstención si se decide (FLAT con `confidence` 0 fuera del denominador); (c) usar el evento `"regimen"` para multiplicar pesos de grupo y `base_risk` (multiplicadores PROVISIONALES en `config/portfolio.example.yaml`); (d) nuevos `correlation_groups`. Avisar en el PR del cambio de la regla (1) de S2 |
+| S10 | Sebastián | `feat/vol-objetivo` | Volatilidad objetivo de cartera (ficha 10): factor min(1, 10 % / vol realizada de la cartera en 20 velas) aplicado al riesgo por operación o a la exposición total, en `risk/` (determinista). Tests: cartera volátil → tamaños menores; nunca > 1 |
 
-Notas: el ID S8 ya lo usa I1 (costes por bolsa), por eso el del director va como "S8b"; el coordinador puede
-renumerar. Las fichas 5 y 10 no tienen bloque propio de estrategia a propósito (5 va dentro de C11; 10 va a S9).
+Notas: IDs según `docs/TAREAS.md` (Etapa 2b). Las fichas 5 y 10 no tienen bloque propio de estrategia a propósito
+(5 va dentro de C20; 10 va a S10).
 
 ## Fuentes
 
@@ -731,7 +732,7 @@ renumerar. Las fichas 5 y 10 no tienen bloque propio de estrategia a propósito 
   Management* 31(3): https://ideas.repec.org/p/cor/louvrp/1848.html · borrador de 2002:
   https://www.econbiz.de/Record/implied-volatility-indices-as-leading-indicators-of-stock-index-returns-giot-pierre/10005042796
 - Moreira, A. y Muir, T. (2017), "Volatility-Managed Portfolios", *Journal of Finance* 72(4):
-  https://www.nber.org/papers/22208
+  https://www.nber.org/papers/w22208
 - Cederburg, S., O'Doherty, M., Wang, F. y Yan, X. (2020), "On the Performance of Volatility-Managed Portfolios",
   *Journal of Financial Economics* 138(1): https://econpapers.repec.org/RePEc:eee:jfinec:v:138:y:2020:i:1:p:95-117
 - McConnell, J. y Xu, W. (2008), "Equity Returns at the Turn of the Month", *Financial Analysts Journal* 64(2):
@@ -739,10 +740,10 @@ renumerar. Las fichas 5 y 10 no tienen bloque propio de estrategia a propósito 
   https://docs.lib.purdue.edu/ciberwp/43
 - Bouman, S. y Jacobsen, B. (2002), "The Halloween Indicator, 'Sell in May and Go Away': Another Puzzle",
   *American Economic Review* 92(5): https://ideas.repec.org/a/aea/aecrev/v92y2002i5p1618-1635.html
-- Jacobsen, B., "The Halloween indicator, 'Sell in May and go Away': an even bigger puzzle" (SSRN 2154873):
+- Jacobsen, B. y Zhang, C. Y. (2012), "The Halloween indicator, 'Sell in May and go Away': an even bigger puzzle" (SSRN 2154873):
   https://www.tias.edu/docs/default-source/Kennisartikelen/ssrn-id2154873.pdf
 - Faber, M. (2007, actualizado 2013), "A Quantitative Approach to Tactical Asset Allocation", *Journal of Wealth
-  Management* (SSRN 962461): https://www.scribd.com/doc/116881446/SSRN-id962461
+  Management* (SSRN 962461): https://papers.ssrn.com/sol3/papers.cfm?abstract_id=962461
 - Kritzman, M., Page, S. y Turkington, D. (2012), "Regime Shifts: Implications for Dynamic Strategies", *Financial
   Analysts Journal* 68(3): https://econpapers.repec.org/RePEc:taf:ufajxx:v:68:y:2012:i:3:p:22-39
 - Costes de ida y vuelta: `docs/investigacion/I1_costes_ibkr.md` (rama `docs/investigacion-I1`).
