@@ -32,6 +32,9 @@ def test_limits_from_config_file() -> None:
         ("max_exposure_per_asset", "0.2"),
         ("max_total_drawdown", True),
         ("allocated_capital", 0),
+        ("allocated_capital", float("nan")),
+        ("allocated_capital", float("inf")),
+        ("risk_per_trade", float("nan")),
         ("allow_short", "no"),
     ],
 )
@@ -92,6 +95,9 @@ def test_costs_unknown_class_and_bad_config() -> None:
         CostModel.from_dict({"bonos": {"commission_rate": 0.001}})
     with pytest.raises(ValueError):
         CostModel.from_dict({"stock": {"slippage": -0.1}})
+    for bad in (float("nan"), float("inf")):  # NaN pasaba "value < 0" y daba costes NaN
+        with pytest.raises(ValueError):
+            CostModel.from_dict({"stock": {"slippage": bad}})
     with pytest.raises(ValueError):
         CostModel({}).estimate(SPY, 1, 0)
 
