@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from core.contracts import Bar, Fill
@@ -125,6 +125,9 @@ def walk_forward_windows(start: datetime, end: datetime, config: WalkForwardConf
     """
     _require_utc("start", start)
     _require_utc("end", end)
+    # Aritmética en UTC: con una zona con horario de verano, ``+ timedelta`` suma hora de reloj y el hueco
+    # purga + embargo podría quedarse una hora corto.
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
     windows: list[WalkForwardWindow] = []
     test_start = start + config.train + config.gap
     while test_start + config.test <= end:

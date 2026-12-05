@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -282,3 +283,15 @@ def test_stitched_metrics_match_stitched_curve() -> None:
     assert m.sharpe == pytest.approx(reference.sharpe)
     assert m.max_drawdown == pytest.approx(reference.max_drawdown)
     assert simple_returns(result.stitched_curve) == pytest.approx(list(result.stitched_returns))
+
+
+def test_windows_use_real_time_across_dst() -> None:
+    """Revisión: con una zona con horario de verano, el hueco purga + embargo se mide en tiempo real."""
+    madrid = ZoneInfo("Europe/Madrid")
+    start = datetime(2024, 3, 21, tzinfo=madrid)
+    cfg = config(train=10 * DAY, test=5 * DAY, step=5 * DAY, purge=DAY, embargo=timedelta(0))
+    windows = walk_forward_windows(start, start + 20 * DAY, cfg)
+    assert windows
+    for w in windows:
+        assert w.test_start.astimezone(UTC) - w.train_end.astimezone(UTC) == cfg.gap
+        assert w.test_end.astimezone(UTC) - w.test_start.astimezone(UTC) == cfg.test
