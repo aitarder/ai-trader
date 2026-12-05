@@ -44,6 +44,7 @@ Datos que faltan (todo cae del lado neutral, sin evento, como pide ARQUITECTURA 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -78,6 +79,11 @@ class FearParams:
     official_close_time: time
 
     def __post_init__(self) -> None:
+        numbers = ("enter_level", "exit_level", "extreme_level", "full_rise", "max_staleness_days", "confidence")
+        for name in (*numbers, "min_plausible_level", "max_plausible_level"):
+            value = getattr(self, name)
+            if not math.isfinite(value):  # nan/inf pasarían ``<= 0``; inf en max_staleness_days rompe timedelta
+                raise ValueError(f"{name} debe ser un número finito, recibido {value}")
         if not 0 < self.exit_level <= self.enter_level < self.extreme_level:
             raise ValueError("hace falta 0 < exit_level <= enter_level < extreme_level")
         if self.spike_window < 1:
@@ -134,8 +140,8 @@ class FearParams:
 
 def _number(raw: Mapping[str, Any], key: str) -> float:
     value = raw[key]
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(f"{SOURCE_ID}.{key} debe ser un número, recibido {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"{SOURCE_ID}.{key} debe ser un número finito, recibido {value!r}")
     return float(value)
 
 
