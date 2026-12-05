@@ -14,7 +14,7 @@
 4. Ningún proveedor barato da la **fecha de anuncio** de los splits; para dividendos sí la dan EODHD, Massive y
    Tiingo. Para nuestro backtest no es imprescindible (ver "Fecha de anuncio" abajo).
 5. Propuesta: no comprar nada mientras solo operemos ETF grandes, índices y cripto; **comprar Sharadar antes de
-   validar cualquier estrategia sobre acciones individuales**, y programar 3 bloques en `data/` (C7–C9).
+   validar cualquier estrategia sobre acciones individuales**, y programar 3 bloques en `data/` (C16, C17 y C18 de `docs/TAREAS.md`).
 
 ## 1. Qué es el sesgo de supervivencia (con un ejemplo)
 
@@ -203,11 +203,11 @@ estrategia sobre acciones individuales vaya a validación.
 
 Dependen de C3 (PR #24) en `main`. El coordinador los pasará a `docs/TAREAS.md`.
 
-| ID sugerido | Bloque | Rama | Qué entregar |
+| ID | Bloque | Rama | Qué entregar |
 | --- | --- | --- | --- |
-| **C7** | `data/` universo point-in-time | `feat/data-universo` | `data/universe.py`: `Listing` (id permanente, ticker, clase de activo, bolsa, primera y última fecha de cotización, motivo de baja) y `UniverseSource` con `members(as_of)` (valores que cotizaban y ya se conocían en `as_of`) y `index_members(index, as_of)` (pertenencia histórica a un índice; leer el futuro → `LookAheadError`). Fuente en memoria + carga desde CSV. Mapa id permanente ↔ ticker por periodo para tickers reutilizados. Tests: una empresa deslistada en 2008 aparece en 2007 y no en 2009; un ticker reutilizado da dos `Listing` distintos |
-| **C8** | `data/` conector Sharadar | `feat/data-sharadar` | `data/sources/sharadar.py`: lee la exportación en bloque (CSV) de `stocks`, `funds`, `actions`, `tickers` y `sp500` → `RawBar` **sin ajustar**, `CorporateAction` (splits y dividendos con `from_ex_date`) y `Listing` de C7. Sin red en los tests (CSV de ejemplo pequeños en `tests/`). Clave en `.env`, nunca en el repo. Test de control: el split 4×1 de AAPL (31-08-2020) ajustado con C3 da una serie continua. Si se elige EODHD, el mismo bloque con `data/sources/eodhd.py` |
-| **C9** | `data/` deslistados y aviso de sesgo | `feat/data-deslistados` | Evento de deslistado con último precio y retorno final (si falta y el motivo es de malos resultados: parámetro `delisting_return_default` **por bolsa** en `config/data.example.yaml`: `NASDAQ: -0.55` [P2], `NYSE`/`AMEX: -0.30` [P3, sin confirmar, PROVISIONAL], `default: -0.55`). Comprobación `survivorship_check(universe, as_of)` que avise si el universo de un backtest se eligió con la lista de hoy. Para cripto: lector del archivo público de Binance. **Avisar en el PR a Sebastián**: el motor (S5) tendrá que consumir el evento para cerrar posiciones |
+| **C16** | `data/` universo point-in-time | `feat/data-universo` | `data/universe.py`: `Listing` (id permanente, ticker, clase de activo, bolsa, primera y última fecha de cotización, motivo de baja) y `UniverseSource` con `members(as_of)` (valores que cotizaban y ya se conocían en `as_of`) y `index_members(index, as_of)` (pertenencia histórica a un índice; leer el futuro → `LookAheadError`). Fuente en memoria + carga desde CSV. Mapa id permanente ↔ ticker por periodo para tickers reutilizados. Tests: una empresa deslistada en 2008 aparece en 2007 y no en 2009; un ticker reutilizado da dos `Listing` distintos |
+| **C18** | `data/` conector Sharadar | `feat/data-sharadar` | `data/sources/sharadar.py`: lee la exportación en bloque (CSV) de `stocks`, `funds`, `actions`, `tickers` y `sp500` → `RawBar` **sin ajustar**, `CorporateAction` (splits y dividendos con `from_ex_date`) y `Listing` de C16. Sin red en los tests (CSV de ejemplo pequeños en `tests/`). Clave en `.env`, nunca en el repo. Test de control: el split 4×1 de AAPL (31-08-2020) ajustado con C3 da una serie continua. Si se elige EODHD, el mismo bloque con `data/sources/eodhd.py` |
+| **C17** | `data/` deslistados y aviso de sesgo | `feat/data-deslistados` | Evento de deslistado con último precio y retorno final (si falta y el motivo es de malos resultados: parámetro `delisting_return_default` **por bolsa** en `config/data.example.yaml`: `NASDAQ: -0.55` [P2], `NYSE`/`AMEX: -0.30` [P3, sin confirmar, PROVISIONAL], `default: -0.55`). Comprobación `survivorship_check(universe, as_of)` que avise si el universo de un backtest se eligió con la lista de hoy. Para cripto: lector del archivo público de Binance. **Avisar en el PR a Sebastián**: el motor (S13) tendrá que consumir el evento para cerrar posiciones |
 
 Cambios en `config/` que traerían estos bloques (provisionales):
 
