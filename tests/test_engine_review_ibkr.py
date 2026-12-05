@@ -111,3 +111,23 @@ def test_ejecucion_durante_el_paso_no_rompe_el_motor_ni_pierde_el_stop() -> None
     engine.step(now + timedelta(minutes=1))
     assert len(journal.fills) == 1 and SPY in engine.stops and not engine.pending
     assert not any("orden manual" in n.message for n in journal.notes)
+
+
+def test_ejecucion_parcial_de_un_cierre_conserva_la_pendiente_y_el_stop() -> None:
+    """Revisión: un FLAT de 10 se ejecuta en parte (1) y sigue vivo en IBKR. El motor no debe soltar la pendiente
+    (no avisa de una posición "sin stop" ni decide otro FLAT que el broker ignoraría)."""
+    script = {T0 + timedelta(days=3): Direction.LONG}
+    script.update({T0 + timedelta(days=i): Direction.SHORT for i in range(5, 30)})
+    engine, client, journal = world(script)
+    engine.step(avail(3))
+    client.execute(client.last_ref(), price=100.0, at=avail(3) + timedelta(hours=16))
+    engine.step(avail(4))
+    engine.step(avail(5))
+    flat_ref = client.last_ref()
+    assert engine.pending[SPY].direction is Direction.FLAT
+    client.execute(flat_ref, quantity=1, price=100.0, at=avail(5) + timedelta(hours=16))  # parcial
+    engine.step(avail(6))
+    assert engine.pending[SPY].direction is Direction.FLAT and SPY in engine.stops
+    engine.step(avail(7))
+    assert len(client.placed) == 2  # ningún FLAT de más
+    assert not any("sin stop" in n.message for n in journal.notes)

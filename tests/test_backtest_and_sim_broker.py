@@ -302,7 +302,7 @@ def _broker_con_entrada_pendiente() -> SimBroker:
 def test_flat_anula_la_entrada_pendiente_y_cierra() -> None:
     broker = _broker_con_entrada_pendiente()
     broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))
-    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
     broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))  # un segundo FLAT no se duplica
     assert len(broker.pending_orders) == 1
     (fill,) = broker.fills(at(3))
@@ -314,7 +314,7 @@ def test_kill_switch_anula_entradas_pendientes_pero_no_cierres() -> None:
     broker = _broker_con_entrada_pendiente()
     broker.submit(verdict(MSFT, Direction.FLAT, 1), at(2))  # sin velas: se queda pendiente
     broker.configure(allocated_capital=CASH, kill_switch_active=True)
-    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
     assert broker.fills(at(3)) == []
     assert broker.state(at(3)).positions[0].quantity == 10
 
@@ -635,9 +635,9 @@ def test_con_kill_switch_activo_submit_ignora_entradas_nuevas_pero_no_los_flat()
     broker.configure(allocated_capital=CASH, kill_switch_active=True)
     broker.submit(verdict(AAPL, Direction.LONG, 5), at(1))
     broker.submit(verdict(MSFT, Direction.SHORT, 5), at(1))
-    assert broker.pending_orders == ()
+    assert broker.pending_instruments() == frozenset()
     broker.submit(verdict(AAPL, Direction.FLAT, 5), at(1))
-    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
     assert [f.quantity for f in broker.fills(at(2))] == [-5.0]
 
 

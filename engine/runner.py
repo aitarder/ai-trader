@@ -7,7 +7,9 @@ Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
 
 1. ``reader.set_now(now)``: a partir de aquí nadie puede leer velas posteriores a ``now``.
 2. ``broker.fills(now)`` → diario; las órdenes ejecutadas dejan de estar pendientes y las entradas guardan su stop.
-3. ``broker.configure(capital asignado, copia del kill-switch)`` → ``broker.state(now)`` → equity al diario.
+3. ``broker.configure(capital asignado, copia del kill-switch)`` → ``broker.state(now)`` → ``risk.check_state``
+   (kill-switch por drawdown en cada paso, aunque no haya propuestas; si salta, anula las entradas pendientes)
+   → equity al diario.
 4. Para cada activo del universo **con una vela nueva** desde el último paso y **sin orden pendiente**:
    velas point-in-time → stop (si el cierre lo cruza, FLAT directo) o estrategias → ``Director`` →
    ``RiskGate`` (con el último cierre conocido) → ``broker.submit`` si no es BLOCK → diario (siempre).
@@ -39,6 +41,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from core.config import load_config
 from core.contracts import (
+    Bar,
     DecisionRecord,
     Direction,
     Fill,
@@ -113,7 +116,9 @@ class EngineConfig:
             raise ValueError("lookback_bars debe ser positivo")
         if self.pending_order_timeout <= timedelta(0):
             raise ValueError("pending_order_timeout debe ser positivo")
-        if self.allocated_capital is not None and not self.allocated_capital > 0:
+        if self.allocated_capital is not None and not (
+            math.isfinite(self.allocated_capital) and self.allocated_capital > 0
+        ):
             raise ValueError("allocated_capital debe ser un número positivo y finito")
 
     @classmethod
@@ -316,7 +321,9 @@ class Engine:
                 self.journal.record_note(Note(now, f"kill-switch activado: {self.kill_switch.reason}"), self.mode)
                 self._apply_kill_switch(now)
                 kill_active = True
-        self.journal.record_equity(EquityPoint.from_state(state), self.mode)
+        # La copia del kill-switch del estado es la de antes de ``check_state``: si acaba de saltar, que conste.
+        point = replace(EquityPoint.from_state(state), kill_switch_active=self.kill_switch.active)
+        self.journal.record_equity(point, self.mode)
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
         self._warn_stale_pending(now)
@@ -349,10 +356,22 @@ class Engine:
 
     def _collect_fills(self, now: datetime) -> list[Fill]:
         fills = self.broker.fills(now)
+        # Una ejecución PARCIAL (IBKR) deja la orden viva en el broker: la pendiente se conserva hasta que acabe
+        # (si no, el motor avisaría de una posición "sin stop" y decidiría otra orden que el broker ignora).
+        alive = (
+            self.broker.pending_instruments()
+            if fills and isinstance(self.broker, ReportsPendingOrders)
+            else frozenset[Instrument]()
+        )
         for fill in fills:
             if fill.filled_at > now:
                 raise LookAheadError(f"el broker devolvió una ejecución futura ({fill.filled_at.isoformat()})")
             self.journal.record_fill(fill, self.mode)
+            if fill.instrument in alive and fill.instrument in self._state.pending:
+                kept = self._state.pending[fill.instrument]
+                if kept.direction is not Direction.FLAT:
+                    self._state.stops[fill.instrument] = StopInfo(kept.direction, kept.stop_distance)
+                continue
             pending = self._state.pending.pop(fill.instrument, None)
             if pending is None:
                 released = self._released.pop(fill.instrument, None)
@@ -482,7 +501,31 @@ class Engine:
         seen = self._state.last_seen.get(instrument)
         if seen is not None and last.timestamp <= seen:
             return None  # ninguna vela nueva: misma información → no se vuelve a decidir
+        previous_seen = seen
         self._state.last_seen[instrument] = last.timestamp
+        try:
+            return self._decide_bar(instrument, now, positions, projected, events, bars)
+        except Exception:
+            # Si el paso falla (p. ej. el director pierde la conexión), la vela no cuenta como vista: quien reintenta
+            # el paso con el mismo ``now`` vuelve a decidir sobre ella (igual que tras un reinicio). Si el fallo fue
+            # tras guardar la pendiente, esta impide enviar la orden dos veces.
+            if previous_seen is None:
+                self._state.last_seen.pop(instrument, None)
+            else:
+                self._state.last_seen[instrument] = previous_seen
+            raise
+
+    def _decide_bar(
+        self,
+        instrument: Instrument,
+        now: datetime,
+        positions: Mapping[Instrument, Position],
+        projected: PortfolioState,
+        events: Sequence[MarketEvent],
+        bars: Sequence[Bar],
+    ) -> DecisionRecord | None:
+        """Resto de ``_decide`` para una vela nueva (``bars[-1]``)."""
+        last = bars[-1]
         if instrument in self._state.pending:
             return None  # hay una orden en curso; se decide de nuevo cuando se ejecute
         if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:

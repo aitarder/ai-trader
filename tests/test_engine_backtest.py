@@ -4,7 +4,7 @@ KillSwitch y SimBroker, sobre un almacén point-in-time con datos sintéticos.""
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -179,13 +179,14 @@ def test_cli_de_punta_a_punta(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     assert main(args) == 0
     text = capsys.readouterr().out
     assert "Backtest" in text and "Drawdown máximo" in text
+    assert "Validación: " in text  # informe de validation/ (C4), no solo el resumen
     journal = read_journal(out / "journal.jsonl")
     assert journal.equity and (out / "equity.csv").exists() and (out / "engine_state.json").exists()
     with pytest.raises(FileExistsError):
         main(args)  # nunca se pisa un resultado anterior
     assert main([*args[:4], "--salida", str(tmp_path / "x"), "--simbolos", "ZZZ"]) == 2
     assert main(["--desde", "2020-01-01", "--store", str(tmp_path / "vacio")]) == 2
-    assert "pendiente" in summary(
+    assert "pendiente" not in summary(
         run_backtest(
             base_reader=memory_reader(market(200)),
             universe=UNIVERSE,
@@ -194,3 +195,35 @@ def test_cli_de_punta_a_punta(tmp_path: Path, capsys: pytest.CaptureFixture[str]
             capital=CAPITAL,
         )
     )
+
+
+def test_cli_errores_del_usuario_sin_traceback_ni_carpeta(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Revisión: fechas al revés, capital no positivo o sin velas en el periodo → código 2 y mensaje claro."""
+    store_dir = tmp_path / "store"
+    BarStore(ParquetBackend(store_dir)).write(market(60))
+    base = ["--store", str(store_dir)]
+    out = tmp_path / "run"
+    assert main(["--desde", "2025-01-02", "--hasta", "2025-01-01", "--salida", str(out), *base]) == 2
+    assert main(["--desde", "2024-06-01", "--capital", "-5", "--salida", str(out), *base]) == 2
+    assert main(["--desde", "2024-06-01", "--capital", "nan", "--salida", str(out), *base]) == 2
+    assert not out.exists()
+    assert main(["--desde", "2030-01-01", "--salida", str(out), *base]) == 2
+    err = capsys.readouterr().err
+    assert "--hasta" in err and "--capital" in err and "No se pudo lanzar" in err
+
+
+def test_resumen_de_menos_de_un_dia_con_ganancia_no_desborda() -> None:
+    """Revisión: con ``.days`` un periodo de horas daba 0 años y ``x ** 1e9`` lanzaba ``OverflowError``."""
+    start = datetime(2024, 1, 2, 14, tzinfo=UTC)
+    result = BacktestResult(
+        start=start,
+        end=start + timedelta(hours=8),
+        initial_equity=10_000.0,
+        equity_curve=[(start + timedelta(hours=8), 10_050.0)],
+        daily_equity=[(start + timedelta(hours=8), 10_050.0)],
+        fills=[],
+        decisions=[],
+        kill_switch_active=False,
+        output_dir=None,
+    )
+    assert "10,050.00" in summary(result)
