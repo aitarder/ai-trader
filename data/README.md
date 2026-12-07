@@ -25,6 +25,8 @@ fuente (Yahoo / CCXT / CSV) → RawBar fechada por CIERRE en UTC
 | `corporate_actions.py` | C3: `CorporateAction` (split, contra-split, dividendo), fuente en memoria, CSV, ajuste point-in-time y `AdjustedReader` |
 | `splits.py` | Tramos train / validación / fuera de muestra con embargo; el OOS va cerrado con llave |
 | `universe.py` | C16: universo point-in-time: `Listing` (id permanente), `MemoryUniverse.members(as_of)`, `resolve(symbol, as_of)` para tickers reutilizados y `load_universe_csv` |
+| `delisting.py` | C17: `DelistingEvent` (último precio y retorno final; `delisting_return_default` por bolsa si falta y fue por malos resultados) y `survivorship_check` (aviso de universo elegido con la lista de hoy) |
+| `sources/binance_public.py` | C17: lector del archivo público de Binance (pares, incluidos retirados, y velas diarias); sin red en los tests |
 | `config.py` | Carga `config/data.yaml` (o `config/data.example.yaml`) |
 | `ingest.py` | Tubería completa y comando de terminal |
 

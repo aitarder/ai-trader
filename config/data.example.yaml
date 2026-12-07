@@ -47,3 +47,13 @@ splits:
   validation_end: 2023-01-01
   oos_end: 2026-12-01
   embargo_days: 10
+
+# Sesgo de supervivencia (bloque C17). Retorno final que se supone al dar de baja un valor SIN precio final cuando la
+# baja fue por malos resultados (quiebra, liquidación...). Por bolsa; "default" para otras bolsas o desconocida.
+survivorship:
+  warn_if_universe_is_current: true   # avisar si el universo de un backtest parece elegido con la lista de hoy
+  delisting_return_default:
+    NASDAQ: -0.55   # Shumway y Warther (1999)
+    NYSE: -0.30     # PROVISIONAL: Shumway (1997), sin confirmar (texto completo de pago)
+    AMEX: -0.30     # PROVISIONAL: igual que NYSE
+    default: -0.55  # otras bolsas o desconocida: el valor más pesimista
