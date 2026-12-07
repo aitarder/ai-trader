@@ -64,3 +64,10 @@ momentum_v2:
   hold_memory: 5         # velas hacia atrás que se reconstruyen para saber si ya estaba dentro (sin estado guardado)
   min_universe: 3
   full_universe: 10
+tsmom_v1:
+  lookback_short: 21     # rentabilidad a ~1 mes (velas)
+  lookback_mid: 63       # ~3 meses
+  lookback_long: 252     # ~12 meses
+  vol_short: 20          # ventana de volatilidad reciente
+  vol_long: 252          # ventana de volatilidad de referencia
+  vol_ratio: 2.0         # si vol reciente > vol_ratio x vol larga, la confianza baja a 0,25
