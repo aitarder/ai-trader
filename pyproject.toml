@@ -6,7 +6,8 @@ requires-python = ">=3.12"
 dependencies = ["pyyaml>=6", "tzdata; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML"]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML", "fastapi>=0.110", "httpx>=0.27"]
+api = ["fastapi>=0.110", "uvicorn>=0.29"]
 data = ["polars>=1.0", "duckdb>=1.0", "pyarrow>=15"]
 sources = ["yfinance>=0.2.40", "ccxt>=4.0"]
 ibkr = ["ib_async>=2.0"]

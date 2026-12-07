@@ -220,6 +220,9 @@ def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch:
         broker: StubBroker = field(default_factory=StubBroker)
         steps: list[datetime] = field(default_factory=list)
 
+        def has_commands(self) -> bool:
+            return False
+
         def run_once(self, now: datetime) -> object:
             self.steps.append(now)
             raise RuntimeError("sin IBKR en el test")  # en bucle un error no para el proceso
@@ -242,7 +245,7 @@ def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch:
     assert code == 0
     assert len(stub.steps) == 3
     assert all(t >= datetime(2024, 3, 4, 14, 30, tzinfo=UTC) for t in stub.steps), "nada antes de la apertura"
-    assert all(s == 300.0 for s in slept)
+    assert all(s <= 5.0 for s in slept)  # espera a trozos para atender al kill-switch de la app
 
 
 def test_modelo_ml_aprobado_cambia_los_pesos_del_director(tmp_path: Path) -> None:
