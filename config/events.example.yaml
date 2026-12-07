@@ -27,4 +27,6 @@ earnings_v1:
   window_sessions_after: 1   # el evento sigue activo hasta 1 sesión después de la presentación (reacción del mercado)
   impact: 0.6                # impacto fijo (0..1): no se usa la sorpresa del BPA, que no se conoce antes de publicar
   confidence: 0.5            # fiabilidad del evento (0,5 = normal, sin calibrar)
+  cache_chunk_days: 90       # el calendario se pide por bloques de ~un trimestre y se guarda en memoria (límite 60 llamadas/min)
+  cache_refresh_days: 7      # un bloque guardado se reutiliza hasta 7 días de as_of; luego se vuelve a pedir (fechas nuevas en vivo)
   api_key_env: FINNHUB_API_KEY   # nombre de la variable de entorno con la clave

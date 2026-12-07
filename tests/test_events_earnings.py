@@ -265,6 +265,44 @@ def test_rango_pedido_cubre_la_ventana() -> None:
     assert end >= date(2026, 1, 28) + timedelta(days=7)
 
 
+def test_cache_pide_el_calendario_una_vez_por_bloque() -> None:
+    client = FakeClient([row()])
+    src = EarningsEventSource(client, [AAPL, MSFT], PARAMS)
+    t = datetime(2026, 1, 10, tzinfo=UTC)
+    while t < datetime(2026, 1, 17, tzinfo=UTC):  # una semana de pasos de backtest
+        src.events(as_of=t)
+        t += timedelta(hours=1)
+    first = len(client.calls)
+    assert first <= 4  # como mucho 2 bloques por acción, no una llamada por paso (168 pasos)
+    src.events(as_of=at(date(2026, 1, 15)))
+    assert len(client.calls) == first  # dentro de la ventana de refresco → sin llamadas nuevas
+    assert src.events(as_of=at(date(2026, 1, 15))) == []  # (aún no se conoce la fecha del 29)
+
+
+def test_cache_se_refresca_pasados_los_dias_y_no_guarda_errores() -> None:
+    client = FakeClient([row()])
+    src = EarningsEventSource(client, [AAPL], {**PARAMS, "cache_refresh_days": 3})
+    src.events(as_of=at(date(2026, 1, 20)))
+    n = len(client.calls)
+    src.events(as_of=at(date(2026, 1, 22)))
+    assert len(client.calls) == n
+    src.events(as_of=at(date(2026, 1, 28)))  # > 3 días → se vuelve a pedir
+    assert len(client.calls) > n
+    failing = FakeClient(error=CalendarUnavailable("x"))
+    src2 = EarningsEventSource(failing, [AAPL], PARAMS)
+    src2.events(as_of=at(date(2026, 1, 28)))
+    failing.error = None
+    failing.rows = [row()]
+    assert len(src2.events(as_of=at(date(2026, 1, 28)))) == 1  # el fallo no quedó en la caché
+
+
+def test_cache_params_invalidos() -> None:
+    with pytest.raises(ValueError, match="cache_chunk_days"):
+        EarningsParams.from_mapping({**PARAMS, "cache_chunk_days": 0})
+    with pytest.raises(ValueError, match="cache_refresh_days"):
+        EarningsParams.from_mapping({**PARAMS, "cache_refresh_days": 0})
+
+
 # --- FinnhubClient (sin red: urlopen falso) --------------------------------------------------------------
 
 

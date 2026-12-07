@@ -31,8 +31,10 @@ filas sin fecha o con fecha ilegible, símbolo distinto del pedido, fecha duplic
 
 El cliente HTTP va detrás de ``EarningsCalendarClient`` para poder usar uno falso en los tests. ``FinnhubClient``
 es el real: la clave se lee de la variable de entorno ``FINNHUB_API_KEY`` (nombre en la config), nunca del repo.
-El plan gratis de Finnhub limita a 60 llamadas/min: ``events()`` hace una llamada por acción; con muchas acciones
-conviene envolver el cliente con una caché.
+El plan gratis de Finnhub limita a 60 llamadas/min y un backtest llama a ``events()`` miles de veces: la fuente
+guarda en memoria el calendario por símbolo en bloques de ``cache_chunk_days`` (90) días y lo reutiliza hasta
+``cache_refresh_days`` (7) días de ``as_of`` después (en vivo así entran las fechas nuevas; en backtest es
+determinista porque depende de ``as_of``, no del reloj). Un fallo del cliente no se guarda en la caché.
 """
 
 from __future__ import annotations
@@ -123,6 +125,8 @@ class EarningsParams:
     impact: float
     confidence: float
     api_key_env: str
+    cache_chunk_days: int = 90
+    cache_refresh_days: int = 7
 
     def __post_init__(self) -> None:
         if self.known_days_before < 1:
@@ -133,6 +137,10 @@ class EarningsParams:
             value = getattr(self, name)
             if not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"{name} debe estar entre 0 y 1, recibido {value}")
+        if self.cache_chunk_days < 1:
+            raise ValueError("cache_chunk_days debe ser al menos 1")
+        if self.cache_refresh_days < 1:
+            raise ValueError("cache_refresh_days debe ser al menos 1")
         if not self.api_key_env:
             raise ValueError("api_key_env no puede estar vacío")
 
@@ -149,6 +157,8 @@ class EarningsParams:
             impact=_number(raw, "impact"),
             confidence=_number(raw, "confidence"),
             api_key_env=str(raw["api_key_env"]),
+            cache_chunk_days=_integer(raw, "cache_chunk_days") if "cache_chunk_days" in raw else 90,
+            cache_refresh_days=_integer(raw, "cache_refresh_days") if "cache_refresh_days" in raw else 7,
         )
 
 
@@ -220,6 +230,27 @@ class EarningsEventSource:
         self._client = client
         self._instruments = tuple(i for i in instruments if i.asset_class is AssetClass.STOCK)
         self.params = params
+        # Caché en memoria: (símbolo, nº de bloque) → (as_of en que se pidió, filas). Cada bloque cubre
+        # ``cache_chunk_days`` días naturales; se reutiliza hasta ``cache_refresh_days`` días de as_of después.
+        self._cache: dict[tuple[str, int], tuple[datetime, list[Mapping[str, Any]]]] = {}
+
+    def _calendar(self, symbol: str, start: date, end: date, as_of: datetime) -> list[Mapping[str, Any]]:
+        """Filas del calendario para [start, end] pidiendo al cliente solo los bloques que faltan o caducaron.
+
+        Lanza ``CalendarUnavailable`` si algún bloque no se puede leer (y no guarda nada de ese bloque).
+        """
+        size = self.params.cache_chunk_days
+        refresh = timedelta(days=self.params.cache_refresh_days)
+        rows: list[Mapping[str, Any]] = []
+        for chunk in range(start.toordinal() // size, end.toordinal() // size + 1):
+            hit = self._cache.get((symbol, chunk))
+            if hit is None or not timedelta(0) <= as_of - hit[0] <= refresh:
+                first = date.fromordinal(max(1, chunk * size))
+                last = date.fromordinal(min(date.max.toordinal(), (chunk + 1) * size - 1))
+                hit = (as_of, list(self._client.earnings_calendar(symbol, first, last)))
+                self._cache[(symbol, chunk)] = hit
+            rows.extend(hit[1])
+        return rows
 
     def known_at(self, release: date) -> datetime:
         """Momento desde el que la fecha de presentación ``release`` se da por conocida (UTC)."""
@@ -240,7 +271,7 @@ class EarningsEventSource:
         out: list[MarketEvent] = []
         for instrument in self._instruments:
             try:
-                rows = self._client.earnings_calendar(instrument.symbol, start, end)
+                rows = self._calendar(instrument.symbol, start, end, as_of)
             except CalendarUnavailable:
                 continue  # sin calendario → neutral, sin evento
             seen: set[date] = set()
