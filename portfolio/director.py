@@ -21,6 +21,8 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
      bloquearía una cantidad nula).
 10.  v1 ignoraba los ``events``. v2 (S9) solo usa los de categoría ``regimen`` (C13): el último conocido en ``now``
      (más nuevo que ``regime.max_age_days``) multiplica el peso de cada estrategia y el ``base_risk``.
+     S11: además ``portfolio.event_overlay`` (R1–R6 de I5) multiplica el ``base_risk`` de las entradas (0 → ``None``).
+     Nunca afecta a la gestión de posiciones abiertas (FLAT).
 
 Director v2 (S9), parámetros en ``config/portfolio.example.yaml``:
 - Abstención (``abstain_zero_confidence``, DECISIÓN pendiente, por defecto desactivada): ver ``portfolio.voting``.
@@ -59,6 +61,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import BarReader, CostEstimator
+from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_overlay
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import stop_distance
@@ -113,6 +116,7 @@ class VotingDirector:
         quantity_rules: QuantityRules | None = None,
         *,
         allow_short: bool = True,
+        overlay: EventOverlay | None = None,
     ) -> None:
         """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
         se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
@@ -122,6 +126,9 @@ class VotingDirector:
         self.params = params if params is not None else load_params()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
         self.allow_short = allow_short
+        # Ajuste por eventos (S11): sin él, se lee de config/portfolio (sección event_overlay).
+        self.overlay = overlay if overlay is not None else load_event_overlay()
+        self.last_overlay = OverlayResult(1.0, ())  # el último aplicado (para explicar un None por eventos)
         self._pending: dict[Instrument, EntryMemory] = {}  # entradas propuestas, aún sin posición
         self._open: dict[Instrument, EntryMemory] = {}  # entradas con posición abierta
 
@@ -161,7 +168,10 @@ class VotingDirector:
         if position != 0:
             return self._manage_open(instrument, signals, votes, position, now)
         self._open.pop(instrument, None)
-        proposal = self._consider_entry(instrument, signals, votes, state, now, regime)
+        self.last_overlay = self.overlay.evaluate(events, instrument, now)
+        if self.last_overlay.multiplier <= 0:
+            return None  # un evento bloquea las entradas nuevas en este activo (motivo en last_overlay)
+        proposal = self._consider_entry(instrument, signals, votes, state, now, regime, self.last_overlay)
         if proposal is not None:
             favor = tuple(sorted(s.strategy_id for s in signals if s.direction is proposal.direction))
             horizon = self._horizon(signals, proposal.direction)
@@ -269,9 +279,11 @@ class VotingDirector:
         state: PortfolioState,
         now: datetime,
         regime: Direction = Direction.FLAT,
+        overlay: OverlayResult | None = None,
     ) -> TradeProposal | None:
         p = self.params
-        base_risk = p.base_risk * p.regime_base_risk.get(regime, 1.0)
+        event_mult = overlay.multiplier if overlay is not None else 1.0
+        base_risk = p.base_risk * p.regime_base_risk.get(regime, 1.0) * event_mult
         if base_risk <= 0:
             return None
         direction = votes.direction
@@ -334,7 +346,8 @@ class VotingDirector:
             proposed_fraction=min(fraction, new_fraction),
             stop_distance=stop,
             contributing_signals=tuple(signals),
-            reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction),
+            reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction)
+            + (f"; eventos: {'; '.join(overlay.reasons)}" if overlay is not None and overlay.reasons else ""),
         )
 
     @staticmethod
