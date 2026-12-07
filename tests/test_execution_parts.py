@@ -340,3 +340,26 @@ def test_cliente_traduce_estados_y_posiciones(ib_client: tuple[IbAsyncClient, _F
     ib._positions = [SimpleNamespace(account="DU1", contract=stk, position=Decimal("-3"), avgCost=Decimal("401"))]
     (pos,) = client.positions("DU1")
     assert (pos.contract.key, pos.quantity, pos.avg_cost) == ("STK:SPY:USD", -3, 401)
+
+
+def test_sin_datos_en_vivo_usa_el_ultimo_cierre_del_historico(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    asked: list[str] = []
+
+    def no_tickers(*contracts: Any) -> list[Any]:
+        raise RuntimeError("Error 10197: no hay datos durante sesiones competidoras en directo")
+
+    def history(contract: Any, **kw: Any) -> list[Any]:
+        asked.append(kw["whatToShow"])
+        if kw["whatToShow"] == "AGGTRADES":
+            return []
+        return [SimpleNamespace(close=90_000.0), SimpleNamespace(close=91_500.0)]
+
+    ib.reqTickers = no_tickers  # type: ignore[attr-defined]
+    ib.reqHistoricalData = history  # type: ignore[attr-defined]
+    btc = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
+    assert client.market_price(btc) == 91_500.0
+    assert asked == ["AGGTRADES", "MIDPOINT"]
+
+    ib.reqHistoricalData = lambda contract, **kw: (_ for _ in ()).throw(TimeoutError())  # type: ignore[attr-defined]
+    assert client.market_price(ContractSpec(SecType.STOCK, "AAPL", "USD", "SMART")) is None

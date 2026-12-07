@@ -20,6 +20,12 @@ Necesitas [Python 3.12 o más nuevo](https://www.python.org/downloads/).
 
 Crea el entorno `.venv`, instala todo y crea tu archivo **`.env`** (tus claves; nunca se sube a GitHub).
 
+A mano, sin instalador (no hay `requirements.txt`: las dependencias están en `pyproject.toml`), dentro de la carpeta:
+
+```bash
+pip3 install -e ".[data,sources,ibkr,api,ai]"   # solo lo de IBKR: pip3 install -e ".[ibkr]"
+```
+
 ## 3. Elegir el modelo del agente (chat y laboratorio)
 
 Abre `.env` con cualquier editor de texto y elige **una** opción:
@@ -55,6 +61,13 @@ El agente **solo explica y propone**: nunca da órdenes. Cada operación la deci
 3. En `.env`: `IBKR_PORT=7497` y `IBKR_ACCOUNT=DU…` con tu cuenta paper.
 
 Sin IBKR también puedes usarlo todo menos operar: la app, los backtests, el Monte Carlo y el chat.
+
+Comprueba que IBKR acepta los stops del sistema (órdenes de prueba lejos del precio, que se cancelan solas):
+
+```bash
+python3 -m tools.probar_stops_ibkr                       # TRAIL en SPY y STP LMT en BTC
+python3 -m tools.probar_stops_ibkr --stplmt-accion AAPL  # si la paper no tiene datos de cripto
+```
 
 ## 5. Arrancar
 
@@ -93,5 +106,9 @@ Descarga gratis (Yahoo, CCXT) ETF, índices y cripto. Después: *Backtests → L
 
 - **"Hace falta Python 3.12"**: instala la última versión de python.org y vuelve a abrir el instalador.
 - **El motor no arranca**: TWS no está abierto en paper o la API no está activada en el puerto de `.env`.
+- **Error 10197 "No hay datos de mercado durante sesiones competidoras en directo"**: tienes la cuenta REAL abierta
+  en otro sitio (TWS, web o la app del móvil) y IBKR no da datos a la paper. Cierra esa sesión, o sigue igual: el
+  sistema usa entonces el último cierre del histórico.
+- **Error 322 "ReqConfig" u "open orders request timed out"** al conectar: avisos de TWS sin importancia.
 - **El chat dice "no disponible"**: falta la clave en `.env`, o Ollama no está abierto (`ollama serve`).
 - **Mac dice que no puede abrir el archivo**: clic derecho → *Abrir* → *Abrir*.

@@ -36,6 +36,7 @@ from execution.ibkr_client import (
 
 _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
+_HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
 
 
 def _num(value: object) -> float | None:
@@ -199,7 +200,19 @@ class IbAsyncClient:
                 price = _num(item.marketPrice)
                 if price is not None and price > 0:
                     return price
-        tickers = self._ib.reqTickers(self._qualified(contract))
+        qualified = self._qualified(contract)
+        price = self._snapshot_price(qualified)
+        if price is None:
+            # Sin precio en vivo ni diferido (p. ej. error 10197: la misma usuaria tiene una sesión real abierta en
+            # otro sitio y IBKR no da datos a la paper): último cierre del histórico.
+            price = self._historical_close(qualified, contract.sec_type)
+        return price
+
+    def _snapshot_price(self, qualified: Any) -> float | None:
+        try:
+            tickers = self._ib.reqTickers(qualified)
+        except Exception:
+            return None
         if not tickers:
             return None
         ticker = tickers[0]
@@ -207,6 +220,27 @@ class IbAsyncClient:
             price = _num(candidate)
             if price is not None and price > 0:
                 return price
+        return None
+
+    def _historical_close(self, qualified: Any, sec_type: SecType) -> float | None:
+        kinds = ("AGGTRADES", "MIDPOINT") if sec_type is SecType.CRYPTO else ("TRADES", "MIDPOINT")
+        for what in kinds:
+            try:
+                bars = self._ib.reqHistoricalData(
+                    qualified,
+                    endDateTime="",
+                    durationStr="5 D",
+                    barSizeSetting="1 day",
+                    whatToShow=what,
+                    useRTH=False,
+                    timeout=_HISTORY_TIMEOUT_S,
+                )
+            except Exception:
+                continue
+            for bar in reversed(list(bars or [])):
+                price = _num(getattr(bar, "close", None))
+                if price is not None and price > 0:
+                    return price
         return None
 
     def min_tick(self, contract: ContractSpec) -> float:
