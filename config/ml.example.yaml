@@ -1,0 +1,23 @@
+# Director con ML (bloque S20): pesos por estrategia aprendidos del diario, netos de costes.
+# Para cambiarlo, copia este archivo a config/ml.yaml. Todo PROVISIONAL hasta validarlo con datos reales.
+
+enabled: true                       # false = el director vota con los pesos fijos de config/portfolio (S2/S9)
+model_path: engine_state/ml_model.json            # versiones del modelo (la última aprobada es la que se usa)
+registry_path: engine_state/trial_registry.jsonl  # cada reentreno cuenta como una prueba (Sharpe deflactado)
+
+# Aprender demasiado rápido es aprender ruido: solo se reentrena en cada ciclo y con un mínimo de operaciones.
+min_trades: 100            # operaciones cerradas (de posición 0 a 0) como mínimo
+retrain_every_days: 63     # un ciclo de walk-forward ≈ un trimestre de sesiones
+
+# Validación fuera de muestra (walk-forward con purga): se ajusta con las operaciones antiguas y se prueba con el
+# último holdout_fraction, quitando las que se abrieron antes de cerrar la última de entrenamiento + embargo.
+holdout_fraction: 0.3
+embargo_days: 5
+min_improvement: 0.0       # pérdida logarítmica: el modelo debe ser al menos esto mejor que la tasa de acierto sola
+
+# Modelo: regresión logística con L2 (determinista, sin azar). Peso = clip(exp(beta), weight_min, weight_max).
+l2: 1.0
+iterations: 2000
+learning_rate: 0.1
+weight_min: 0.25
+weight_max: 3.0

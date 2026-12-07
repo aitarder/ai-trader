@@ -243,3 +243,24 @@ def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch:
     assert len(stub.steps) == 3
     assert all(t >= datetime(2024, 3, 4, 14, 30, tzinfo=UTC) for t in stub.steps), "nada antes de la apertura"
     assert all(s == 300.0 for s in slept)
+
+
+def test_modelo_ml_aprobado_cambia_los_pesos_del_director(tmp_path: Path) -> None:
+    from core.contracts import Direction
+    from portfolio.ml_weights import WeightModel
+
+    model = WeightModel(1, START, START, 100, {"trend_v1": 2.0}, approved=True)
+    client = FakeIbkrClient()
+    s = build_session(
+        client=client,
+        config=live_config(tmp_path),
+        store=BarStore(MemoryBackend()),
+        data_config=load_data_config(),
+        journal=MemoryJournal(),
+        settings=make_settings(tmp_path),
+        engine_config=EngineConfig(lookback_bars=300, state_path=tmp_path / "state.json"),
+        capital=10_000.0,
+        ml_model=model,
+    )
+    params = s.engine.director.params  # type: ignore[attr-defined]
+    assert params.regime_multipliers[Direction.FLAT]["trend_v1"] == 2.0
