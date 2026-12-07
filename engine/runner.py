@@ -105,7 +105,10 @@ class KillSwitchLike(Protocol):
     @property
     def reason(self) -> str: ...
 
-    def activate(self, reason: str, now: datetime) -> None: ...
+    @property
+    def invalid_state(self) -> bool: ...
+
+    def activate(self, reason: str, now: datetime, *, invalid_state: bool = False) -> None: ...
 
     def deactivate(self) -> None: ...
 
@@ -251,7 +254,11 @@ class Engine:
                 at = parse_dt(raw) if isinstance(raw, str) else None
                 if at is None:
                     raise ValueError("estado guardado: kill-switch activo sin 'activated_at'")
-                kill_switch.activate(str(restored.get("reason") or "restaurado tras reinicio"), at)
+                kill_switch.activate(
+                    str(restored.get("reason") or "restaurado tras reinicio"),
+                    at,
+                    invalid_state=bool(restored.get("invalid_state", False)),
+                )
 
     # ------------------------------------------------------------------------------------------ controles
 
@@ -278,7 +285,7 @@ class Engine:
         self._save()
 
     def activate_kill_switch(self, reason: str, now: datetime) -> None:
-        """Botón de parada: bloquea toda entrada nueva (los cierres siguen permitidos)."""
+        """Botón de parada: bloquea toda entrada nueva y, en el siguiente paso, cierra todas las posiciones (#28)."""
         self.kill_switch.activate(reason, now)
         self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
         self._apply_kill_switch(now)
@@ -326,6 +333,9 @@ class Engine:
         if kill_active:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
+        invalid = _non_finite_fields(state)
+        if invalid:
+            return self._halt_invalid_state(state, fills, invalid, now)
         self._check_state(state, now)
         if isinstance(self.risk, ChecksState):
             self.risk.check_state(state, now)
@@ -346,6 +356,10 @@ class Engine:
 
         projected = self._project(state, self._state.pending)
         decisions: list[DecisionRecord] = []
+        if self.kill_switch.active and not self.kill_switch.invalid_state:
+            # Decisión #28: kill-switch activo (y estado válido) → cerrar TODAS las posiciones con órdenes normales.
+            decisions.extend(self._close_all(now, positions, projected, alive))
+            projected = self._project(state, self._state.pending)
         for instrument in self.universe:
             record = self._decide(instrument, now, positions, projected, events, alive)
             if record is None:
@@ -428,18 +442,61 @@ class Engine:
         return fills
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
-        numbers = (state.cash, state.equity, state.peak_equity, state.day_start_equity)
-        if not all(math.isfinite(v) for v in numbers):
-            # ``PortfolioState.drawdown`` con equity NaN da 0 (``max(0, nan)``): el kill-switch no saltaría nunca.
-            raise RuntimeError(
-                f"el broker devolvió un estado no finito (cash, equity, pico, inicio de día) = {numbers}"
-            )
         if state.as_of > now:
             raise LookAheadError(f"el broker devolvió un estado futuro ({state.as_of.isoformat()})")
         if abs(state.allocated_capital - self._state.allocated_capital) > CAPITAL_TOLERANCE:
             raise RuntimeError(
                 f"el broker no aplicó el capital asignado: {state.allocated_capital} != {self._state.allocated_capital}"
             )
+
+    def _halt_invalid_state(
+        self, state: PortfolioState, fills: tuple[Fill, ...], invalid: Sequence[str], now: datetime
+    ) -> StepResult:
+        """Estado de la cuenta no finito (decisión #28): ``PortfolioState.drawdown`` con NaN daría 0 y el kill-switch
+        no saltaría nunca. Se activa el kill-switch como ``invalid_state`` (bloquea entradas y anula las pendientes,
+        pero NO cierra: con datos rotos no se manda nada al broker) y se avisa en el diario. Sin más decisiones."""
+        reason = f"estado de la cuenta no finito ({', '.join(invalid)}): solo se bloquea, NO se cierran posiciones"
+        if not self.kill_switch.active:
+            self.kill_switch.activate(reason, now, invalid_state=True)
+        self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
+        self._apply_kill_switch(now)
+        self._state.last_now = now
+        self._save()
+        return StepResult(now=now, state=state, fills=fills, decisions=())
+
+    def _close_all(
+        self,
+        now: datetime,
+        positions: Mapping[Instrument, Position],
+        projected: PortfolioState,
+        alive: frozenset[Instrument],
+    ) -> list[DecisionRecord]:
+        """Cierra toda posición abierta con un FLAT que pasa por ``risk/`` y por el broker (como cualquier orden).
+
+        Se salta el activo con una orden ya en curso (propia o viva en el broker): si el cierre falla, el paso
+        siguiente lo reintenta."""
+        records: list[DecisionRecord] = []
+        why = self.kill_switch.reason or "activado"
+        for instrument, position in positions.items():
+            if instrument in self._state.pending or instrument in alive:
+                continue
+            bars = self.reader.latest(instrument, as_of=now, count=1)
+            price = bars[-1].close if bars else position.last_price
+            if not (math.isfinite(price) and price > 0):
+                self.journal.record_note(Note(now, "kill-switch: sin precio válido para cerrar", instrument), self.mode)
+                continue
+            proposal = TradeProposal(
+                instrument=instrument,
+                created_at=now,
+                direction=Direction.FLAT,
+                probability=1.0,  # salida forzada, no es una apuesta
+                proposed_fraction=0.0,
+                stop_distance=0.0,
+                contributing_signals=(),
+                reason=f"kill-switch: cierre de todas las posiciones ({why})",
+            )
+            records.append(self._evaluate_and_submit(instrument, proposal, price, projected, positions, now))
+        return records
 
     def _apply_kill_switch(self, now: datetime) -> None:
         """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
@@ -592,11 +649,23 @@ class Engine:
                 return None
         self._check_proposal(instrument, proposal, now)
 
-        verdict = self.risk.evaluate(proposal, projected, last.close, now)
+        return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
+
+    def _evaluate_and_submit(
+        self,
+        instrument: Instrument,
+        proposal: TradeProposal,
+        price: float,
+        projected: PortfolioState,
+        positions: Mapping[Instrument, Position],
+        now: datetime,
+    ) -> DecisionRecord:
+        """Propuesta → ``risk/`` → diario → (si no es BLOCK) pendiente en disco y envío al broker."""
+        verdict = self.risk.evaluate(proposal, projected, price, now)
         if verdict.proposal != proposal:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
         # Al diario ANTES de enviar: si ``submit`` falla después de llegar al broker, la orden queda con su motivo.
-        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
+        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, price))
         self.journal.record(record)
         if verdict.decision is not RiskDecision.BLOCK:
             self._state.released.pop(instrument, None)
@@ -605,7 +674,7 @@ class Engine:
                 submitted_at=now,
                 direction=proposal.direction,
                 quantity=verdict.approved_quantity,
-                price=last.close,
+                price=price,
                 stop_distance=proposal.stop_distance,
                 costs=verdict.estimated_costs,
                 base_quantity=held.quantity if held is not None else 0.0,
@@ -705,6 +774,21 @@ class Engine:
             self._state.director = memory()
         if self.config.state_path is not None:
             save_state(self._state, self.config.state_path)
+
+
+def _non_finite_fields(state: PortfolioState) -> list[str]:
+    """Campos numéricos del estado que son NaN o infinitos (vacío si todo es finito)."""
+    bad = [
+        name
+        for name in ("allocated_capital", "cash", "equity", "peak_equity", "day_start_equity")
+        if not math.isfinite(getattr(state, name))
+    ]
+    bad += [
+        f"posición {p.instrument.symbol}"
+        for p in state.positions
+        if not (math.isfinite(p.quantity) and math.isfinite(p.last_price))
+    ]
+    return bad
 
 
 def _notes(verdict: RiskVerdict, price: float) -> str:

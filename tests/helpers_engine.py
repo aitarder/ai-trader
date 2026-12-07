@@ -90,6 +90,11 @@ class FakeKillSwitch:
         self._active = False
         self._reason = ""
         self._at: datetime | None = None
+        self._invalid = False
+
+    @property
+    def invalid_state(self) -> bool:
+        return self._active and self._invalid
 
     @property
     def active(self) -> bool:
@@ -99,18 +104,21 @@ class FakeKillSwitch:
     def reason(self) -> str:
         return self._reason
 
-    def activate(self, reason: str, now: datetime) -> None:
+    def activate(self, reason: str, now: datetime, *, invalid_state: bool = False) -> None:
         if not self._active:
             self._active, self._reason, self._at = True, reason, now
+            self._invalid = invalid_state
 
     def deactivate(self) -> None:
         self._active, self._reason, self._at = False, "", None
+        self._invalid = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "active": self._active,
             "reason": self._reason,
             "activated_at": self._at.isoformat() if self._at else None,
+            "invalid_state": self._invalid,
         }
 
 
