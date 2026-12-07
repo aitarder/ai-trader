@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 from core.contracts import Instrument
+from data.exchanges import canonical_exchange
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,8 @@ class SessionCalendar:
     by_exchange: Mapping[str, SessionClose] = field(default_factory=dict)
 
     def close_for(self, instrument: Instrument) -> SessionClose:
-        if instrument.exchange is not None and instrument.exchange in self.by_exchange:
-            return self.by_exchange[instrument.exchange]
+        """Cierre de la bolsa del instrumento; acepta también el código de IBKR (``IBIS`` = ``XETRA``)."""
+        for code in (instrument.exchange, canonical_exchange(instrument.exchange)):
+            if code is not None and code in self.by_exchange:
+                return self.by_exchange[code]
         return self.default
