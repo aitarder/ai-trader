@@ -133,7 +133,14 @@ se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadi
 - **Carlos, tu siguiente paso:** la Etapa 1 y la investigación I1–I5 están hechas. Te quedan los **16 bloques de la
   Etapa 2b, C7–C22**, en orden (empieza por C7). C18 (comprar Sharadar) y C22 (pares, necesita cortos) esperan
   una DECISIÓN vuestra.
-- **Sebastián:** S9–S13 de la Etapa 2b; luego la Etapa 3 (S6/S7, interfaz).
+- **Sebastián, lo que te queda** (en este orden; detalle en las tablas de arriba):
+  1. **S9** director v2: salida por tiempo, régimen (C13) y grupos de correlación. Su punto (2), la abstención de
+     los FLAT, espera una DECISIÓN (cambia `core/`).
+  2. **S10** volatilidad objetivo de la cartera (`risk/`).
+  3. **S11** ajuste de riesgo por eventos (`portfolio/event_overlay.py`).
+  4. **S12** costes por bolsa y clase: **opcional**, solo si Sebastián lo pide; si no, se salta.
+  5. **S13** deslistados en el motor (necesita C17 de Carlos en `main`; mientras, objeto falso en los tests).
+  6. **Etapa 3, al final de todo:** S6 (API local) y S7 (app), cuando el motor esté validado y operando en paper.
 
 ### Para Carlos (revisa tú, ya están en `main`)
 
@@ -153,6 +160,16 @@ Sebastián. Si algo no te convence, abre un PR que lo cambie. Puntos que dejaron
 
 ### Decisiones abiertas de Carlos y Sebastián (no las decide ningún Claude)
 
+Todas juntas, para tenerlas a mano. Cuando decidáis una, apuntadla en `docs/DECISIONES.md` y quitadla de aquí.
+
+**Bloquean un bloque:**
+- **Abstención de los FLAT (S9):** ¿un FLAT con `confidence` 0 deja de contar en el denominador del director?
+  Cambia `core/` (aprobarlo los dos).
+- **Comprar Sharadar, 299 $/año (C18):** antes de validar sobre acciones sueltas (datos sin sesgo de supervivencia).
+- **¿Se permiten cortos? (C22, pares):** hoy `allow_short: false`; los pares además necesitan aprobar las dos patas
+  a la vez (cambio en `core/`).
+
+**Del motor y el riesgo (hoy funciona de forma prudente, pero hay que elegir):**
 - **Kill-switch:** ¿solo bloquea entradas o también cierra las posiciones abiertas? ¿Un estado no válido (equity
   NaN) lo activa? Hoy solo bloquea entradas.
 - **Tipo de stop:** fijo, trailing u orden de stop colocada en el broker (hoy el motor lo comprueba al cierre).
@@ -163,3 +180,7 @@ Sebastián. Si algo no te convence, abre un PR que lo cambie. Puntos que dejaron
 - **Vela del viernes en paper/real (#42):** el filtro de "vela publicada demasiado tarde" (`engine/runner.py`)
   descarta la vela del viernes si el paso corre el sábado o el lunes antes de la apertura. Opciones: medir el
   retraso de publicación, o filtrar solo si la siguiente apertura ya pasó (necesita calendario de sesiones).
+
+**De producto (bloquean valores, no código):** capital orientativo y pérdida máxima (hoy provisionales en
+`config/risk_limits.example.yaml`), Kraken sí/no, proveedor de nube y los umbrales de aprobado de `validation/`
+(marcados PROVISIONAL).
