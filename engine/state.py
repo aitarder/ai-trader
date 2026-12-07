@@ -3,7 +3,9 @@
 - Kill-switch (``KillSwitch.to_dict``): si estaba activo, sigue activo al arrancar.
 - Capital asignado vigente.
 - Stops de las posiciones abiertas (dirección y ``stop_distance`` de la propuesta que las abrió).
-- Órdenes enviadas aún sin ejecutar (para no duplicarlas).
+- Órdenes enviadas aún sin ejecutar (para no duplicarlas) y entradas soltadas sin ejecución (canceladas o
+  anuladas por el kill-switch: si su ejecución llega tarde, recupera su stop aunque el motor se haya reiniciado).
+- Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
 - Última vela evaluada de cada activo (para no volver a decidir sobre la misma vela tras reiniciar).
 - Último ``now`` (el reloj nunca retrocede).
 
@@ -19,8 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Instrument
-from engine.journal import instrument_from_dict, instrument_to_dict
+from core.contracts import Direction, Fill, Instrument
+from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,17 @@ class PendingOrder:
     price: float  # último cierre al enviarla (para proyectar la exposición)
     stop_distance: float
     costs: float = 0.0  # costes estimados por risk/ (el estado proyectado los descuenta del cash)
+    # Posición (con signo) que había al enviarla: lo que ya se haya ejecutado (posición − base) no se vuelve a
+    # proyectar. None = desconocida (estado guardado por una versión anterior): se proyecta la orden entera.
+    base_quantity: float | None = None
+
+    def remaining(self, current_quantity: float) -> float:
+        """Cantidad aún por ejecutar de una entrada, vista la posición actual (ejecuciones parciales)."""
+        if self.base_quantity is None or self.direction is Direction.FLAT:
+            return self.quantity
+        sign = 1.0 if self.direction is Direction.LONG else -1.0
+        done = max(0.0, (current_quantity - self.base_quantity) * sign)
+        return max(0.0, self.quantity - done)
 
 
 @dataclass
@@ -62,6 +75,8 @@ class EngineState:
     kill_switch: dict[str, Any] = field(default_factory=lambda: {"active": False, "reason": "", "activated_at": None})
     stops: dict[Instrument, StopInfo] = field(default_factory=dict)
     pending: dict[Instrument, PendingOrder] = field(default_factory=dict)
+    released: dict[Instrument, PendingOrder] = field(default_factory=dict)
+    last_fills: list[Fill] = field(default_factory=list)
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
 
@@ -74,18 +89,9 @@ class EngineState:
                 {"instrument": instrument_to_dict(i), "direction": s.direction.value, "stop_distance": s.stop_distance}
                 for i, s in self.stops.items()
             ],
-            "pending": [
-                {
-                    "instrument": instrument_to_dict(i),
-                    "submitted_at": p.submitted_at.isoformat(),
-                    "direction": p.direction.value,
-                    "quantity": p.quantity,
-                    "price": p.price,
-                    "stop_distance": p.stop_distance,
-                    "costs": p.costs,
-                }
-                for i, p in self.pending.items()
-            ],
+            "pending": [_pending_out(i, p) for i, p in self.pending.items()],
+            "released": [_pending_out(i, p) for i, p in self.released.items()],
+            "last_fills": [fill_to_dict(f) for f in self.last_fills],
             "last_seen": [
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
@@ -103,22 +109,38 @@ class EngineState:
                 instrument_from_dict(e["instrument"]): StopInfo(Direction(e["direction"]), float(e["stop_distance"]))
                 for e in data["stops"]
             },
-            pending={
-                instrument_from_dict(e["instrument"]): PendingOrder(
-                    submitted_at=datetime.fromisoformat(e["submitted_at"]),
-                    direction=Direction(e["direction"]),
-                    quantity=float(e["quantity"]),
-                    price=float(e["price"]),
-                    stop_distance=float(e["stop_distance"]),
-                    costs=float(e.get("costs", 0.0)),
-                )
-                for e in data["pending"]
-            },
-            last_seen={
-                instrument_from_dict(e["instrument"]): datetime.fromisoformat(e["at"]) for e in data["last_seen"]
-            },
-            last_now=datetime.fromisoformat(data["last_now"]) if data.get("last_now") else None,
+            pending=dict(_pending_in(e) for e in data["pending"]),
+            released=dict(_pending_in(e) for e in data.get("released", [])),
+            last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
+            last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
+            last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
         )
+
+
+def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
+    return {
+        "instrument": instrument_to_dict(instrument),
+        "submitted_at": p.submitted_at.isoformat(),
+        "direction": p.direction.value,
+        "quantity": p.quantity,
+        "price": p.price,
+        "stop_distance": p.stop_distance,
+        "costs": p.costs,
+        "base_quantity": p.base_quantity,
+    }
+
+
+def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
+    base = e.get("base_quantity")
+    return instrument_from_dict(e["instrument"]), PendingOrder(
+        submitted_at=parse_dt(e["submitted_at"]),
+        direction=Direction(e["direction"]),
+        quantity=float(e["quantity"]),
+        price=float(e["price"]),
+        stop_distance=float(e["stop_distance"]),
+        costs=float(e.get("costs", 0.0)),
+        base_quantity=None if base is None else float(base),
+    )
 
 
 def save_state(state: EngineState, path: Path) -> None:

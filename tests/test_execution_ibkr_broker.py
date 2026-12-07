@@ -746,6 +746,7 @@ def test_reinicio_conserva_libro_y_no_duplica(tmp_path: Path) -> None:
     broker.submit(verdict(AAPL, Direction.LONG, 2), T1)
     ref = client.last_ref()
     client.execute(ref, price=200.0, commission=1.0)  # ejecutada pero sin entregar al motor
+    broker.ack_fills()  # el motor ya apuntó la compra de SPY
     broker.disconnect()
 
     reborn = IbkrBroker(client, FakeCosts(), make_settings(tmp_path), initial_cash=999.0)

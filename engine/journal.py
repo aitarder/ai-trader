@@ -42,7 +42,8 @@ def _dt(value: datetime) -> str:
     return value.isoformat()
 
 
-def _parse_dt(value: Any) -> datetime:
+def parse_dt(value: Any) -> datetime:
+    """Fecha ISO con zona horaria (una sin zona revienta luego al compararla con ``now``: se rechaza al leer)."""
     if not isinstance(value, str):
         raise ValueError(f"fecha no válida en el diario: {value!r}")
     parsed = datetime.fromisoformat(value)
@@ -81,7 +82,7 @@ def signal_from_dict(data: dict[str, Any]) -> Signal:
     return Signal(
         strategy_id=str(data["strategy_id"]),
         instrument=instrument_from_dict(data["instrument"]),
-        generated_at=_parse_dt(data["generated_at"]),
+        generated_at=parse_dt(data["generated_at"]),
         direction=Direction(data["direction"]),
         strength=float(data["strength"]),
         confidence=float(data["confidence"]),
@@ -106,7 +107,7 @@ def proposal_to_dict(proposal: TradeProposal) -> dict[str, Any]:
 def proposal_from_dict(data: dict[str, Any]) -> TradeProposal:
     return TradeProposal(
         instrument=instrument_from_dict(data["instrument"]),
-        created_at=_parse_dt(data["created_at"]),
+        created_at=parse_dt(data["created_at"]),
         direction=Direction(data["direction"]),
         probability=float(data["probability"]),
         proposed_fraction=float(data["proposed_fraction"]),
@@ -149,7 +150,7 @@ def decision_to_dict(record: DecisionRecord) -> dict[str, Any]:
 
 def decision_from_dict(data: dict[str, Any]) -> DecisionRecord:
     return DecisionRecord(
-        decided_at=_parse_dt(data["decided_at"]),
+        decided_at=parse_dt(data["decided_at"]),
         verdict=verdict_from_dict(data["verdict"]),
         mode=str(data["mode"]),
         notes=str(data["notes"]),
@@ -169,7 +170,7 @@ def fill_to_dict(fill: Fill) -> dict[str, Any]:
 def fill_from_dict(data: dict[str, Any]) -> Fill:
     return Fill(
         instrument=instrument_from_dict(data["instrument"]),
-        filled_at=_parse_dt(data["filled_at"]),
+        filled_at=parse_dt(data["filled_at"]),
         quantity=float(data["quantity"]),
         price=float(data["price"]),
         costs=float(data["costs"]),
@@ -357,7 +358,7 @@ def read_journal(path: Path) -> MemoryJournal:
         elif kind == "equity":
             out.equity.append(
                 EquityPoint(
-                    at=_parse_dt(entry["at"]),
+                    at=parse_dt(entry["at"]),
                     equity=float(entry["equity"]),
                     cash=float(entry["cash"]),
                     allocated_capital=float(entry["allocated_capital"]),
@@ -368,7 +369,7 @@ def read_journal(path: Path) -> MemoryJournal:
         elif kind == "note":
             raw = entry.get("instrument")
             out.notes.append(
-                Note(_parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None)
+                Note(parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None)
             )
         else:
             raise ValueError(f"tipo de entrada desconocido en el diario: {kind!r}")

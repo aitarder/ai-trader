@@ -6,13 +6,16 @@ quién marca el reloj (el backtest recorre las fechas de las velas; en vivo, el 
 Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
 
 1. ``reader.set_now(now)``: a partir de aquí nadie puede leer velas posteriores a ``now``.
-2. ``broker.fills(now)`` → diario; las órdenes ejecutadas dejan de estar pendientes y las entradas guardan su stop.
+2. ``broker.fills(now)`` → diario; las entradas guardan su stop y las órdenes ejecutadas del todo dejan de estar
+   pendientes (una parcial sigue pendiente mientras el broker la tenga viva) → guardar → ``ack_fills`` si el
+   broker lo ofrece (un lote repetido tras un reinicio que ya estaba apuntado no se apunta otra vez).
 3. ``broker.configure(capital asignado, copia del kill-switch)`` → ``broker.state(now)`` → ``risk.check_state``
    (kill-switch por drawdown en cada paso, aunque no haya propuestas; si salta, anula las entradas pendientes)
    → equity al diario.
-4. Para cada activo del universo **con una vela nueva** desde el último paso y **sin orden pendiente**:
-   velas point-in-time → stop (si el cierre lo cruza, FLAT directo) o estrategias → ``Director`` →
-   ``RiskGate`` (con el último cierre conocido) → ``broker.submit`` si no es BLOCK → diario (siempre).
+4. Para cada activo del universo **con una vela nueva** desde el último paso y **sin orden pendiente** (ni del
+   motor ni viva en el broker): velas point-in-time → stop (si el cierre lo cruza, FLAT directo) o estrategias →
+   ``Director`` → ``RiskGate`` (con el último cierre conocido) → diario (siempre) → si no es BLOCK, la pendiente
+   se guarda en disco y luego ``broker.submit``.
 5. Guardar el estado (kill-switch, capital, stops, pendientes, última vela vista) si hay ``state_path``.
 
 Decisiones de diseño (ver el PR de S5):
@@ -57,7 +60,7 @@ from core.contracts import (
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
 from engine.clock import GuardedReader, require_utc
-from engine.journal import EngineJournal, EquityPoint, Note
+from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from strategies.base_strategy import BaseStrategy
 
@@ -75,13 +78,22 @@ class ChecksState(Protocol):
 
 @runtime_checkable
 class ReportsPendingOrders(Protocol):
-    """Extra opcional del broker (``SimBroker`` e ``IbkrBroker`` lo cumplen): activos con órdenes aún vivas.
+    """Extra opcional del broker (``SimBroker`` e ``IbkrBroker`` lo cumplen): activos con órdenes aún vivas o
+    con alguna ejecución que ``fills`` aún no ha entregado.
 
     Sin esto, una orden cancelada o rechazada por el broker (que nunca da ``Fill``) dejaría el activo bloqueado
-    para siempre en el motor.
+    para siempre en el motor, y una ejecución parcial no se distinguiría de la última.
     """
 
     def pending_instruments(self) -> frozenset[Instrument]: ...
+
+
+@runtime_checkable
+class AcknowledgesFills(Protocol):
+    """Extra opcional del broker (``IbkrBroker`` lo cumple): el motor confirma que ya apuntó y guardó el último lote
+    de ``fills``. Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del diario)."""
+
+    def ack_fills(self) -> None: ...
 
 
 class KillSwitchLike(Protocol):
@@ -222,9 +234,7 @@ class Engine:
         self.other_readers = tuple(other_readers)
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
-        # Entradas soltadas sin ejecución (canceladas/rechazadas o anuladas por el kill-switch): en IBKR la
-        # ejecución puede llegar DESPUÉS del 'Cancelled'; si llega, la posición recupera su stop.
-        self._released: dict[Instrument, PendingOrder] = {}
+        self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
 
         saved = load_state(self.config.state_path) if self.config.state_path else None
         if saved is None:
@@ -235,7 +245,7 @@ class Engine:
             restored = saved.kill_switch
             if restored.get("active") and not kill_switch.active:
                 raw = restored.get("activated_at")
-                at = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+                at = parse_dt(raw) if isinstance(raw, str) else None
                 if at is None:
                     raise ValueError("estado guardado: kill-switch activo sin 'activated_at'")
                 kill_switch.activate(str(restored.get("reason") or "restaurado tras reinicio"), at)
@@ -286,8 +296,9 @@ class Engine:
         """Un paso completo del motor en el instante ``now`` (UTC).
 
         En paper/live ``now`` es la hora real UTC. Cualquier error (p. ej. conexión o descuadre del broker) se
-        anota en el diario con su tipo y se vuelve a lanzar: quien llama decide si reintentar; el estado guardado
-        es el del último paso completo.
+        anota en el diario con su tipo y se vuelve a lanzar: quien llama decide si reintentar. El estado se guarda
+        también a mitad de paso (tras las ejecuciones y antes de cada envío), así que un reinicio sigue desde lo
+        último que ya se hizo, no desde el principio del paso.
         """
         try:
             return self._step(now)
@@ -306,8 +317,6 @@ class Engine:
             other.set_now(now)
 
         fills = tuple(self._collect_fills(now))
-        if fills:
-            self._save()  # las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar
 
         kill_active = self.kill_switch.active
         self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=kill_active)
@@ -326,15 +335,16 @@ class Engine:
         self.journal.record_equity(point, self.mode)
 
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
+        alive = self._broker_pending()
         self._warn_stale_pending(now)
-        self._reconcile_pending(now, positions)
+        self._reconcile_pending(now, positions, alive)
         self._drop_closed_stops(positions)
         events = self._collect_events(now)
 
         projected = self._project(state, self._state.pending)
         decisions: list[DecisionRecord] = []
         for instrument in self.universe:
-            record = self._decide(instrument, now, positions, projected, events)
+            record = self._decide(instrument, now, positions, projected, events, alive)
             if record is None:
                 continue
             decisions.append(record)
@@ -354,27 +364,41 @@ class Engine:
 
     # ------------------------------------------------------------------------------------------ piezas del paso
 
+    def _broker_pending(self) -> frozenset[Instrument]:
+        if isinstance(self.broker, ReportsPendingOrders):
+            return self.broker.pending_instruments()
+        return frozenset()
+
     def _collect_fills(self, now: datetime) -> list[Fill]:
-        fills = self.broker.fills(now)
-        # Una ejecución PARCIAL (IBKR) deja la orden viva en el broker: la pendiente se conserva hasta que acabe
-        # (si no, el motor avisaría de una posición "sin stop" y decidiría otra orden que el broker ignora).
-        alive = (
-            self.broker.pending_instruments()
-            if fills and isinstance(self.broker, ReportsPendingOrders)
-            else frozenset[Instrument]()
-        )
-        for fill in fills:
+        delivered = self.broker.fills(now)
+        for fill in delivered:
             if fill.filled_at > now:
                 raise LookAheadError(f"el broker devolvió una ejecución futura ({fill.filled_at.isoformat()})")
+        fills = list(delivered)
+        if self._restarted:
+            # Tras un reinicio el broker repite el lote que no llegó a confirmarse; lo que ya está en el estado
+            # guardado (apuntado en el diario y aplicado) no se vuelve a contar.
+            already = list(self._state.last_fills)
+            fills = []
+            for fill in delivered:
+                if fill in already:
+                    already.remove(fill)
+                else:
+                    fills.append(fill)
+            self._restarted = False
+        alive = self._broker_pending() if fills else frozenset()
+        for fill in fills:
             self.journal.record_fill(fill, self.mode)
-            if fill.instrument in alive and fill.instrument in self._state.pending:
-                kept = self._state.pending[fill.instrument]
-                if kept.direction is not Direction.FLAT:
-                    self._state.stops[fill.instrument] = StopInfo(kept.direction, kept.stop_distance)
+            pending = self._state.pending.get(fill.instrument)
+            if pending is not None and fill.instrument in alive:
+                # Ejecución parcial: el broker aún tiene la orden viva (o un Fill suyo por entregar). La pendiente
+                # sigue (el resto no debe consumir otra orden) y una entrada guarda ya su stop.
+                if pending.direction is not Direction.FLAT:
+                    self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
                 continue
-            pending = self._state.pending.pop(fill.instrument, None)
+            self._state.pending.pop(fill.instrument, None)
             if pending is None:
-                released = self._released.pop(fill.instrument, None)
+                released = self._state.released.pop(fill.instrument, None)
                 if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
                     self._state.stops[fill.instrument] = StopInfo(released.direction, released.stop_distance)
                     self.journal.record_note(
@@ -391,6 +415,13 @@ class Engine:
                 self._state.stops.pop(fill.instrument, None)
             else:
                 self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+        if delivered:
+            # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
+            # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
+            self._state.last_fills = list(delivered)
+            self._save()
+            if isinstance(self.broker, AcknowledgesFills):
+                self.broker.ack_fills()
         return fills
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
@@ -413,7 +444,9 @@ class Engine:
         self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=True)
         self._drop_pending_entries(now)
 
-    def _reconcile_pending(self, now: datetime, positions: Mapping[Instrument, Position]) -> None:
+    def _reconcile_pending(
+        self, now: datetime, positions: Mapping[Instrument, Position], alive: frozenset[Instrument]
+    ) -> None:
         """Suelta las órdenes que el broker ya no tiene vivas y de las que no llegó ``Fill``.
 
         - Entrada y ya hay posición en ese sentido (ejecutada, o en parte, con el ``Fill`` aún por llegar): se
@@ -423,7 +456,6 @@ class Engine:
         """
         if not isinstance(self.broker, ReportsPendingOrders) or not self._state.pending:
             return
-        alive = self.broker.pending_instruments()
         for instrument, pending in list(self._state.pending.items()):
             if instrument in alive:
                 continue
@@ -440,7 +472,7 @@ class Engine:
                     self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
-                self._released[instrument] = pending
+                self._state.released[instrument] = pending
             self.journal.record_note(Note(now, message, instrument), self.mode)
 
     def _drop_pending_entries(self, now: datetime) -> None:
@@ -448,7 +480,7 @@ class Engine:
         for instrument, pending in list(self._state.pending.items()):
             if pending.direction is not Direction.FLAT:
                 del self._state.pending[instrument]
-                self._released[instrument] = pending
+                self._state.released[instrument] = pending
                 self.journal.record_note(
                     Note(now, f"entrada {pending.direction.value} pendiente anulada por el kill-switch", instrument),
                     self.mode,
@@ -492,6 +524,7 @@ class Engine:
         positions: Mapping[Instrument, Position],
         projected: PortfolioState,
         events: Sequence[MarketEvent],
+        alive: frozenset[Instrument] = frozenset(),
     ) -> DecisionRecord | None:
         """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
         bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
@@ -504,7 +537,7 @@ class Engine:
         previous_seen = seen
         self._state.last_seen[instrument] = last.timestamp
         try:
-            return self._decide_bar(instrument, now, positions, projected, events, bars)
+            return self._decide_bar(instrument, now, positions, projected, events, bars, alive)
         except Exception:
             # Si el paso falla (p. ej. el director pierde la conexión), la vela no cuenta como vista: quien reintenta
             # el paso con el mismo ``now`` vuelve a decidir sobre ella (igual que tras un reinicio). Si el fallo fue
@@ -523,11 +556,20 @@ class Engine:
         projected: PortfolioState,
         events: Sequence[MarketEvent],
         bars: Sequence[Bar],
+        alive: frozenset[Instrument],
     ) -> DecisionRecord | None:
         """Resto de ``_decide`` para una vela nueva (``bars[-1]``)."""
         last = bars[-1]
         if instrument in self._state.pending:
             return None  # hay una orden en curso; se decide de nuevo cuando se ejecute
+        if instrument in alive:
+            # El broker aún tiene una orden viva (p. ej. una entrada anulada por el kill-switch cuya cancelación no
+            # ha confirmado): otra orden se ignoraría en el broker y, si la vieja se ejecuta, se llevaría el stop
+            # de la nueva.
+            self.journal.record_note(
+                Note(now, "el broker aún tiene una orden viva en el activo: no se decide", instrument), self.mode
+            )
+            return None
         if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
             # La vela llegó tan tarde que la siguiente ya ha abierto: el simulador ejecutaría a una apertura
             # ANTERIOR a esta decisión, que además ve otros activos publicados a tiempo (fuga entre activos).
@@ -550,8 +592,12 @@ class Engine:
         verdict = self.risk.evaluate(proposal, projected, last.close, now)
         if verdict.proposal != proposal:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
+        # Al diario ANTES de enviar: si ``submit`` falla después de llegar al broker, la orden queda con su motivo.
+        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
+        self.journal.record(record)
         if verdict.decision is not RiskDecision.BLOCK:
-            self._released.pop(instrument, None)
+            self._state.released.pop(instrument, None)
+            held = positions.get(instrument)
             self._state.pending[instrument] = PendingOrder(
                 submitted_at=now,
                 direction=proposal.direction,
@@ -559,15 +605,15 @@ class Engine:
                 price=last.close,
                 stop_distance=proposal.stop_distance,
                 costs=verdict.estimated_costs,
+                base_quantity=held.quantity if held is not None else 0.0,
             )
             # Pendiente en disco ANTES de enviarla (como el libro de IbkrBroker): si el proceso cae justo después
             # de enviar, al volver el motor sabe que la orden es suya y le pone su stop al ejecutarse, y no vuelve
-            # a decidir sobre la misma vela. Si el envío falla o no llega al broker, ``_reconcile_pending`` la
-            # suelta en el paso siguiente (el broker no la tiene viva).
+            # a decidir sobre la misma vela. Si el envío falla sin llegar al broker y el broker informa de sus
+            # pendientes (``ReportsPendingOrders``), ``_reconcile_pending`` la suelta en el paso siguiente; si no
+            # informa, queda pendiente y se avisa cuando pase ``pending_order_timeout``.
             self._save()
             self.broker.submit(verdict, now)
-        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
-        self.journal.record(record)
         return record
 
     def _stop_proposal(
@@ -625,15 +671,21 @@ class Engine:
         positions = {p.instrument: p for p in state.positions}
         cash = state.cash
         for instrument, order in pending.items():
-            cash -= order.costs
             current = positions.get(instrument)
             current_qty = current.quantity if current is not None else 0.0
             if order.direction is Direction.FLAT:
+                cash -= order.costs
                 if current is not None:
                     cash += current_qty * order.price
                     del positions[instrument]
                 continue
-            signed = order.quantity if order.direction is Direction.LONG else -order.quantity
+            # Lo ya ejecutado (parcial, o con el Fill aún por entregar) ya está en la posición: solo el resto.
+            remaining = order.remaining(current_qty)
+            if order.quantity > 0:
+                cash -= order.costs * remaining / order.quantity
+            if remaining <= 0:
+                continue
+            signed = remaining if order.direction is Direction.LONG else -remaining
             new_qty = current_qty + signed
             cash -= signed * order.price
             if current is None:

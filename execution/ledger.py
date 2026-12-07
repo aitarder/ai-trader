@@ -6,7 +6,9 @@ el cash inicial del sistema y solo cambia con ejecuciones reales de NUESTRAS ór
 real), y sus posiciones se reconcilian contra las de IBKR.
 
 Se guarda en JSON con escritura atómica tras cada cambio, para que un reinicio no pierda ni repita nada:
-ejecuciones vistas (no se cuentan dos veces), fills aún no entregados al motor y órdenes en vuelo.
+ejecuciones vistas (no se cuentan dos veces), fills aún no entregados al motor, el último lote entregado y aún
+sin confirmar (``inflight``: se repite una vez si el proceso cae antes de que el motor lo apunte) y órdenes en
+vuelo.
 """
 
 from __future__ import annotations
@@ -71,7 +73,7 @@ class Ledger:
     # nunca confunda órdenes ni ejecuciones de otro libro del mismo día con las suyas.
     ledger_id: str = field(default_factory=_new_ledger_id)
     account: str | None = None
-    cash: float | None = None  # None hasta el primer configure
+    cash: float | None = None  # None hasta que IbkrBroker.__init__ fija el cash inicial
     peak_equity: float | None = None
     day_start_equity: float | None = None
     day: str | None = None  # día UTC (ISO) de day_start_equity
@@ -83,6 +85,7 @@ class Ledger:
     seen_exec_ids: set[str] = field(default_factory=set)
     awaiting_commission: dict[str, PendingFill] = field(default_factory=dict)
     outbox: list[Fill] = field(default_factory=list)
+    inflight: list[Fill] = field(default_factory=list)  # último lote de ``fills`` aún sin confirmar por el motor
     halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
     pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
     audit: list[str] = field(default_factory=list)  # ajustes manuales/reconciliaciones, para el diario
@@ -94,7 +97,7 @@ class Ledger:
     ) -> None:
         """Aplica una ejecución con signo al cash y a la posición (precio medio de coste)."""
         if self.cash is None:
-            raise RuntimeError("el libro no tiene cash inicial: falta configure()")
+            raise RuntimeError("el libro no tiene cash inicial (lo fija IbkrBroker.__init__)")
         self.cash -= quantity * price
         pos = self.positions.get(contract.key)
         if pos is None:
@@ -109,6 +112,7 @@ class Ledger:
             pos.avg_price = (abs(old) * pos.avg_price + abs(quantity) * price) / abs(new)
         elif (old > 0) != (new > 0):  # cruza cero: la parte nueva abre al precio de esta ejecución
             pos.avg_price = price
+        pos.instrument = instrument  # el de la orden (el del universo del motor), no uno deducido del contrato
         pos.quantity = new
         pos.last_price = price
 
@@ -117,7 +121,7 @@ class Ledger:
     ) -> None:
         """Fija una posición (reconciliación ``adopt``); el cash absorbe la diferencia a ``avg_price``."""
         if self.cash is None:
-            raise RuntimeError("el libro no tiene cash inicial: falta configure()")
+            raise RuntimeError("el libro no tiene cash inicial (lo fija IbkrBroker.__init__)")
         pos = self.positions.get(contract.key)
         old = 0.0 if pos is None else pos.quantity
         self.cash -= (quantity - old) * avg_price
@@ -181,16 +185,8 @@ class Ledger:
                 }
                 for e, p in self.awaiting_commission.items()
             },
-            "outbox": [
-                {
-                    "instrument": _inst_out(f.instrument),
-                    "filled_at": _dt_out(f.filled_at),
-                    "quantity": f.quantity,
-                    "price": f.price,
-                    "costs": f.costs,
-                }
-                for f in self.outbox
-            ],
+            "outbox": [_fill_out(f) for f in self.outbox],
+            "inflight": [_fill_out(f) for f in self.inflight],
             "halted_reason": self.halted_reason,
             "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
             "audit": list(self.audit),
@@ -239,10 +235,8 @@ class Ledger:
             ledger.awaiting_commission[e] = PendingFill(
                 e, _inst_in(p["instrument"]), _dt_in(p["filled_at"]), float(p["quantity"]), float(p["price"])
             )
-        for f in data.get("outbox", []):
-            ledger.outbox.append(
-                Fill(_inst_in(f["instrument"]), _dt_in(f["filled_at"]), f["quantity"], f["price"], f["costs"])
-            )
+        ledger.outbox = [_fill_in(f) for f in data.get("outbox", [])]
+        ledger.inflight = [_fill_in(f) for f in data.get("inflight", [])]
         ledger.halted_reason = data.get("halted_reason")
         ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
         ledger.audit = list(data.get("audit", []))
@@ -283,6 +277,20 @@ def _dt_in(value: str) -> datetime:
 
 def _dt_in_opt(value: str | None) -> datetime | None:
     return None if value is None else _dt_in(value)
+
+
+def _fill_out(f: Fill) -> dict[str, Any]:
+    return {
+        "instrument": _inst_out(f.instrument),
+        "filled_at": _dt_out(f.filled_at),
+        "quantity": f.quantity,
+        "price": f.price,
+        "costs": f.costs,
+    }
+
+
+def _fill_in(f: dict[str, Any]) -> Fill:
+    return Fill(_inst_in(f["instrument"]), _dt_in(f["filled_at"]), f["quantity"], f["price"], f["costs"])
 
 
 def _inst_out(i: Instrument) -> dict[str, Any]:
