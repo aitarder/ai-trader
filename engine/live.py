@@ -27,7 +27,7 @@ import sys
 import time as time_module
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,13 @@ from core.config import load_config
 from core.contracts import AssetClass, Instrument
 from core.interfaces import BarReader, CostEstimator, EventSource
 from data.config import DataConfig, load_data_config
-from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions, load_actions_csv
+from data.corporate_actions import (
+    CSV_COLUMNS,
+    AdjustedReader,
+    CorporateActionSource,
+    MemoryCorporateActions,
+    load_actions_csv,
+)
 from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
 from data.sources.base import DataSource
@@ -47,9 +53,9 @@ from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.runner import Engine, EngineConfig, StepResult
-from execution.ibkr_broker import IbkrBroker
+from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
-from execution.settings import IbkrSettings
+from execution.settings import IbkrSettings, parse_symbols
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
 from portfolio.params import load_params
@@ -346,11 +352,21 @@ def build_session(
 
 def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
     path = data_config.corporate_actions_path
+    if path is not None and not path.exists():
+        # Primera vez: CSV vacío con sus columnas. Sin filas = ningún split ni dividendo conocido (lo mismo que antes,
+        # pero ya está el sitio donde apuntarlos).
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(",".join(CSV_COLUMNS) + "\n", encoding="utf-8")
+        print(
+            f"Creado {path} (vacío). Si un activo del universo hace un split o paga dividendo, añade una fila "
+            "(symbol,ex_date,kind,value; ver data/README.md) para que el motor lo cuadre con IBKR.",
+            file=sys.stderr,
+        )
     if path is not None and path.exists():
         return load_actions_csv(path, store.instruments(), sessions=data_config.sessions)
     print(
-        f"AVISO: no hay archivo de acciones corporativas ({path}): un split se verá como un desplome y el motor no "
-        "podrá cuadrarlo con IBKR.",
+        "AVISO: sin archivo de acciones corporativas (corporate_actions_path vacío en config/data): un split se verá "
+        "como un desplome y el motor no podrá cuadrarlo con IBKR.",
         file=sys.stderr,
     )
     return MemoryCorporateActions()
@@ -391,6 +407,19 @@ def main(
     when.add_argument("--parar", metavar="MOTIVO", help="activa el kill-switch (cierra todo en el siguiente paso)")
     when.add_argument("--reanudar", metavar="QUIEN", help="desactiva el kill-switch (queda en el diario quién)")
     parser.add_argument("--capital", type=float, default=None, help="capital asignado (por defecto, config)")
+    parser.add_argument(
+        "--ignorar",
+        metavar="SIMBOLOS",
+        default="",
+        help="posiciones de la cuenta que NO son del sistema (p. ej. NVDA ya comprada a mano): se dejan fuera del "
+        "libro, del capital y de la conciliación (también IBKR_IGNORAR en .env)",
+    )
+    parser.add_argument(
+        "--adoptar-posiciones",
+        action="store_true",
+        help="si al arrancar IBKR tiene posiciones que el libro no conoce, las toma como del sistema a su coste de "
+        "IBKR (el cash del sistema baja en lo que costaron). Por defecto el motor se para para que lo revise alguien",
+    )
     parser.add_argument("--pasos", type=int, default=None, help=argparse.SUPPRESS)  # tests: límite de --bucle
     args = parser.parse_args(argv)
 
@@ -406,7 +435,16 @@ def main(
         journal_path = engine_config.journal_path or Path("engine_state/journal.jsonl")
         journal_path.parent.mkdir(parents=True, exist_ok=True)
         journal = JsonlJournal(journal_path)
+        settings = IbkrSettings.load()
+        settings = replace(
+            settings,
+            ignore_symbols=settings.ignore_symbols | parse_symbols(args.ignorar),
+            on_startup_mismatch="adopt" if args.adoptar_posiciones else settings.on_startup_mismatch,
+        )
+        if settings.ignore_symbols:
+            print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
         session = build_session(
+            settings=settings,
             client=client_factory(),
             config=config,
             store=store,
@@ -451,6 +489,18 @@ def main(
             except LockedError as exc:
                 print(str(exc), file=sys.stderr)
                 return 3
+            except ReconciliationError as exc:
+                # Al arrancar: posiciones en IBKR que el libro no conoce. No se reintenta: hace falta una persona.
+                print(f"Error en el paso: {exc}", file=sys.stderr)
+                symbols = sorted({m.contract.symbol for m in exc.report.mismatches if m.ledger_quantity == 0})
+                if symbols:
+                    print(
+                        "Si esas posiciones NO son del sistema (las tenías antes en la cuenta), arranca con\n"
+                        f"    python3 -m engine.live --bucle --ignorar {','.join(symbols)}\n"
+                        "y el sistema no las tocará ni contarán en su capital.",
+                        file=sys.stderr,
+                    )
+                return 4
             except Exception as exc:  # ya está en el diario; en bucle se reintenta en el siguiente paso
                 print(f"Error en el paso: {type(exc).__name__}: {exc}", file=sys.stderr)
                 if not args.bucle:

@@ -19,6 +19,10 @@ ibkr:
   #   halt  → no arranca (ReconciliationError) hasta que una persona lo revise (recomendado)
   #   adopt → toma las posiciones de IBKR como buenas y lo deja registrado
   on_startup_mismatch: halt
+  # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper antes de arrancarlo):
+  # no se concilian ni entran en el libro ni en el capital asignado, y el sistema nunca las toca. Mejor que "adopt"
+  # cuando no son suyas. También IBKR_IGNORAR=NVDA,AAPL en .env o "engine.live --ignorar NVDA".
+  ignore_symbols: []
   # Órdenes: acciones y ETF a mercado (DAY: fuera de horario esperan a la apertura, como el simulador).
   # Cripto: IBKR exige cashQty en compras a mercado, así que se envía LMT IOC "marcable" con la cantidad
   # exacta aprobada por risk/ y un límite = último precio ± crypto_limit_slippage (tope de deslizamiento).
