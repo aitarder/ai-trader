@@ -13,6 +13,10 @@ Rutas (JSON):
   varios separados por comas (``tipo=decision,fill,note`` = todo menos la equity).
 - ``GET /curva?desde=2026-01-01&puntos=600``: curva de equity y drawdown, de lo más antiguo a lo más reciente,
   reducida a como mucho ``puntos`` (siempre conserva el primero y el último) para dibujarla en la app.
+- ``GET /estadisticas?desde=2026-01-01``: aciertos, ganancias y pérdidas, profit factor, drawdown, Sharpe; por
+  estrategia, activo, mes y sentido; y las últimas operaciones cerradas (``product_api/stats.py``). Neto de costes.
+- ``GET /chat`` (¿está disponible y por qué no?) · ``POST /chat`` ``{"pregunta": "...", "historial": [...]}``:
+  pregunta al agente (Claude, con el límite de gasto de ``engine_ai``) sobre el estado y el diario. Solo texto.
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
 - ``POST /backtests`` ``{"desde": "2015-01-01", "hasta": null, "simbolos": null, "capital": null}`` →
   ``GET /backtests/{id}``: lanza ``engine.backtest`` en otro proceso y devuelve su informe al terminar.
@@ -48,7 +52,10 @@ from engine.journal import (
     instrument_to_dict,
     read_journal,
 )
+from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
+from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
+from product_api.stats import agent_stats
 
 MODES = ("simulacion", "semiautomatico", "automatico")
 APPLIED_MODES = ("simulacion",)  # lo que el motor sabe hacer hoy
@@ -99,6 +106,16 @@ class KillIn(BaseModel):
 
 class ResumeIn(BaseModel):
     quien: str = Field(min_length=1)
+
+
+class ChatTurnIn(BaseModel):
+    rol: str = Field(pattern="^(usuario|agente)$")
+    texto: str = Field(max_length=8000)
+
+
+class ChatIn(BaseModel):
+    pregunta: str = Field(min_length=1, max_length=2000)
+    historial: list[ChatTurnIn] = Field(default_factory=list, max_length=40)
 
 
 class BacktestIn(BaseModel):
@@ -285,7 +302,60 @@ def _strategies() -> list[dict[str, Any]]:
     ]
 
 
-def create_app(settings: ApiSettings | None = None, runner: BacktestRunner | None = None) -> FastAPI:
+def _stats(settings: ApiSettings, since: date | None) -> dict[str, Any]:
+    journal = read_journal(settings.journal_path)
+    return agent_stats(journal.decisions, journal.fills, journal.equity, since)
+
+
+def _chat_context(settings: ApiSettings) -> dict[str, Any]:
+    """Foto compacta de todo lo que el agente puede consultar para contestar."""
+    status = read_status(settings.status_path)
+    stats = _stats(settings, None)
+    stats["operaciones"] = stats["operaciones"][:25]
+    recent = [e for e in _journal_entries(settings) if e["tipo"] != "equity"][:30]
+    compact: list[dict[str, Any]] = []
+    for e in recent:
+        if e["tipo"] == "decision":
+            v = e["verdict"]
+            p = v["proposal"]
+            compact.append(
+                {
+                    "tipo": "decision",
+                    "at": e["at"],
+                    "simbolo": e["simbolo"],
+                    "direccion": p["direction"],
+                    "probabilidad": p["probability"],
+                    "veredicto_riesgo": v["decision"],
+                    "cantidad_aprobada": v["approved_quantity"],
+                    "motivos_riesgo": v["reasons"],
+                    "motivo": p["reason"],
+                    "votos": [
+                        {"estrategia": x["strategy_id"], "voto": x["direction"], "motivo": x["reason"]}
+                        for x in p["contributing_signals"]
+                    ],
+                }
+            )
+        elif e["tipo"] == "fill":
+            compact.append({k: e[k] for k in ("tipo", "at", "simbolo", "quantity", "price", "costs")})
+        else:
+            compact.append({"tipo": "aviso", "at": e["at"], "simbolo": e["simbolo"], "mensaje": e["mensaje"]})
+    return {
+        "ahora": datetime.now(UTC).isoformat(timespec="minutes"),
+        "modo": _read_settings(settings.settings_path).get("modo", "simulacion"),
+        "motor": status,
+        "estadisticas": stats,
+        "diario_reciente": compact,
+        "estrategias": _strategies(),
+    }
+
+
+def create_app(
+    settings: ApiSettings | None = None,
+    runner: BacktestRunner | None = None,
+    *,
+    chat_factory: ClientFactory | None = None,
+    lab_config: LabConfig | None = None,
+) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
     inbox = CommandInbox(settings.inbox_path)
@@ -337,6 +407,33 @@ def create_app(settings: ApiSettings | None = None, runner: BacktestRunner | Non
     def curva(desde: date | None = None, puntos: int = 600) -> dict[str, Any]:
         rows = _equity_curve(settings, desde)
         return {"total": len(rows), "puntos": _downsample(rows, max(2, min(puntos, 5000)))}
+
+    @app.get("/estadisticas", dependencies=deps)
+    def estadisticas(desde: date | None = None) -> dict[str, Any]:
+        return _stats(settings, desde)
+
+    def _lab() -> LabConfig:
+        return lab_config or LabConfig.from_config()
+
+    @app.get("/chat", dependencies=deps)
+    def chat_estado() -> dict[str, Any]:
+        if chat_factory is not None:  # tests: cliente falso, siempre disponible
+            return {"disponible": True, "motivo": None, "modelo": _lab().model}
+        return availability(_lab())
+
+    @app.post("/chat", dependencies=deps)
+    def chat(body: ChatIn) -> dict[str, Any]:
+        history = [ChatTurn("usuario" if t.rol == "usuario" else "agente", t.texto) for t in body.historial]
+        try:
+            return ask(
+                body.pregunta,
+                history,
+                _chat_context(settings),
+                config=_lab(),
+                factory=chat_factory or _default_factory,
+            )
+        except LabUnavailableError as exc:
+            raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

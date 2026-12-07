@@ -21,6 +21,8 @@ const PATHS = {
   down: "M8 3.5v9M4.5 9L8 12.5 11.5 9",
   table: "M2.5 3.5h11v9h-11zM2.5 6.5h11M2.5 9.5h11M6.5 3.5v9",
   chart: "M2.5 12.5l3.5-4 3 2.5 4.5-6",
+  estadisticas: "M8 2.5a5.5 5.5 0 1 0 5.5 5.5H8zM10 1.8A4.5 4.5 0 0 1 14.2 6H10z",
+  chat: "M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM5.5 7.5h.01M8 7.5h.01M10.5 7.5h.01",
 } as const;
 
 export type IconName = keyof typeof PATHS;

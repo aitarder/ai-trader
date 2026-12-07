@@ -1,0 +1,1 @@
+S7b: estadísticas del agente (`GET /estadisticas`: aciertos, ganancias/pérdidas, profit factor, por estrategia, activo y mes) y chat con Claude (`GET/POST /chat`, con el límite de gasto de engine_ai; solo explica), con sus pantallas en la app; probar con `python -m pytest tests/test_product_api_stats.py` y en la app (modo demostración o `python -m product_api`).

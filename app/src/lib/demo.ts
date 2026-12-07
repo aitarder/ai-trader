@@ -1,5 +1,9 @@
 import type {
   BacktestJob,
+  ChatReply,
+  ClosedTrade,
+  StatGroup,
+  Stats,
   BacktestRequest,
   Curve,
   CurvePoint,
@@ -210,6 +214,137 @@ Rentabilidad neta tras costes:   41,8 %   (anual 4,0 %)
 Sharpe: 0,61 · Sharpe deflactado: 0,38 · Máx. drawdown: 14,2 %
 Operaciones: 212 · acierto 53 % · costes totales 318 USD`;
 
+// --- estadísticas ficticias, con las mismas reglas que product_api/stats.py ----------------------------------
+
+function buildTrades(now: number): ClosedTrade[] {
+  const rand = rng(23);
+  const symbols = ["SPY", "QQQ", "BTC", "GLD", "IWM"];
+  const out: ClosedTrade[] = [];
+  for (let i = 0; i < 64; i++) {
+    const closed = now - (64 - i) * 3.6 * DAY;
+    const opened = closed - (1 + rand() * 9) * DAY;
+    const sym = symbols[Math.floor(rand() * symbols.length)] ?? "SPY";
+    const win = rand() < 0.56;
+    const gross = win ? 20 + rand() * 140 : -(15 + rand() * 95);
+    const costs = 0.8 + rand() * 2.5;
+    const votes: ClosedTrade["votos"] = {};
+    for (const [k, s] of STRATEGIES.entries()) {
+      const r = rand();
+      const skill = [0.68, 0.52, 0.6, 0.5, 0.47][k] ?? 0.5;
+      votes[s.id] = r < 0.15 ? "neutral" : (rand() < skill) === win ? "a_favor" : "en_contra";
+    }
+    out.push({
+      simbolo: sym,
+      direccion: "long",
+      abierta: new Date(opened).toISOString(),
+      cerrada: new Date(closed).toISOString(),
+      resultado_bruto: gross,
+      costes: costs,
+      resultado_neto: gross - costs,
+      rentabilidad: (gross - costs) / 1200,
+      votos: votes,
+    });
+  }
+  return out;
+}
+
+function group(trades: ClosedTrade[]): StatGroup {
+  const net = trades.map((t) => t.resultado_neto ?? 0);
+  const wins = net.filter((x) => x > 0);
+  const losses = net.filter((x) => x < 0);
+  const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+  const lossSum = -sum(losses);
+  return {
+    operaciones: trades.length,
+    ganadoras: wins.length,
+    perdedoras: losses.length,
+    acierto: trades.length ? wins.length / trades.length : null,
+    resultado_neto: sum(net),
+    ganancias: sum(wins),
+    perdidas: sum(losses),
+    profit_factor: lossSum > 0 ? sum(wins) / lossSum : wins.length ? "inf" : null,
+    esperanza: trades.length ? sum(net) / trades.length : null,
+    costes: sum(trades.map((t) => t.costes ?? 0)),
+  };
+}
+
+function demoStats(now: number, desde: string | null): Stats {
+  const trades = buildTrades(now).filter((t) => !desde || t.cerrada.slice(0, 10) >= desde);
+  const g = group(trades);
+  const net = trades.map((t) => t.resultado_neto ?? 0);
+  const wins = net.filter((x) => x > 0);
+  const losses = net.filter((x) => x < 0);
+  let bw = 0, bl = 0, cw = 0, cl = 0;
+  for (const x of net) {
+    if (x > 0) { cw++; cl = 0; } else { cl++; cw = 0; }
+    bw = Math.max(bw, cw);
+    bl = Math.max(bl, cl);
+  }
+  const by = <K extends string>(key: (t: ClosedTrade) => string, name: K) => {
+    const m = new Map<string, ClosedTrade[]>();
+    for (const t of trades) m.set(key(t), [...(m.get(key(t)) ?? []), t]);
+    return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => ({ [name]: k, ...group(v) }) as StatGroup & Record<K, string>);
+  };
+  const avgWin = wins.length ? wins.reduce((a, b) => a + b, 0) / wins.length : null;
+  const avgLoss = losses.length ? losses.reduce((a, b) => a + b, 0) / losses.length : null;
+  return {
+    desde,
+    resumen: {
+      ...g,
+      abiertas: 3,
+      ganancia_media: avgWin,
+      perdida_media: avgLoss,
+      ratio_ganancia_perdida: avgWin !== null && avgLoss !== null ? avgWin / -avgLoss : null,
+      mejor: net.length ? Math.max(...net) : null,
+      peor: net.length ? Math.min(...net) : null,
+      racha_ganadora: bw,
+      racha_perdedora: bl,
+      duracion_media_horas: 5.2 * 24,
+      costes_totales: (g.costes ?? 0) + 4.1,
+      ejecuciones: trades.length * 2 + 3,
+    },
+    cuenta: {
+      rentabilidad: 0.2154,
+      max_drawdown: 0.0812,
+      sharpe: 1.12,
+      sortino: 1.64,
+      periodos_por_anio: 252,
+      desde: trades[0]?.abierta ?? null,
+      hasta: new Date(now).toISOString(),
+    },
+    decisiones: { total: 212, approve: 131, reduce: 27, block: 54 },
+    por_activo: by((t) => t.simbolo, "simbolo"),
+    por_mes: by((t) => t.cerrada.slice(0, 7), "mes"),
+    por_direccion: by((t) => t.direccion, "direccion"),
+    por_estrategia: STRATEGIES.map((s) => {
+      const favor = trades.filter((t) => t.votos[s.id] === "a_favor");
+      const contra = trades.filter((t) => t.votos[s.id] === "en_contra");
+      const right = favor.filter((t) => (t.resultado_neto ?? 0) > 0).length + contra.filter((t) => (t.resultado_neto ?? 0) < 0).length;
+      const judged = favor.length + contra.length;
+      return {
+        id: s.id,
+        a_favor: group(favor),
+        en_contra: contra.length,
+        neutral: trades.length - judged,
+        acierto_voto: judged ? right / judged : null,
+        votos_juzgados: judged,
+      };
+    }),
+    atribuidas: trades.length,
+    operaciones: [...trades].reverse(),
+  };
+}
+
+const DEMO_ANSWER = `Esto es una **demostración**: no hay un agente de verdad detrás y la respuesta es siempre esta.
+
+Con el motor conectado y la clave de Claude en el \`.env\`, el agente contesta con tus datos reales, por ejemplo:
+
+- cómo va la cuenta y qué ha cambiado hoy;
+- qué estrategias aciertan más su voto y cuáles menos;
+- por qué el control de riesgo bloqueó o redujo una operación.
+
+Solo explica: nunca opera ni cambia nada.`;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function demoRequest<T>(method: string, path: string, body: unknown): Promise<T> {
@@ -241,6 +376,15 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
         (e) => (!tipo || tipo.split(",").includes(e.tipo)) && (!simbolo || e.simbolo === simbolo),
       );
       return { total: rows.length, entradas: rows.slice(0, limite) } as T;
+    }
+    case "GET /estadisticas":
+      return demoStats(now, url.searchParams.get("desde")) as T;
+    case "GET /chat":
+      return { disponible: true, motivo: null, modelo: "demostración", gastado_mes: 0, presupuesto_mes: 0 } as T;
+    case "POST /chat": {
+      await sleep(900);
+      const reply: ChatReply = { respuesta: DEMO_ANSWER, modelo: "demostración", coste_usd: 0, gastado_mes: 0, presupuesto_mes: 0 };
+      return reply as T;
     }
     case "GET /estrategias":
       return { estrategias: STRATEGIES } as T;

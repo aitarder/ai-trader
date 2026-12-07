@@ -9,13 +9,30 @@
 > Dentro de tu módulo puedes crear los archivos auxiliares que necesites aunque no aparezcan aquí.
 
 
-## Estado a 7 de diciembre por la tarde (manda sobre las secciones de estado más antiguas)
+## Estado a 7 de diciembre por la noche (manda sobre las secciones de estado más antiguas)
 
-- **Hecho y en `main` o en el PR de integración del 7 dic:** toda la Etapa 1 (C1–C6, S1–S5), I1–I5, C7–C22 (C22 *pares* apagada hasta permitir cortos), S8–S12 y S14–S18.
-- **Validación (V1):** `python -m tools.validar_todo --descargar` (ver `validation/README.md`). Hay que **ejecutarla en un PC con internet**: la sesión de Claude no tiene red. Empieza por `--estrategias trend_v1 --rapido`.
-- **Pendiente de código:** S13 (deslistados en el motor: lo está haciendo el Claude de Sebastián). Propuestas sin bloque todavía: `strategies=` en `run_backtest` (quita el parche de V1), aprobación conjunta de las dos patas de pares (`core/`), `id` permanente en `Instrument` (`core/`), probar en IBKR paper las órdenes `TRAIL` y `STP LMT` (S15b).
-- **Siguientes fases:** validar con datos reales → paper trading en IBKR (3 meses) → real con poco capital → nube → S6 y S7 (al final de todo).
-- **Decisiones abiertas:** cortos sí/no (desbloquea C22), capital orientativo y pérdida máxima, proveedor de nube, Kraken.
+> Para el Claude de Carlos y el de Sebastián: esto es lo que hay **en `main`** ahora. Lo que manda sigue siendo
+> `docs/hechos/<ID>.md`.
+
+- **Motor completo en `main`:** Etapa 1 (C1–C6, S1–S5), investigación I1–I5, Etapa 2b (C7–C22, S8–S18; C22 *pares*
+  apagada hasta permitir cortos) y Etapa 2c (S19 operar en paper cada sesión, S15b script de stops en IBKR paper,
+  S20 director con ML, S21 laboratorio con Claude).
+- **Interfaz en `main` (adelantada por Sebastián):** S6 API local (`python -m product_api`), S7 app de escritorio
+  Tauri + React (`app/`, instaladores Mac/Windows desde Actions → "Instaladores de la app") y S7b estadísticas del
+  agente y chat con Claude dentro de la app. Guía en `app/README.md`.
+- **Cómo se arranca todo** (en el PC del motor, con `.venv` y `.env`): `python -m engine.live --bucle` (motor en
+  paper), `python -m product_api` (API para la app) y abrir la app. Sin motor, la app tiene un modo demostración.
+- **Pendiente que necesita el PC de Sebastián (con TWS en paper, puerto 7497):** ejecutar
+  `python -m tools.probar_stops_ibkr` y subir el informe (S15b), y arrancar el paper (S19). La sesión de Claude no
+  tiene red hacia IBKR.
+- **Validación con datos reales (V1):** `python -m tools.validar_todo --descargar` en un PC con internet.
+- **Propuesta para Carlos:** C23 velas intradía de bolsa (ver Etapa 2c). Siguen sin bloque: `strategies=` en
+  `run_backtest`, aprobación conjunta de las dos patas de pares (`core/`) e `id` permanente en `Instrument`
+  (`core/`).
+- **Modos de la app:** solo *simulación* se aplica; *semiautomático* y *automático* se guardan pero el motor aún no
+  los tiene (decidir cómo deben funcionar antes de construirlos).
+- **Decisiones abiertas** (no las decide ningún Claude): cortos sí/no (desbloquea C22), capital orientativo y
+  pérdida máxima, proveedor de nube, Kraken, umbrales de aprobado de `validation/` y las de la lista del final.
 
 ## Etapa 1 · El motor (los dos a la vez)
 
@@ -141,6 +158,7 @@ se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadi
 | --- | --- | --- | --- |
 | S6 | `product_api/` API local | `feat/api` | FastAPI: estado de la cuenta, posiciones, diario, estrategias, lanzar backtest, capital asignado, modo (simulación / semiautomático / automático) y kill-switch. Tests con el cliente de pruebas de FastAPI |
 | S7 | `app/` escritorio | `feat/app` | Tauri + React con las pantallas de ARQUITECTURA (primero Panel principal, Diario y Ajustes con kill-switch) y notificaciones nativas, conectada a `product_api/` |
+| S7b | `app/` + `product_api/` estadísticas y chat | `feat/app-estadisticas-chat` | Pedido por Sebastián el 7 dic. `GET /estadisticas`: % de aciertos, ganancias y pérdidas, profit factor, esperanza, rachas, drawdown, Sharpe; por estrategia (acierto de su voto), activo, mes y sentido; netas de costes y con las reglas de `validation/metrics.py`. `GET/POST /chat`: preguntas libres al agente (Claude de `engine_ai`, con su límite de gasto) con los datos del motor; solo explica, nunca opera. Pantallas "Estadísticas" y "Preguntar al agente" en la app. Tests con cliente de Claude falso |
 
 ## Decisiones que solo podéis tomar vosotros (bloquean valores, no código)
 

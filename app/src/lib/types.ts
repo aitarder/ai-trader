@@ -154,3 +154,99 @@ export interface BacktestRequest {
   simbolos: string[] | null;
   capital: number | null;
 }
+
+// --- estadísticas del agente (GET /estadisticas) ---------------------------------------------------------------
+
+export interface StatGroup {
+  operaciones: number;
+  ganadoras: number;
+  perdedoras: number;
+  acierto: number | null;
+  resultado_neto: number | null;
+  ganancias: number | null;
+  perdidas: number | null;
+  profit_factor: number | "inf" | null;
+  esperanza: number | null;
+  costes: number | null;
+}
+
+export interface StatsSummary extends StatGroup {
+  abiertas: number;
+  ganancia_media: number | null;
+  perdida_media: number | null;
+  ratio_ganancia_perdida: number | null;
+  mejor: number | null;
+  peor: number | null;
+  racha_ganadora: number;
+  racha_perdedora: number;
+  duracion_media_horas: number | null;
+  costes_totales: number | null;
+  ejecuciones: number;
+}
+
+export interface StrategyStats {
+  id: string;
+  a_favor: StatGroup;
+  en_contra: number;
+  neutral: number;
+  acierto_voto: number | null;
+  votos_juzgados: number;
+}
+
+export interface ClosedTrade {
+  simbolo: string;
+  direccion: string;
+  abierta: string;
+  cerrada: string;
+  resultado_neto: number | null;
+  resultado_bruto: number | null;
+  costes: number | null;
+  rentabilidad: number | null;
+  votos: Record<string, "a_favor" | "en_contra" | "neutral">;
+}
+
+export interface Stats {
+  desde: string | null;
+  resumen: StatsSummary;
+  cuenta: {
+    rentabilidad: number | null;
+    max_drawdown: number | null;
+    sharpe: number | null;
+    sortino: number | null;
+    periodos_por_anio: number | null;
+    desde: string | null;
+    hasta: string | null;
+  };
+  decisiones: { total: number; approve: number; reduce: number; block: number };
+  por_activo: (StatGroup & { simbolo: string })[];
+  por_mes: (StatGroup & { mes: string })[];
+  por_direccion: (StatGroup & { direccion: string })[];
+  por_estrategia: StrategyStats[];
+  atribuidas: number;
+  operaciones: ClosedTrade[];
+}
+
+// --- chat con el agente (GET/POST /chat) ------------------------------------------------------------------------
+
+export interface ChatAvailability {
+  disponible: boolean;
+  motivo: string | null;
+  modelo?: string;
+  gastado_mes?: number;
+  presupuesto_mes?: number;
+}
+
+export interface ChatMessage {
+  rol: "usuario" | "agente";
+  texto: string;
+  at: string;
+  error?: boolean;
+}
+
+export interface ChatReply {
+  respuesta: string;
+  modelo: string;
+  coste_usd: number;
+  gastado_mes: number;
+  presupuesto_mes: number;
+}
