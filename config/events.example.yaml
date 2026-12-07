@@ -71,3 +71,15 @@ crypto_fear_v1:
   confidence: 0.5
   cache_refresh_hours: 6     # en vivo, mínimo entre descargas del histórico entero
   attribution: "Fear & Greed Index: alternative.me"
+# Noticias clasificadas con Claude Haiku (bloque C15). PROVISIONAL; ver docs/investigacion/I5_noticias_sentimiento.md.
+# Las claves de API NUNCA van aquí: solo el NOMBRE de la variable de entorno donde se guardan.
+news_v1:
+  shadow: true                  # true = se graba y se clasifica, pero impact = urgency = 0 (no ajusta riesgo)
+  model_id: claude-haiku-5-5
+  anonymize_entities: true      # sustituye los tickers por EMPRESA_A, EMPRESA_B... en el prompt
+  publish_margin_hours: 2       # noticias sin hora de llegada: detected_at = publicación + 2 h
+  max_age_hours: 72             # events(as_of) solo devuelve noticias detectadas en las últimas 72 h
+  max_tokens: 300               # tope de la respuesta de Haiku (el JSON ocupa ~60)
+  store_path: var/news/news.sqlite   # var/ no se sube al repo
+  anthropic_key_env: ANTHROPIC_API_KEY
+  finnhub_key_env: FINNHUB_API_KEY
