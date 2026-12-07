@@ -1,6 +1,6 @@
 #!/bin/bash
-# Instala AI Trader en un servidor Ubuntu recién creado (24.04 recomendado). Se ejecuta UNA vez, como root:
-#     bash servidor/instalar.sh
+# Instala AI Trader en un servidor Ubuntu recién creado (24.04, Intel/AMD o ARM). Se ejecuta UNA vez:
+#     sudo bash servidor/instalar.sh
 # Hace: actualiza el sistema, instala Docker, cierra el cortafuegos (solo SSH), te pide los datos de IBKR paper,
 # los guarda en servidor/.env y servidor/ib_password.txt (solo los lee root) y arranca IB Gateway + el motor.
 # Se puede repetir sin miedo.
@@ -12,7 +12,7 @@ ENV_FILE="$SERVIDOR/.env"
 
 paso() { echo; echo "==> $*"; }
 
-[ "$(id -u)" -eq 0 ] || { echo "Ejecútalo como root (en el servidor: sudo bash servidor/instalar.sh)"; exit 1; }
+[ "$(id -u)" -eq 0 ] || exec sudo bash "$0" "$@"   # necesita ser administrador
 command -v apt-get >/dev/null || { echo "Este instalador es para Ubuntu/Debian."; exit 1; }
 
 paso "1/6 Actualizando el sistema (unos minutos)"
@@ -31,9 +31,15 @@ fi
 systemctl enable --now docker
 
 paso "3/6 Cortafuegos: solo se puede entrar por SSH; nada del bot queda abierto a internet"
-ufw allow OpenSSH >/dev/null
-ufw --force enable >/dev/null
-ufw status | head -n 5
+if [ "$(cat /sys/class/dmi/id/chassis_asset_tag 2>/dev/null)" = "OracleCloud.com" ]; then
+  # Oracle Cloud ya trae un cortafuegos (iptables) que solo deja pasar SSH, y avisa de que activar ufw encima
+  # puede dejar el servidor sin arrancar. No se toca.
+  echo "Oracle Cloud: se mantiene su cortafuegos (solo SSH)."
+else
+  ufw allow OpenSSH >/dev/null
+  ufw --force enable >/dev/null
+  ufw status | head -n 5
+fi
 
 paso "4/6 Memoria de reserva (swap de 2 GB, por si acaso)"
 if ! swapon --show | grep -q .; then
@@ -57,7 +63,7 @@ else
   case "$cuenta" in DU*|DF*) ;; *) echo "La cuenta debe empezar por DU (paper). Vuelve a ejecutar el instalador."; rm -f "$ENV_FILE"; exit 1 ;; esac
   # La contraseña va a su propio archivo (sin salto de línea): así ningún símbolo ($, #, comillas...) se rompe.
   ( umask 077; printf '%s' "$clave" > "$SERVIDOR/ib_password.txt" )
-  # El Gateway corre dentro de su contenedor con el usuario 1000: solo él (y root) pueden leer el archivo.
+  # El Gateway corre dentro de su contenedor con el usuario 1000: solo él (y el administrador) pueden leerlo.
   chown 1000:1000 "$SERVIDOR/ib_password.txt"
   sed -i "s/^IB_USUARIO=.*/IB_USUARIO=${usuario//\//\\/}/; s/^IB_CUENTA=[^ #]*/IB_CUENTA=$cuenta/" "$ENV_FILE"
   echo "Guardado en servidor/.env y servidor/ib_password.txt (nadie más del servidor puede leerlos)."

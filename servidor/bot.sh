@@ -2,6 +2,8 @@
 # Mando a distancia del bot en el servidor. El instalador lo deja como la orden "bot" (escribe: bot ayuda).
 set -euo pipefail
 
+[ "$(id -u)" -eq 0 ] || exec sudo "$(readlink -f "${BASH_SOURCE[0]}")" "$@"   # Docker necesita administrador
+
 SERVIDOR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO="$(dirname "$SERVIDOR")"
 cd "$SERVIDOR"
@@ -19,7 +21,8 @@ Uso: bot <orden>
   reiniciar           Reinicia los dos (p. ej. tras cambiar servidor/.env)
   kill-switch MOTIVO  Freno de emergencia: no entra nada nuevo y cierra las posiciones del bot en el siguiente paso
   reanudar QUIEN      Quita el freno de emergencia (queda apuntado quién)
-  actualizar [ZIP]    Instala una versión nueva desde el ZIP de GitHub (por defecto ~/ai-trader-main.zip)
+  actualizar [ZIP]    Instala una versión nueva desde el ZIP de GitHub (por defecto ai-trader-main.zip, el que
+                      subiste junto a la carpeta ai-trader-main)
   ayuda               Esta ayuda
 TXT
 }
@@ -59,7 +62,7 @@ PY
 }
 
 actualizar() {
-  local zip="${1:-$HOME/ai-trader-main.zip}"
+  local zip="${1:-$(dirname "$REPO")/ai-trader-main.zip}"
   [ -f "$zip" ] || { echo "No encuentro $zip. Súbelo primero (guía, apartado 'Actualizar')."; exit 1; }
   local tmp
   tmp="$(mktemp -d)"

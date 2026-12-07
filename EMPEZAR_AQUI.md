@@ -81,7 +81,7 @@ Cierra la ventana (o Ctrl+C) para pararlo todo. **Parar todo** en la app activa 
 
 Solo mirar, sin motor: `Arrancar.command --sin-motor` desde el Terminal (o `python -m tools.arrancar --sin-motor`).
 
-**Con el ordenador apagado:** el motor puede operar en paper desde un servidor en la nube (unos 7 €/mes), con IB
+**Con el ordenador apagado:** el motor puede operar en paper desde un servidor en la nube gratis (Oracle Cloud Always Free), con IB
 Gateway que entra solo. Guía paso a paso: [`servidor/GUIA_SERVIDOR.md`](servidor/GUIA_SERVIDOR.md).
 
 ## Qué hay en la app

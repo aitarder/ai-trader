@@ -1,4 +1,5 @@
 # AI Trader en un servidor en la nube: IB Gateway (sin pantalla, con IBC) + el motor en IBKR PAPER.
+# Funciona igual en Intel/AMD y en ARM (Oracle Cloud Always Free): Docker baja la imagen adecuada.
 # No se usa a mano: servidor/bot.sh lo maneja (arrancar, parar, logs...). Guía: servidor/GUIA_SERVIDOR.md.
 # Los datos personales están en servidor/.env y la contraseña en servidor/ib_password.txt: NINGUNO se sube a GitHub.
 
@@ -23,6 +24,7 @@ services:
       TZ: ${ZONA_HORARIA:-Europe/Madrid}
       VNC_SERVER_PASSWORD: ${VNC_PASSWORD:-}            # vacío = sin VNC (solo para diagnosticar)
       TWS_SETTINGS_PATH: /home/ibgateway/tws_settings
+      JAVA_HEAP_SIZE: "1024"         # algo más de memoria para Java (más estable)
     secrets: [ib_password]
     volumes:
       - gateway-ajustes:/home/ibgateway/tws_settings

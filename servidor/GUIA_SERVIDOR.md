@@ -11,24 +11,37 @@ Qué corre en el servidor:
 - **Solo paper**: el servidor está fijado en modo paper, se niega a arrancar con una cuenta que no empiece por `DU` y
   el código bloquea los puertos de dinero real.
 
-Tiempo: unos 30 minutos la primera vez. Coste: unos **7 € al mes** (abajo el detalle).
+Tiempo: unos 40 minutos la primera vez. Coste: **0 €** con Oracle Cloud *Always Free* (abajo el detalle y cómo
+asegurarte de que nunca te cobran).
 
 ---
 
-## 0. Qué servidor alquilar (recomendación)
+## 0. Qué servidor usar: Oracle Cloud *Always Free* (gratis para siempre)
 
-**Hetzner Cloud, modelo CX23** (2 procesadores, 4 GB de memoria, 40 GB de disco), en Alemania (Núremberg o
-Falkenstein).
+Oracle regala de forma permanente, sin fecha de caducidad, un servidor **ARM (Ampere A1)** de hasta 2 procesadores
+y 12 GB de memoria. Al bot le basta con **1 procesador y 6 GB**: IB Gateway (con IBC) y el motor funcionan en ARM
+(la imagen de IB Gateway y todas las librerías de Python tienen versión ARM).
 
-- Precio: **5,49 € al mes + unos 0,50 € de la dirección IPv4 + IVA ≈ 7,30 € al mes**. Se cobra por horas: si lo
-  borras a mitad de mes, pagas solo lo usado.
-- Por qué: es de lo más barato de Europa con memoria suficiente (IB Gateway necesita 1-1,5 GB) y está en la UE.
-- Alternativas si Hetzner no te acepta la cuenta: DigitalOcean (droplet de 4 GB, unos 24 $/mes) o AWS Lightsail
-  (plan de 4 GB, unos 24 $/mes). Los pasos son los mismos a partir del punto 4: cualquier servidor con **Ubuntu
-  24.04** y 4 GB sirve.
+**La tarjeta.** Al registrarte, Oracle pide una tarjeta **solo para comprobar que eres una persona**: hace una
+retención de prueba de 1 € o 1 $ que se devuelve sola. No te cobra nada mientras:
 
-> El proveedor de nube definitivo es una de las decisiones abiertas de Carlos y Sebastián. Nada de esto depende de
-> Hetzner: si un día cambiáis, se repiten los pasos 3 a 6 en el nuevo servidor.
+1. **No pulses nunca "Upgrade to Pay As You Go" / "Actualizar a pago por uso".** Mientras la cuenta sea *Free Tier*,
+   Oracle no puede cobrarte: si algo se saliera de lo gratis, simplemente se para, no se factura.
+2. Al crear el servidor, compruebes que pone **"Always Free-eligible"** (lo verás en el paso 3).
+3. Los primeros 30 días Oracle te da además 300 $ de crédito de prueba. No los necesitas. Al acabar, la cuenta
+   vuelve sola a *Always Free* y el servidor gratis sigue funcionando.
+
+**Dos cosas que debes saber (por honestidad):**
+
+- **Servidor "ocioso".** Oracle puede **parar** un servidor gratuito si durante 7 días usa menos del 20 % de
+  procesador, red **y** memoria a la vez. El bot usa poco procesador, por eso se elige 1 procesador y **6 GB**
+  (no 12): IB Gateway y el motor ocupan más del 20 % de esa memoria. Si aun así Oracle lo parase, no se borra
+  nada: en la consola de Oracle pulsas **Start / Iniciar** y todo arranca solo.
+- **"Out of capacity".** A veces Oracle no tiene servidores ARM libres en tu región en ese momento. Prueba otro
+  *Availability domain* en el mismo formulario o inténtalo unas horas después.
+
+> El proveedor de nube definitivo sigue siendo una decisión de Carlos y Sebastián. Nada depende de Oracle: si un día
+> se cambia, se repiten los pasos 3 a 6 en el nuevo servidor (al final hay una alternativa de pago, Hetzner).
 
 ---
 
@@ -64,22 +77,27 @@ pbcopy < ~/.ssh/id_ed25519.pub
 
 ---
 
-## 3. Crear el servidor en Hetzner (10 minutos)
+## 3. Crear el servidor gratis en Oracle Cloud (15 minutos)
 
-1. Entra en <https://console.hetzner.com>, crea una cuenta y añade un método de pago (a veces piden una foto del
-   DNI; tarda unos minutos).
-2. Crea un proyecto (p. ej. *aitrader*) y dentro pulsa **Add Server / Crear servidor**:
-   - **Location:** Nuremberg o Falkenstein (Alemania).
-   - **Image:** Ubuntu **24.04**.
-   - **Type:** *Shared vCPU* → *x86 (Intel/AMD)* → **CX23**.
-   - **Networking:** deja marcadas IPv4 e IPv6.
-   - **SSH keys:** *Add SSH key* → pega (Cmd + V) lo que copiaste en el paso 2 → ponle un nombre (*mac*).
+1. Entra en <https://www.oracle.com/cloud/free/> → **Start for free / Empieza gratis**. Rellena tus datos, el
+   correo y la tarjeta (solo verificación, ver paso 0).
+   - **Home region (región principal):** elige **Spain Central (Madrid)** o **Germany Central (Frankfurt)**.
+     **No se puede cambiar después** y solo ahí tendrás el servidor gratis.
+2. Ya dentro de la consola: menú ☰ → **Compute** → **Instances** → **Create instance**.
    - **Name:** `aitrader`.
-   - Pulsa **Create & Buy now**.
-3. En unos segundos aparece el servidor con su **dirección IP** (algo como `95.217.12.34`). Cópiala: la usarás
-   en los siguientes pasos donde pone `TU_IP`.
-
----
+   - **Image and shape → Edit:**
+     - *Image* → **Change image** → **Canonical Ubuntu** → versión **24.04** → *Select image*.
+     - *Shape* → **Change shape** → **Ampere** → **VM.Standard.A1.Flex** → **1 OCPU** y **6 GB** de memoria →
+       *Select shape*. Debe aparecer la etiqueta **Always Free-eligible**.
+   - **Networking:** deja lo que viene (crea una red nueva) y que tenga **dirección IP pública**
+     (*Assign a public IPv4 address*: sí).
+   - **Add SSH keys:** elige **Paste public keys** y pega (Cmd + V) lo que copiaste en el paso 2.
+   - **Boot volume:** déjalo por defecto (unos 47-50 GB; hasta 200 GB es gratis).
+   - Pulsa **Create**.
+3. En 1-2 minutos el servidor pasa a **Running** (verde). En *Instance access* verás la **Public IP address**
+   (algo como `130.61.12.34`). Cópiala: la usarás donde pone `TU_IP`. El usuario es **`ubuntu`**.
+4. Si sale *Out of capacity*: cambia el *Availability domain* (AD-1, AD-2, AD-3) arriba del formulario y vuelve a
+   pulsar *Create*, o prueba más tarde.
 
 ## 4. Subir el programa al servidor (en el Mac, 2 minutos)
 
@@ -90,7 +108,7 @@ pbcopy < ~/.ssh/id_ed25519.pub
 2. En **Terminal**, cambia `TU_IP` por tu IP y pega:
 
 ```bash
-scp ~/Downloads/ai-trader-main.zip root@TU_IP:
+scp ~/Downloads/ai-trader-main.zip ubuntu@TU_IP:
 ```
 
 La primera vez pregunta *"Are you sure you want to continue connecting?"*: escribe `yes` e Intro.
@@ -102,17 +120,17 @@ La primera vez pregunta *"Are you sure you want to continue connecting?"*: escri
 1. Entra al servidor desde Terminal:
 
 ```bash
-ssh root@TU_IP
+ssh ubuntu@TU_IP
 ```
 
-   Ahora todo lo que escribas se ejecuta **en el servidor** (el texto de la izquierda cambia a `root@aitrader`).
+   Ahora todo lo que escribas se ejecuta **en el servidor** (el texto de la izquierda cambia a `ubuntu@aitrader`).
 
 2. Descomprime e instala (pega las tres líneas):
 
 ```bash
 python3 -m zipfile -e ai-trader-main.zip .
 cd ai-trader-main
-bash servidor/instalar.sh
+sudo bash servidor/instalar.sh
 ```
 
 3. El instalador trabaja solo unos minutos y te pregunta tres cosas:
@@ -120,8 +138,8 @@ bash servidor/instalar.sh
    - **Contraseña de la cuenta PAPER** (al escribirla no se ve nada; es normal).
    - **Número de cuenta paper**: pulsa Intro para usar `DUR933797`.
 
-   Se guardan **solo en el servidor** (`servidor/.env` y `servidor/ib_password.txt`, que únicamente puede leer el
-   administrador). Nunca van a GitHub.
+   Se guardan **solo en el servidor** (`servidor/.env` y `servidor/ib_password.txt`, que nadie más del servidor
+   puede leer). Nunca van a GitHub.
 
 4. Al final construye y arranca todo (la primera vez, 3-5 minutos).
 
@@ -161,7 +179,7 @@ bot estado
 
 ## Día a día
 
-Para cualquier cosa: abre Terminal en el Mac, entra con `ssh root@TU_IP` y usa la orden `bot`:
+Para cualquier cosa: abre Terminal en el Mac, entra con `ssh ubuntu@TU_IP` y usa la orden `bot`:
 
 | Quiero… | Escribo |
 | --- | --- |
@@ -176,7 +194,7 @@ Para cualquier cosa: abre Terminal en el Mac, entra con `ssh root@TU_IP` y usa l
 | Ver todas las órdenes | `bot ayuda` |
 | Salir del servidor (el bot sigue) | `exit` |
 
-**Si el servidor se reinicia** (mantenimiento de Hetzner, actualizaciones), IB Gateway y el motor arrancan solos.
+**Si el servidor se reinicia** (mantenimiento de Oracle, actualizaciones, o si lo vuelves a iniciar), IB Gateway y el motor arrancan solos.
 
 ### Reinicio diario y doble factor (2FA)
 
@@ -202,13 +220,13 @@ gestione, `ADOPTAR_POSICIONES=si`) y luego `bot reiniciar`.
 Los ajustes del servidor están en `servidor/.env`. Para editarlo:
 
 ```bash
-nano ~/ai-trader-main/servidor/.env
+sudo nano ~/ai-trader-main/servidor/.env
 ```
 
 Cambia lo que quieras, guarda con **Ctrl + O**, Intro, sal con **Ctrl + X**, y aplica con `bot reiniciar`.
 
-- Cambiar la contraseña de la paper: `bash ~/ai-trader-main/servidor/instalar.sh` después de borrar el archivo
-  viejo (`rm ~/ai-trader-main/servidor/ib_password.txt`); te la vuelve a pedir.
+- Cambiar la contraseña de la paper: `sudo bash ~/ai-trader-main/servidor/instalar.sh` después de borrar el
+  archivo viejo (`sudo rm ~/ai-trader-main/servidor/ib_password.txt`); te la vuelve a pedir.
 - Universo de activos, capital, intervalo...: como en el Mac, en `config/live.yaml` (copia de
   `config/live.example.yaml`) dentro de `~/ai-trader-main/config/`. Después, `bot reiniciar`.
 
@@ -219,7 +237,7 @@ Cambia lo que quieras, guarda con **Ctrl + O**, Intro, sal con **Ctrl + X**, y a
 1. En el Mac: descarga otra vez el ZIP de GitHub (Code → Download ZIP) y súbelo igual que en el paso 4:
 
 ```bash
-scp ~/Downloads/ai-trader-main.zip root@TU_IP:
+scp ~/Downloads/ai-trader-main.zip ubuntu@TU_IP:
 ```
 
    (Si el Mac lo guardó como `ai-trader-main (1).zip`, borra el viejo de *Descargas* antes o cambia el nombre.)
@@ -234,12 +252,13 @@ Tus datos (`servidor/.env`, la contraseña, el diario, el estado y las velas) no
 
 ---
 
-## Dejar de pagar
+## Coste: comprobar que sigue en 0 €
 
-- `bot parar` para el bot, pero **Hetzner sigue cobrando** mientras el servidor exista (aunque esté apagado).
-- Para no pagar nada: en la consola de Hetzner, servidor → **Delete**. Se borra todo lo que había dentro (el diario
-  y el estado también; si los quieres, guárdalos antes con
-  `scp -r root@TU_IP:ai-trader-main/engine_state ~/Downloads/`).
+- En la consola de Oracle: menú ☰ → **Billing & Cost Management** → **Cost analysis**: debe salir 0.
+- Lo único que te podría costar dinero es pasar la cuenta a *Pay As You Go*. No lo hagas.
+- Para dejarlo del todo: consola → *Compute* → *Instances* → `aitrader` → **Terminate** (marca también borrar el
+  disco). Se borra todo lo que había dentro; si quieres guardar el diario y el estado antes:
+  `scp -r ubuntu@TU_IP:ai-trader-main/engine_state ~/Downloads/`.
 
 ---
 
@@ -247,8 +266,9 @@ Tus datos (`servidor/.env`, la contraseña, el diario, el estado y las velas) no
 
 | Lo que ves | Qué hacer |
 | --- | --- |
-| `ssh: connect to host ... Connection refused` o se queda colgado | Espera 1 minuto tras crear el servidor. Comprueba la IP. |
-| `Permission denied (publickey)` | La llave del paso 2 no se pegó en Hetzner. En la consola: servidor → *Rescue* → *Reset root password* y entra con esa contraseña, o crea el servidor de nuevo con la llave. |
+| `ssh: connect to host ... Connection refused` o se queda colgado | Espera 2 minutos tras crear el servidor. Comprueba la IP y que el servidor está *Running*. |
+| `Permission denied (publickey)` | Usa el usuario `ubuntu` (no `root`). Si sigue, la llave del paso 2 no se pegó: termina el servidor y créalo de nuevo pegando la llave. |
+| El servidor aparece **Stopped** en Oracle | Lo paró Oracle por "ocioso" o por mantenimiento: pulsa **Start**. Todo arranca solo. |
 | `bot logs-gateway` repite *login failed* o *invalid password* | Usuario o contraseña de la **paper** mal. Ver "Cambiar la contraseña de la paper" arriba. |
 | `bot logs-gateway` dice que espera el 2FA | Aprueba en IBKR Mobile. Si no llega, abre la app y mira las notificaciones. |
 | *existing session* / el Gateway se desconecta solo | Has entrado con el usuario paper en otro sitio (TWS en el Mac, web). Ciérralo. |
@@ -261,7 +281,7 @@ Tus datos (`servidor/.env`, la contraseña, el diario, el estado y las velas) no
 Pon una contraseña en `VNC_PASSWORD=` de `servidor/.env` y `bot reiniciar`. Desde el Mac:
 
 ```bash
-ssh -L 5900:127.0.0.1:5900 root@TU_IP
+ssh -L 5900:127.0.0.1:5900 ubuntu@TU_IP
 ```
 
 y en Finder → *Ir* → *Conectarse al servidor* → `vnc://127.0.0.1:5900`. Al terminar, deja `VNC_PASSWORD=` vacío y
@@ -278,3 +298,12 @@ y en Finder → *Ir* → *Conectarse al servidor* → `vnc://127.0.0.1:5900`. Al
 - Solo paper: modo fijado en `servidor/docker-compose.yml`, cuenta `DU…` obligatoria y puertos reales bloqueados en
   `execution/settings.py`.
 - Ubuntu instala solo las actualizaciones de seguridad.
+
+---
+
+## Alternativa de pago (si Oracle no te da servidor)
+
+**Hetzner Cloud CX23** (2 procesadores, 4 GB, Alemania): 5,49 € al mes + unos 0,50 € de IPv4 + IVA, unos **7,30 €
+al mes**, cobrado por horas. Se crea en <https://console.hetzner.com> → *Add Server* → Ubuntu 24.04 → *Shared vCPU
+x86* → **CX23** → pega tu llave SSH. Después, los pasos 4 a 6 son iguales cambiando `ubuntu@TU_IP` por
+`root@TU_IP`. Ojo: en Hetzner un servidor apagado **sigue cobrando**; para dejar de pagar hay que borrarlo (*Delete*).
