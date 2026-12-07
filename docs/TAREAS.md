@@ -20,13 +20,34 @@
 - **Interfaz en `main` (adelantada por Sebastián):** S6 API local (`python -m product_api`), S7 app de escritorio
   Tauri + React (`app/`, instaladores Mac/Windows desde Actions → "Instaladores de la app") y S7b estadísticas del
   agente y chat con Claude dentro de la app. Guía en `app/README.md`.
-- **Cómo se arranca todo** (en el PC del motor, con `.venv` y `.env`): `python -m engine.live --bucle` (motor en
-  paper), `python -m product_api` (API para la app) y abrir la app. Sin motor, la app tiene un modo demostración.
-- **S15b superada el 7 dic en el Mac de Sebastián** (IB Gateway paper, puerto 4002): TRAIL en SPY y STP LMT en AAPL
-  aceptadas y canceladas, "TODO BIEN" (`docs/pruebas/S15b_2026-12-07.md`). Falta repetir el STP LMT en cripto
-  cuando la paper tenga datos (con la cuenta real abierta en otro sitio IBKR no da datos: errores 10197 y 162).
-- **Pendiente en el Mac de Sebastián:** arrancar el paper (S19) con `python -m engine.live --bucle` (o
-  `Arrancar.command`). La sesión de Claude no tiene red hacia IBKR.
+- **Interfaz ampliada (S7c, PR 85):** gráficos de velas estilo TradingView con entradas, salidas, stops e
+  indicadores; Monte Carlo de la cuenta y de cada activo; backtests guardados e informes de validación; chat con
+  Claude o con un modelo local (Ollama u otro compatible con OpenAI, `AI_PROVIDER` en `.env`). La API sirve la app en
+  http://127.0.0.1:8765. Paquete descargable: `EMPEZAR_AQUI.md`, `Instalar`/`Arrancar` (.command/.bat/.sh) y
+  `ai-trader.zip` en la Release «ultima» (se rehace con cada push a `main`).
+- **IBKR en la práctica (PR 87 y 89):** si IBKR no da precio en vivo, el motor usa datos diferidos y, si tampoco,
+  el último cierre del histórico. Posiciones que ya había en la cuenta y no son del sistema: `--ignorar NVDA` o
+  `IBKR_IGNORAR=NVDA` en `.env` (no entran en el libro ni en el capital; el sistema no las toca). `--adoptar-posiciones`
+  existe pero no conviene con posiciones mayores que el capital. Un descuadre al arrancar sale con código 4.
+  `data_store/corporate_actions.csv` se crea vacío la primera vez.
+- **S15b superada el 7 dic** (PR 88): TRAIL en SPY y STP LMT en AAPL aceptadas y canceladas, "TODO BIEN"
+  (`docs/pruebas/S15b_2026-12-07.md`). Falta repetir el STP LMT en cripto cuando la paper tenga datos de cripto.
+- **Bot en marcha en paper desde el 7 dic por la noche, en el Mac de Sebastián:** IB Gateway paper (cuenta
+  DUR933797, puerto 4002), `python3 -m engine.live --bucle --ignorar NVDA` (la cuenta paper ya tenía 1000 NVDA de
+  antes). La cuenta real de Sebastián tiene una sesión abierta en otro dispositivo, así que IBKR no da datos a la
+  paper (errores 10197 y 162): el motor decide con las velas de Yahoo de `data_store` y valora con el último cierre.
+- **Cómo se instaló de verdad en el Mac** (sin git): bajar el ZIP de GitHub y descomprimirlo, copiar `.env` de la
+  carpeta anterior (`IBKR_PORT=4002`, `IBKR_ACCOUNT=DU…`), `pip3 install -e ".[ibkr]"` dentro de la carpeta (no hay
+  `requirements.txt`; todo está en `pyproject.toml`) y `python3 -m engine.live --bucle --ignorar NVDA`. Prueba de
+  stops: `python3 -m tools.probar_stops_ibkr --stplmt-accion AAPL --precio 350`. App: `python3 -m product_api` y
+  abrir http://127.0.0.1:8765 (o `Arrancar.command`, que hace las dos cosas).
+- **Pendiente de Sebastián (siguiente sesión):**
+  - Precios en vivo gratis para la paper (cerrar la sesión real en otros dispositivos o compartir datos con la
+    paper en IBKR): lo mira el 8 dic a las 02:00 (hora de Canarias).
+  - Servidor en casa: una Microsoft Surface con Ubuntu Server con IB Gateway + IBC + motor en Docker (Oracle Cloud
+    Free rechazó la cuenta). PR 90 (`feat/servidor-nube`, carpeta `servidor/`) espera el Merge de Sebastián.
+  - (Arreglado el 7 dic) El flujo "Instaladores de la app" salía en rojo en cada push: su YAML era inválido (un
+    `: ` sin comillas en `releaseBody`). Sigue lanzándose solo a mano (Actions → Run workflow).
 - **Validación con datos reales (V1):** `python -m tools.validar_todo --descargar` en un PC con internet.
 - **Propuesta para Carlos:** C23 velas intradía de bolsa (ver Etapa 2c). Siguen sin bloque: `strategies=` en
   `run_backtest`, aprobación conjunta de las dos patas de pares (`core/`) e `id` permanente en `Instrument`
