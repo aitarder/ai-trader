@@ -4,8 +4,16 @@
 # Carpeta donde se guardan las velas en Parquet (ignorada por git).
 store_path: data_store/bars
 
+# CSV de acciones corporativas (splits y dividendos, bloque C3). Si el archivo existe, el backtest lo usa para que
+# las estrategias vean precios ajustados point-in-time y el simulador aplique splits y dividendos a las posiciones.
+# Columnas: symbol, ex_date (AAAA-MM-DD), kind (split | dividend), value (ratio, p. ej. 4 = 4x1 y 0.1 = contra-split
+# 1x10; o efectivo por acción SIN ajustar por splits posteriores) y available_at opcional (ISO con zona horaria).
+corporate_actions_path: data_store/corporate_actions.csv
+
 # Minutos entre el cierre de una vela y el momento en que la damos por conocida (point-in-time).
 # Conservador a propósito: es mejor ver un dato tarde que antes de tiempo.
+# También es la espera para dar el cierre por DEFINITIVO: la ingesta no guarda velas descargadas antes de
+# cierre + retraso (el VIX se fija a las 16:15 NY). Si bajas un valor, revisa que siga cubriendo eso.
 availability_delay_minutes:
   stock: 60
   etf: 60

@@ -36,7 +36,7 @@ class IngestReport:
         lines = [
             f"{self.instrument.symbol} ({self.source}) descargado {self.retrieved_at.isoformat(timespec='seconds')}",
             f"  recibidas {c.received} · válidas {c.kept} · inválidas {c.dropped_invalid} · "
-            f"sin cerrar {c.dropped_unclosed} · duplicadas {c.dropped_duplicates} "
+            f"sin cerrar o sin cierre definitivo {c.dropped_unclosed} · duplicadas {c.dropped_duplicates} "
             f"({c.conflicting_duplicates} distintas)",
             f"  guardadas nuevas {w.added} · ya existían {w.unchanged} · conflictos con lo guardado {w.conflicts}",
         ]
@@ -58,12 +58,18 @@ def ingest(
     *,
     retrieved_at: datetime | None = None,
 ) -> IngestReport:
-    """Descarga ``[start, end]``, limpia, fecha y guarda. ``retrieved_at`` es el momento de la descarga."""
+    """Descarga ``[start, end]``, limpia, fecha y guarda. ``retrieved_at`` es el momento de la descarga.
+
+    La vela del día solo se guarda si se descarga después de su ``available_at`` (cierre + retraso del tipo de
+    activo): una descarga a las 16:05 de Nueva York no trae aún la vela de hoy; aparecerá en la siguiente.
+    """
     if retrieved_at is None:
         retrieved_at = datetime.now(UTC)
     raw = source.fetch(instrument, start, end)
-    cleaned, report = clean(raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return)
-    bars = to_bars(cleaned, instrument, config.delay_for(instrument.asset_class))
+    delay = config.delay_for(instrument.asset_class)
+    # Solo se guarda una vela descargada después de su available_at: antes su cierre puede ser provisional.
+    cleaned, report = clean(raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return, settle=delay)
+    bars = to_bars(cleaned, instrument, delay)
     written = store.write(bars)
     return IngestReport(instrument, source.name, retrieved_at, report, written)
 
@@ -87,6 +93,11 @@ def _day(value: str) -> datetime:
     return datetime.combine(date.fromisoformat(value), time(0), tzinfo=UTC)
 
 
+def _end_of_day(value: str) -> datetime:
+    """Fin del día (UTC) incluido: ``--end 2024-12-31`` debe traer la vela que cierra ese día (21:00 UTC en NY)."""
+    return datetime.combine(date.fromisoformat(value), time.max, tzinfo=UTC)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Descarga y guarda velas point-in-time.")
     parser.add_argument("--symbol", required=True)
@@ -95,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--currency", default="USD")
     parser.add_argument("--source", required=True, help="yahoo | ccxt:<exchange>[:<timeframe>] | csv:<ruta>")
     parser.add_argument("--start", required=True, type=_day, help="AAAA-MM-DD")
-    parser.add_argument("--end", type=_day, default=None, help="AAAA-MM-DD (por defecto: ahora)")
+    parser.add_argument("--end", type=_end_of_day, default=None, help="AAAA-MM-DD incluido (por defecto: ahora)")
     parser.add_argument("--config", type=Path, default=None)
     args = parser.parse_args(argv)
 

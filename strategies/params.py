@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from core.config import load_config
@@ -14,6 +15,8 @@ def resolve_params(strategy_id: str, params: Mapping[str, float] | None) -> Para
 
     Con ``params=None`` usa los de la config. Si se pasan ``params``, sustituyen a los de la config clave a clave
     (así un test puede cambiar solo uno). Una clave que no está en la config es un error (evita erratas).
+    Un valor no finito (NaN o infinito) también es un error: ``nan <= 0`` es falso, así que pasaría las demás
+    comprobaciones y dejaría la estrategia muda sin avisar (p. ej. ``bb_std=nan`` nunca ve un extremo).
     """
     section = load_config("strategies").get(strategy_id)
     if not isinstance(section, dict):
@@ -28,6 +31,9 @@ def resolve_params(strategy_id: str, params: Mapping[str, float] | None) -> Para
         if unknown:
             raise ValueError(f"{strategy_id}: parámetros desconocidos {sorted(unknown)}")
         base.update({k: float(v) for k, v in params.items()})
+    for key, value in base.items():
+        if not math.isfinite(value):
+            raise ValueError(f"{strategy_id}.{key} debe ser un número finito, recibido {value}")
     return base
 
 
