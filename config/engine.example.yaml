@@ -19,3 +19,4 @@ pending_order_timeout_hours: 120
 # Estado del motor (kill-switch, stops, órdenes pendientes) y diario en modo paper/live. Ignorado por git.
 state_path: engine_state/engine_state.json
 journal_path: engine_state/journal.jsonl
+

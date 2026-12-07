@@ -107,6 +107,7 @@ class EngineState:
     actions_checked_at: datetime | None = None
     known_positions: dict[Instrument, tuple[float, float]] = field(default_factory=dict)
     action_blocked: dict[Instrument, str] = field(default_factory=dict)  # activo → día UTC (AAAA-MM-DD)
+    delisted: dict[Instrument, datetime] = field(default_factory=dict)  # deslistados ya liquidados (S13)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +138,7 @@ class EngineState:
                 for i, (q, a) in self.known_positions.items()
             ],
             "action_blocked": [{"instrument": instrument_to_dict(i), "day": d} for i, d in self.action_blocked.items()],
+            "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
         }
 
     @classmethod
@@ -169,6 +171,7 @@ class EngineState:
             action_blocked={
                 instrument_from_dict(e["instrument"]): str(e["day"]) for e in data.get("action_blocked", [])
             },
+            delisted={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data.get("delisted", [])},
         )
 
 

@@ -38,6 +38,7 @@ from data.corporate_actions import AdjustedReader, CorporateActionSource, Memory
 from data.sessions import SessionCalendar
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 from engine.clock import GuardedReader
+from engine.delisting import DelistingSource
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
 from engine.runner import Engine, EngineConfig
 from portfolio.director import VotingDirector
@@ -148,11 +149,14 @@ def run_backtest(
     director_params: PortfolioParams | None = None,
     broker_stops: bool = True,
     sessions: SessionCalendar | None = None,
+    delistings: DelistingSource | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
     ``base_reader``: velas SIN ajustar del almacén; es lo que ven estrategias y director (ajustado encima si hay
     ``actions``).
+    ``delistings``: deslistados (S13, p. ej. ``engine.delisting.UniverseDelistings`` sobre el universo de C16/C17):
+    el motor cierra esas posiciones al precio de baja y deja de decidir sobre ellas.
     ``director_params``: parámetros del director (por defecto, los de ``config/portfolio``).
     ``broker_stops``: el simulador deja un stop vivo por entrada, como el broker real (decisión #29); ``False`` para
     que ``validation/`` compare con y sin él.
@@ -208,6 +212,7 @@ def run_backtest(
         config=engine_cfg,
         other_readers=(exec_reader,) if exec_reader is not reader else (),
         sessions=sessions,
+        delistings=delistings,
     )
     times = step_times(broker_reader or base_reader, universe, start, end)
     if not times:
