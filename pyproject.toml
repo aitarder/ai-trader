@@ -10,6 +10,7 @@ dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML"]
 data = ["polars>=1.0", "duckdb>=1.0", "pyarrow>=15"]
 sources = ["yfinance>=0.2.40", "ccxt>=4.0"]
 ibkr = ["ib_async>=2.0"]
+ai = ["anthropic>=2.0"]
 
 [build-system]
 requires = ["setuptools>=68"]
