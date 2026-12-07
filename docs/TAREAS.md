@@ -39,6 +39,7 @@ Cada uno empieza su Etapa 2 al acabar sus bloques de la Etapa 1. Sebastián inte
 | ID | Bloque | Rama | Qué entregar |
 | --- | --- | --- | --- |
 | S5 | `engine/` integración | `feat/integracion` | `engine/runner.py`: en cada paso de tiempo `now`: `broker.fills(now)` → `broker.configure(...)` con capital y `KillSwitch` → `broker.state(now)` → para cada activo: `PointInTimeReader(adjusted=True)` → estrategias → `Director` → `RiskGate` → `broker.submit` → `Journal` (mismo código con `SimBroker` e `IbkrBroker`). Acciones corporativas: la fuente en memoria de `data/` hasta que I2 proponga una real. `engine/journal.py`: diario en DuckDB/JSON. `engine/backtest.py`: `python -m engine.backtest --desde 2015-01-01` lanza un backtest completo y muestra el informe de `validation/`. Guarda el kill-switch entre reinicios. Test de punta a punta con datos sintéticos |
+| S8 | `risk/` costes por bolsa | `feat/costes-por-bolsa` | Propuesta de I1 (`docs/investigacion/I1_costes_ibkr.md`): en la sección `costs`, sobrescritura opcional por `exchange` del instrumento (p. ej. `BME`, `XETRA`, `LSE`) con `commission_rate` + `commission_min` (Europa: 0,05 %, mínimo 3 €) y un nuevo `buy_tax_rate` que solo se cobra en compras (España 0,2 %, Francia 0,4 %, Italia 0,1 %, Reino Unido 0,5 %), y `commission_max_rate` (tope del 1 % de IBKR). Sigue siendo la única fuente de costes. Tests de cada caso |
 
 ### Carlos — investigación
 
