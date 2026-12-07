@@ -103,3 +103,18 @@ earnings_v1:             # PROVISIONAL (Ficha 8 de I4), solo con precios: sin la
   volume_mult: 2.0       # volumen de la publicación >= N x la media de volume_window velas previas
   volume_window: 20      # velas para la media de volumen
   hold_bars: 20          # velas en posición desde el cierre de la reacción (10-60)
+pairs_v1:                # PROVISIONAL (Ficha 6 de I4). APAGADA: con allow_short: false (risk_limits) vota siempre FLAT
+  formation: 252         # velas anteriores al bloque con las que se estima β (regresión de ln A sobre ln B)
+  refit_bars: 63         # cada cuántas velas se vuelve a formar el par (bloques anclados al calendario)
+  eg_critical: -3.34     # Engle-Granger (Dickey-Fuller sobre los residuos): el par vale si t es MENOR que esto (~ p < 0,05)
+  z_window: 60           # velas de la media y la desviación del spread
+  enter_z: 2.0           # entrada con |z| >= esto
+  exit_z: 0.5            # salida con |z| <= esto
+  stop_z: 4.0            # ruptura del par con |z| >= esto: se cierra y no se re-entra
+  max_hold_bars: 20      # velas sin converger antes de cerrar
+  z_span: 2.0            # |z| por encima de enter_z con el que strength llega a 1
+# Lista FIJA de pares (sin búsqueda automática: multiplicaría el data snooping). a/b = símbolos; asset y exchange como en el almacén.
+pairs_v1_lista:
+  - {a: GLD, b: IAU, asset: etf, exchange: ARCA}
+  - {a: XLE, b: VDE, asset: etf, exchange: ARCA}
+  - {a: XLK, b: VGT, asset: etf, exchange: ARCA}
