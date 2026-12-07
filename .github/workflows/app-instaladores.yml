@@ -38,6 +38,6 @@ jobs:
           projectPath: app
           tagName: app-v__VERSION__
           releaseName: AI Trader __VERSION__
-          releaseBody: Instaladores de la app de escritorio. Mac: AI.Trader_..._universal.dmg · Windows: AI.Trader_..._x64-setup.exe
+          releaseBody: "Instaladores de la app de escritorio. Mac: AI.Trader_..._universal.dmg · Windows: AI.Trader_..._x64-setup.exe"
           releaseDraft: true
           args: ${{ matrix.args }}

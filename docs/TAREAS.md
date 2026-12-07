@@ -46,8 +46,8 @@
     paper en IBKR): lo mira el 8 dic a las 02:00 (hora de Canarias).
   - Servidor en casa: una Microsoft Surface con Ubuntu Server con IB Gateway + IBC + motor en Docker (Oracle Cloud
     Free rechazó la cuenta). PR 90 (`feat/servidor-nube`, carpeta `servidor/`) espera el Merge de Sebastián.
-  - El flujo "Instaladores de la app" de Actions sale en rojo en cada push sin lanzar nada (viene de S7; el zip no
-    depende de él): revisarlo.
+  - (Arreglado el 7 dic) El flujo "Instaladores de la app" salía en rojo en cada push: su YAML era inválido (un
+    `: ` sin comillas en `releaseBody`). Sigue lanzándose solo a mano (Actions → Run workflow).
 - **Validación con datos reales (V1):** `python -m tools.validar_todo --descargar` en un PC con internet.
 - **Propuesta para Carlos:** C23 velas intradía de bolsa (ver Etapa 2c). Siguen sin bloque: `strategies=` en
   `run_backtest`, aprobación conjunta de las dos patas de pares (`core/`) e `id` permanente en `Instrument`
