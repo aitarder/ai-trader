@@ -8,6 +8,15 @@
 > Configuración de cada módulo en `config/<modulo>.example.yaml`, leída con `core.config.load_config`.
 > Dentro de tu módulo puedes crear los archivos auxiliares que necesites aunque no aparezcan aquí.
 
+
+## Estado a 7 de diciembre por la tarde (manda sobre las secciones de estado más antiguas)
+
+- **Hecho y en `main` o en el PR de integración del 7 dic:** toda la Etapa 1 (C1–C6, S1–S5), I1–I5, C7–C22 (C22 *pares* apagada hasta permitir cortos), S8–S12 y S14–S18.
+- **Validación (V1):** `python -m tools.validar_todo --descargar` (ver `validation/README.md`). Hay que **ejecutarla en un PC con internet**: la sesión de Claude no tiene red. Empieza por `--estrategias trend_v1 --rapido`.
+- **Pendiente de código:** S13 (deslistados en el motor: lo está haciendo el Claude de Sebastián). Propuestas sin bloque todavía: `strategies=` en `run_backtest` (quita el parche de V1), aprobación conjunta de las dos patas de pares (`core/`), `id` permanente en `Instrument` (`core/`), probar en IBKR paper las órdenes `TRAIL` y `STP LMT` (S15b).
+- **Siguientes fases:** validar con datos reales → paper trading en IBKR (3 meses) → real con poco capital → nube → S6 y S7 (al final de todo).
+- **Decisiones abiertas:** cortos sí/no (desbloquea C22), capital orientativo y pérdida máxima, proveedor de nube, Kraken.
+
 ## Etapa 1 · El motor (los dos a la vez)
 
 ### Carlos — datos, estrategias, validación y eventos
