@@ -17,6 +17,7 @@ Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUIT
 | `panic_rebound.py` | `PanicReboundStrategy(reader, universe, vix=VIX, params=None)` | `panic_rebound_v1` | SHORT | C12: LONG en el índice tras un pico de miedo del VIX (percentil alto y subiendo rápido); lee el VIX con el `BarReader`, point-in-time; sale por tiempo |
 | `seasonality.py` | `SeasonalityStrategy(params=None)` | `seasonality_v1` | SHORT | Cambio de mes: LONG del penúltimo día hábil al 3.º del mes siguiente, solo ETF/índices (lunes-viernes, sin festivos). Ojo: los costes (~12 operaciones/año) se comen buena parte de la ventaja histórica |
 | `breakout.py` | `BreakoutStrategy(params=None)` | `breakout_v1` | SHORT | Ruptura del rango de 20 velas anteriores con consolidación (rango <= 5 ATR) y volumen >= 1,5x; ruptura fallida vota al revés (0,5). `squeeze_mode: 1` añade la compresión de Bollinger como segundo disparador. Grupo de tendencia (correlada con `trend_v1`); forex = FLAT |
+| `earnings.py` | `EarningsStrategy(events, reader, benchmark, params=None)` | `earnings_v1` | SHORT | C21: deriva tras resultados; fechas de `events/earnings.py` (C10), reacción del precio frente a SPY con volumen (sin sorpresa del BPA); sale por tiempo |
 
 Parámetros en `config/strategies.example.yaml`; indicadores en `indicators.py`. Cada docstring explica cómo se
 calculan `strength` y `confidence`.
