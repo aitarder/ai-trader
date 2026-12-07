@@ -26,3 +26,16 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+breakout_v1:
+  range_window: 20       # velas ANTERIORES que forman el rango
+  atr_period: 14
+  max_range_atr: 5.0     # consolidación: (máx - mín) <= max_range_atr x ATR
+  min_rel_volume: 1.5    # volumen de la vela / media del rango >= este valor
+  full_rel_volume: 3.0   # con este volumen relativo strength llega a 1
+  hold_bars: 10          # velas durante las que se mantiene el voto tras la ruptura
+  squeeze_mode: 0        # 1 = añade el disparador de compresión de volatilidad (ficha 5); 0 = solo rango+volumen
+  squeeze_pct: 10        # compresión: ancho de Bollinger en el X % más bajo de squeeze_lookback
+  squeeze_lookback: 250
+  bb_window: 20
+  arm_bars: 5            # velas tras la compresión en las que vale el disparo
