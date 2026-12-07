@@ -123,19 +123,17 @@ se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadi
 
 - **Etapa 1 completa en `main`:** C1–C6 (Carlos) y S1–S5 (Sebastián). Entró con el PR #25 (integración de los
   PR #15–#24) más los arreglos de la auditoría #26–#29 y #38–#40, #42. `main`: 974 tests, ruff y mypy en verde.
-- **Investigación en `main`:** I2, I3, I4, I5 y el cambio de orden de S6/S7 (#30).
-- **Pendiente de Merge, con conflictos (no fusionados a propósito):**
-  - **#31 I1** (costes IBKR): choca en `config/risk_limits.example.yaml` con la auditoría (que ya añadió
-    `commission_max_rate` y `quantity`). Hay que juntar los valores de I1 con esa estructura.
-  - **#32 S8** (costes por bolsa, de Sebastián): choca en `risk/costs.py`, `sim_broker.py`, `director.py` y la
-    config. Al resolverlo: conservar la comprobación de costes finitos de #39 y unificar el tope de comisión 0
-    (#25 = sin tope; #32 = comisión 0).
-  - **#37** (bloques nuevos de la Etapa 2b, C7–C22 y S9–S13): sale de la rama de I1; se fusiona tras #31.
-  - **#41** (revisión IBKR/motor): choca en `engine/runner.py` con #42, que arregló lo mismo (ejecuciones
-    parciales) de otra forma. Hay que rehacerlo sobre `main`.
-- **Carlos, tu siguiente paso:** según esta tabla solo te queda **I1** (terminado, falta resolver el conflicto de
-  #31 y fusionar). Cuando entre #37, siguen tus bloques de la Etapa 2b.
-- **Sebastián:** S8 (#32) y luego S6/S7 (la interfaz va al final, ver #30).
+- **Investigación en `main`:** I1–I5, S8 (costes por bolsa), la Etapa 2b (#37) y el orden de S6/S7 (#30).
+  Los PR #31, #32, #37 y #41 se fusionaron tras resolver sus conflictos con la auditoría:
+  - Costes: `commission_max_rate` **0 o ausente = sin tope** (se quedó el criterio de #25; S8 usaba `None`).
+    `CostEstimator.estimate` recibe la cantidad **con signo** (+ compra, − venta: solo cambia el impuesto de compra).
+  - Motor (#41 sobre #42): para las ejecuciones parciales se quedó la versión de #41, que además cubre reinicios.
+  - `main`: 1019 tests, ruff y mypy en verde.
+- **No queda ningún PR pendiente** (el #4 es la versión antigua de `data/` con pandas, que no se usa).
+- **Carlos, tu siguiente paso:** la Etapa 1 y la investigación I1–I5 están hechas. Te quedan los **16 bloques de la
+  Etapa 2b, C7–C22**, en orden (empieza por C7). C18 (comprar Sharadar) y C22 (pares, necesita cortos) esperan
+  una DECISIÓN vuestra.
+- **Sebastián:** S9–S13 de la Etapa 2b; luego la Etapa 3 (S6/S7, interfaz).
 
 ### Para Carlos (revisa tú, ya están en `main`)
 
