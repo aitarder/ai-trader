@@ -13,6 +13,24 @@ Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUIT
 | `trend.py` | `TrendStrategy(params=None)` | `trend_v1` | MEDIUM | Cruce de medias; el canal Donchian de las velas anteriores sube o baja la confianza |
 | `mean_reversion.py` | `MeanReversionStrategy(params=None)` | `mean_reversion_v1` | SHORT | RSI + Bollinger: caída extrema → LONG, subida extrema → SHORT, FLAT si hay tendencia fuerte |
 | `momentum.py` | `MomentumStrategy(reader, universe, params=None)` | `momentum_v1` | MEDIUM | Ranking de rentabilidad en el universo (lee los demás activos con el `BarReader`, point-in-time) |
+| `tsmom.py` | `TimeSeriesMomentumStrategy(params=None)` | `tsmom_v1` | LONG | Signos de la rentabilidad a 21/63/252 velas en el último cierre de mes; confianza baja si la volatilidad de 20 velas > 2x la de 252 |
+| `panic_rebound.py` | `PanicReboundStrategy(reader, universe, vix=VIX, params=None)` | `panic_rebound_v1` | SHORT | C12: LONG en el índice tras un pico de miedo del VIX (percentil alto y subiendo rápido); lee el VIX con el `BarReader`, point-in-time; sale por tiempo |
+| `seasonality.py` | `SeasonalityStrategy(params=None)` | `seasonality_v1` | SHORT | Cambio de mes: LONG del penúltimo día hábil al 3.º del mes siguiente, solo ETF/índices (lunes-viernes, sin festivos). Ojo: los costes (~12 operaciones/año) se comen buena parte de la ventaja histórica |
+| `breakout.py` | `BreakoutStrategy(params=None)` | `breakout_v1` | SHORT | Ruptura del rango de 20 velas anteriores con consolidación (rango <= 5 ATR) y volumen >= 1,5x; ruptura fallida vota al revés (0,5). `squeeze_mode: 1` añade la compresión de Bollinger como segundo disparador. Grupo de tendencia (correlada con `trend_v1`); forex = FLAT |
+| `earnings.py` | `EarningsStrategy(events, reader, benchmark, params=None)` | `earnings_v1` | SHORT | C21: deriva tras resultados; fechas de `events/earnings.py` (C10), reacción del precio frente a SPY con volumen (sin sorpresa del BPA); sale por tiempo |
+| `pairs.py` | `PairsStrategy(reader, pairs=None, params=None, allow_short=None)` | `pairs_v1` | SHORT | C22: spread de un par FIJO (`pairs_v1_lista`): β por mínimos cuadrados, Engle-Granger sin retardos, z de 60 velas; entra con \|z\| >= 2, sale con <= 0,5, ruptura en 4 o a las 20 velas. **APAGADA:** con `allow_short: false` vota siempre FLAT ("pares desactivado: requiere cortos"). Falta aprobar las dos patas a la vez (propuesta en el PR) |
 
 Parámetros en `config/strategies.example.yaml`; indicadores en `indicators.py`. Cada docstring explica cómo se
 calculan `strength` y `confidence`.
+
+## Versiones v2 (C8)
+
+Las v1 no cambian (sus backtests siguen siendo reproducibles); las v2 son clases e ids nuevos con los mismos valores por defecto. Detalle y fuentes: `docs/investigacion/I3_parametros_estrategias.md`.
+
+| Archivo | Clase | id | Novedad respecto a la v1 |
+| --- | --- | --- | --- |
+| `trend_v2.py` | `TrendV2Strategy(params=None, by_asset_class=None)` | `trend_v2` | Separación de medias dividida por la volatilidad (`vol_window`, `min_z`, `full_z`) en vez de `min_gap`/`full_gap` fijos |
+| `mean_reversion_v2.py` | `MeanReversionV2Strategy(params=None, by_asset_class=None)` | `mean_reversion_v2` | Misma lógica (delega en la v1); solo añade parámetros por clase de activo |
+| `momentum_v2.py` | `MomentumV2Strategy(reader, universe, params=None, by_asset_class=None)` | `momentum_v2` | Histéresis (`hold_fraction`, `hold_memory`, sin estado guardado) y ranking solo entre activos de la misma clase |
+
+**Parámetros por clase de activo:** subsección opcional `by_asset_class` en la sección de una v2 de `config/strategies.example.yaml` (`crypto: {lookback: 21, skip: 0}`). Cada clase sustituye solo las claves que nombra; sin la subsección todo queda igual. Prioridad: `params` explícitos > `by_asset_class` > valores de la sección. No está activada con ningún valor: se activará tras validar (walk-forward, CPCV, meseta).

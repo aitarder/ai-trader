@@ -5,11 +5,17 @@
 2. Las estrategias de un mismo grupo correlacionado se promedian, y el grupo pesa ``n / (1 + (n − 1)·rho)``:
    con rho = 1 el grupo vale 1 voto; con rho = 0, n votos independientes. Una estrategia sin grupo pesa 1.
 3. Puntuación = Σ peso·voto / Σ peso, en [−1, 1]. Probabilidad de votación = 0,5 + 0,5·|puntuación|.
+
+Director v2 (S9), ambos opcionales:
+- ``abstain_zero_confidence``: un FLAT con ``confidence`` 0 es una ABSTENCIÓN ("esto no es lo mío") y no cuenta en
+  el denominador. DECISIÓN pendiente de Carlos y Sebastián (cambia la regla (1) de S2): por defecto desactivado.
+- ``multipliers``: multiplicador por estrategia (régimen de mercado, ficha 12 de I4). El peso de un grupo se
+  multiplica por la media de los multiplicadores de sus estrategias que han votado (sin multiplicador → 1).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from core.contracts import Direction, Signal
@@ -57,7 +63,18 @@ def group_weight(n: int, rho: float) -> float:
     return n / (1 + (n - 1) * rho)
 
 
-def tally(signals: Sequence[Signal], groups: Sequence[CorrelationGroup]) -> VoteTally:
+def is_abstention(signal: Signal) -> bool:
+    """FLAT con ``confidence`` 0: la estrategia no opina sobre este activo (solo cuenta así si se activa)."""
+    return signal.direction is Direction.FLAT and signal.confidence == 0
+
+
+def tally(
+    signals: Sequence[Signal],
+    groups: Sequence[CorrelationGroup],
+    *,
+    abstain_zero_confidence: bool = False,
+    multipliers: Mapping[str, float] | None = None,
+) -> VoteTally:
     """Combina las señales (una por estrategia) en una puntuación y una probabilidad.
 
     Solo cuentan las estrategias que han votado: un grupo del que no llega ninguna señal no pesa. ``n`` es el nº de
@@ -66,7 +83,8 @@ def tally(signals: Sequence[Signal], groups: Sequence[CorrelationGroup]) -> Vote
     ids = [s.strategy_id for s in signals]
     if len(ids) != len(set(ids)):
         raise ValueError("hay más de una señal de la misma estrategia")
-    by_id = {s.strategy_id: s for s in signals}
+    by_id = {s.strategy_id: s for s in signals if not (abstain_zero_confidence and is_abstention(s))}
+    mult = multipliers or {}
     assigned: set[str] = set()
     results: list[GroupVote] = []
     for group in groups:
@@ -75,9 +93,10 @@ def tally(signals: Sequence[Signal], groups: Sequence[CorrelationGroup]) -> Vote
             continue
         assigned.update(members)
         vote = sum(signal_vote(by_id[sid]) for sid in members) / len(members)
-        results.append(GroupVote(tuple(members), vote, group_weight(len(members), group.rho)))
+        factor = sum(mult.get(sid, 1.0) for sid in members) / len(members)
+        results.append(GroupVote(tuple(members), vote, group_weight(len(members), group.rho) * factor))
     for sid in sorted(set(by_id) - assigned):
-        results.append(GroupVote((sid,), signal_vote(by_id[sid]), 1.0))
+        results.append(GroupVote((sid,), signal_vote(by_id[sid]), mult.get(sid, 1.0)))
 
     total_weight = sum(g.weight for g in results)
     if total_weight == 0:

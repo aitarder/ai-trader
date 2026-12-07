@@ -50,6 +50,15 @@ class OrderRecord:
     message: str = ""
     is_exit: bool = False  # FLAT (cierre) frente a entrada
     cancel_requested: bool = False
+    protective: bool = False  # orden de stop viva de una posición (decisión #29); no cuenta como entrada ni como FLAT
+
+
+@dataclass(frozen=True, slots=True)
+class StopSpec:
+    """Stop que debe proteger la posición de un contrato: lo fija la última entrada enviada."""
+
+    distance: float  # fracción del precio medio (0,05 = 5 %)
+    trailing: bool = False
 
 
 @dataclass(slots=True)
@@ -88,6 +97,7 @@ class Ledger:
     inflight: list[Fill] = field(default_factory=list)  # último lote de ``fills`` aún sin confirmar por el motor
     halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
     pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
+    stop_specs: dict[str, StopSpec] = field(default_factory=dict)  # contrato -> stop que debe llevar su posición
     audit: list[str] = field(default_factory=list)  # ajustes manuales/reconciliaciones, para el diario
 
     # --- Operaciones ---------------------------------------------------------------------------------------
@@ -172,6 +182,7 @@ class Ledger:
                     "message": o.message,
                     "is_exit": o.is_exit,
                     "cancel_requested": o.cancel_requested,
+                    "protective": o.protective,
                 }
                 for ref, o in self.orders.items()
             },
@@ -189,6 +200,7 @@ class Ledger:
             "inflight": [_fill_out(f) for f in self.inflight],
             "halted_reason": self.halted_reason,
             "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
+            "stop_specs": {k: {"distance": v.distance, "trailing": v.trailing} for k, v in self.stop_specs.items()},
             "audit": list(self.audit),
         }
 
@@ -229,6 +241,7 @@ class Ledger:
                 message=str(o.get("message", "")),
                 is_exit=bool(o.get("is_exit", False)),
                 cancel_requested=bool(o.get("cancel_requested", False)),
+                protective=bool(o.get("protective", False)),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():
@@ -239,6 +252,10 @@ class Ledger:
         ledger.inflight = [_fill_in(f) for f in data.get("inflight", [])]
         ledger.halted_reason = data.get("halted_reason")
         ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
+        ledger.stop_specs = {
+            k: StopSpec(float(v["distance"]), bool(v.get("trailing", False)))
+            for k, v in data.get("stop_specs", {}).items()
+        }
         ledger.audit = list(data.get("audit", []))
         return ledger
 

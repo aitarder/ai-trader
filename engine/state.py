@@ -2,7 +2,7 @@
 
 - Kill-switch (``KillSwitch.to_dict``): si estaba activo, sigue activo al arrancar.
 - Capital asignado vigente.
-- Stops de las posiciones abiertas (dirección y ``stop_distance`` de la propuesta que las abrió).
+- Stops de las posiciones abiertas (dirección, tipo y ``stop_distance`` de la propuesta que las abrió).
 - Órdenes enviadas aún sin ejecutar (para no duplicarlas) y entradas soltadas sin ejecución (canceladas o
   anuladas por el kill-switch: si su ejecución llega tarde, recupera su stop aunque el motor se haya reiniciado).
 - Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
@@ -16,32 +16,53 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Fill, Instrument
+from core.contracts import Direction, Fill, Instrument, StopKind
 from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
 
 
 @dataclass(frozen=True, slots=True)
 class StopInfo:
-    """Stop de una posición abierta: el nivel se calcula sobre el precio medio de la posición."""
+    """Stop de una posición abierta (respaldo del que vive en el broker, decisión #29).
+
+    Fijo: el nivel sale del precio medio de la posición. Trailing: sale del mejor cierre visto desde la entrada,
+    guardado como ``best_ratio`` = mejor cierre / precio medio (el máximo en largos, el mínimo en cortos; ``None`` =
+    aún ninguno). Es una razón y no un precio para que un split no lo descuadre: el broker reajusta el precio medio
+    y el cociente sigue valiendo.
+    """
 
     direction: Direction  # LONG o SHORT
     stop_distance: float  # fracción del precio (de la propuesta que abrió la posición)
+    kind: StopKind = StopKind.FIXED
+    best_ratio: float | None = None
 
     def level(self, avg_price: float) -> float:
         """Precio que dispara el stop."""
+        base = avg_price
+        if self.kind is StopKind.TRAILING and self.best_ratio is not None:
+            ratio = max(1.0, self.best_ratio) if self.direction is Direction.LONG else min(1.0, self.best_ratio)
+            base = avg_price * ratio
         if self.direction is Direction.LONG:
-            return avg_price * (1 - self.stop_distance)
-        return avg_price * (1 + self.stop_distance)
+            return base * (1 - self.stop_distance)
+        return base * (1 + self.stop_distance)
 
     def hit(self, avg_price: float, close: float) -> bool:
         """True si el cierre ha cruzado el stop."""
         level = self.level(avg_price)
         return close <= level if self.direction is Direction.LONG else close >= level
+
+    def advanced(self, avg_price: float, close: float) -> StopInfo:
+        """Stop trailing con el mejor cierre actualizado (un stop fijo no cambia)."""
+        if self.kind is not StopKind.TRAILING:
+            return self
+        ratio = close / avg_price
+        best = ratio if self.best_ratio is None else self.best_ratio
+        best = max(best, ratio) if self.direction is Direction.LONG else min(best, ratio)
+        return self if best == self.best_ratio else replace(self, best_ratio=best)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +74,7 @@ class PendingOrder:
     quantity: float  # sin signo, como ``RiskVerdict.approved_quantity``
     price: float  # último cierre al enviarla (para proyectar la exposición)
     stop_distance: float
+    stop_kind: StopKind = StopKind.FIXED
     costs: float = 0.0  # costes estimados por risk/ (el estado proyectado los descuenta del cash)
     # Posición (con signo) que había al enviarla: lo que ya se haya ejecutado (posición − base) no se vuelve a
     # proyectar. None = desconocida (estado guardado por una versión anterior): se proyecta la orden entera.
@@ -79,6 +101,12 @@ class EngineState:
     last_fills: list[Fill] = field(default_factory=list)
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
+    director: dict[str, Any] = field(default_factory=dict)  # memoria del director (salida por tiempo, S9)
+    # S17 (decisión #31): hasta cuándo se han mirado las acciones corporativas, posición (cantidad, precio medio)
+    # vista en el paso anterior (para cuadrar un split con el broker) y activos sin operar hoy porque no cuadró.
+    actions_checked_at: datetime | None = None
+    known_positions: dict[Instrument, tuple[float, float]] = field(default_factory=dict)
+    action_blocked: dict[Instrument, str] = field(default_factory=dict)  # activo → día UTC (AAAA-MM-DD)
     delisted: dict[Instrument, datetime] = field(default_factory=dict)  # deslistados ya liquidados (S13)
 
     def to_dict(self) -> dict[str, Any]:
@@ -87,7 +115,13 @@ class EngineState:
             "allocated_capital": self.allocated_capital,
             "kill_switch": self.kill_switch,
             "stops": [
-                {"instrument": instrument_to_dict(i), "direction": s.direction.value, "stop_distance": s.stop_distance}
+                {
+                    "instrument": instrument_to_dict(i),
+                    "direction": s.direction.value,
+                    "stop_distance": s.stop_distance,
+                    "kind": s.kind.value,
+                    "best_ratio": s.best_ratio,
+                }
                 for i, s in self.stops.items()
             ],
             "pending": [_pending_out(i, p) for i, p in self.pending.items()],
@@ -97,6 +131,13 @@ class EngineState:
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
             "last_now": self.last_now.isoformat() if self.last_now else None,
+            "director": self.director,
+            "actions_checked_at": self.actions_checked_at.isoformat() if self.actions_checked_at else None,
+            "known_positions": [
+                {"instrument": instrument_to_dict(i), "quantity": q, "avg_price": a}
+                for i, (q, a) in self.known_positions.items()
+            ],
+            "action_blocked": [{"instrument": instrument_to_dict(i), "day": d} for i, d in self.action_blocked.items()],
             "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
         }
 
@@ -108,7 +149,12 @@ class EngineState:
             allocated_capital=float(data["allocated_capital"]),
             kill_switch=dict(data["kill_switch"]),
             stops={
-                instrument_from_dict(e["instrument"]): StopInfo(Direction(e["direction"]), float(e["stop_distance"]))
+                instrument_from_dict(e["instrument"]): StopInfo(
+                    Direction(e["direction"]),
+                    float(e["stop_distance"]),
+                    StopKind(e.get("kind", StopKind.FIXED.value)),
+                    None if e.get("best_ratio") is None else float(e["best_ratio"]),
+                )
                 for e in data["stops"]
             },
             pending=dict(_pending_in(e) for e in data["pending"]),
@@ -116,6 +162,15 @@ class EngineState:
             last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
+            director=dict(data.get("director") or {}),
+            actions_checked_at=parse_dt(data["actions_checked_at"]) if data.get("actions_checked_at") else None,
+            known_positions={
+                instrument_from_dict(e["instrument"]): (float(e["quantity"]), float(e["avg_price"]))
+                for e in data.get("known_positions", [])
+            },
+            action_blocked={
+                instrument_from_dict(e["instrument"]): str(e["day"]) for e in data.get("action_blocked", [])
+            },
             delisted={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data.get("delisted", [])},
         )
 
@@ -128,6 +183,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "quantity": p.quantity,
         "price": p.price,
         "stop_distance": p.stop_distance,
+        "stop_kind": p.stop_kind.value,
         "costs": p.costs,
         "base_quantity": p.base_quantity,
     }
@@ -141,6 +197,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         quantity=float(e["quantity"]),
         price=float(e["price"]),
         stop_distance=float(e["stop_distance"]),
+        stop_kind=StopKind(e.get("stop_kind", StopKind.FIXED.value)),
         costs=float(e.get("costs", 0.0)),
         base_quantity=None if base is None else float(base),
     )

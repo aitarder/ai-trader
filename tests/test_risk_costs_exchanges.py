@@ -177,3 +177,47 @@ def test_ibis_alias_costs_like_xetra() -> None:
 def test_usd_without_exchange_works_as_before() -> None:
     m = CostModel.from_config()
     assert m.estimate(Instrument("AAPL", AssetClass.STOCK), 10, 100.0) == pytest.approx(1.0 + 1000 * SPREAD)
+
+
+# ------------------------------------------------------------------ S12: sobrescrituras por clase dentro de la bolsa
+
+
+def _with_by_class(by_class: Any) -> CostModel:
+    costs = {**COSTS, "exchanges": {"BME": {**EUROPE, "buy_tax_rate": 0.002, "by_asset_class": by_class}}}
+    return CostModel.from_dict(costs)
+
+
+def test_by_asset_class_quita_el_impuesto_solo_a_los_etf() -> None:
+    m = _with_by_class({"etf": {"buy_tax_rate": 0}})
+    etf = Instrument("CSPX", AssetClass.ETF, "EUR", "BME")
+    assert m.params_for(etf).buy_tax_rate == 0
+    assert m.params_for(etf).commission_rate == 0.0005  # lo demás de la bolsa se mantiene
+    assert m.params_for(SAN).buy_tax_rate == 0.002  # las acciones siguen pagando
+    assert m.estimate(etf, 1000, 10.0) < model().estimate(Instrument("CSPX", AssetClass.ETF, "EUR", "BME"), 1000, 10.0)
+
+
+def test_sin_by_asset_class_todo_igual() -> None:
+    etf = Instrument("CSPX", AssetClass.ETF, "EUR", "BME")
+    assert model().params_for(etf).buy_tax_rate == 0.002
+
+
+@pytest.mark.parametrize(
+    ("by_class", "match"),
+    [
+        ({"bonos": {"buy_tax_rate": 0}}, "clase de activo desconocida"),
+        ({"etf": {"stamp_duty": 0}}, "desconocidas"),
+        ({"etf": {"buy_tax_rate": -1}}, "buy_tax_rate"),
+        ({"etf": 0}, "diccionario"),
+        ([("etf", {})], "diccionario"),
+    ],
+)
+def test_by_asset_class_invalido(by_class: Any, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _with_by_class(by_class)
+
+
+def test_config_de_ejemplo_etf_europeos_sin_impuesto() -> None:
+    m = CostModel.from_config()
+    for exchange in ("LSE", "SBF", "BVME", "BME"):
+        assert m.params_for(Instrument("X", AssetClass.ETF, "EUR", exchange)).buy_tax_rate == 0
+        assert m.params_for(Instrument("X", AssetClass.STOCK, "EUR", exchange)).buy_tax_rate > 0

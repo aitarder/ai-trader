@@ -10,6 +10,15 @@ max_exposure_per_asset: 0.20    # valor de una posición / capital asignado
 max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado (máximo 1: sin apalancamiento)
 allow_short: false              # decisión pendiente; mientras sea false, una propuesta SHORT se bloquea
 
+# Volatilidad objetivo de la cartera (S10, ficha 10 de I4): una entrada nueva se recorta para que la volatilidad
+# anualizada de la cartera (posiciones abiertas + la nueva, con los últimos `window` retornos diarios) no pase de
+# target_vol. Solo frena entradas; nunca amplía ni toca las posiciones abiertas. PROVISIONAL.
+vol_target:
+  enabled: true
+  target_vol: 0.10              # 10 % anual
+  window: 20                    # retornos diarios
+  min_returns: 10               # con menos historia del activo nuevo no se limita
+
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
 # commission_max_rate (opcional): tope de la comisión como fracción del valor de la orden (0 o ausente = sin tope).
@@ -29,12 +38,12 @@ costs:
   # sesión de cierre en config/data.example.yaml). Sustituyen las claves indicadas de la clase de activo. Si ponen commission_rate o
   # commission_per_unit, TODA la comisión sale de aquí (sin tope si no ponen commission_max_rate).
   # Europa (IBKR Fixed, I1): 0,05 % con mínimo 3 (EUR o GBP). Impuestos de compra por país, aplicados a todo lo
-  # de esa bolsa (prudente: en la realidad solo pagan las grandes empresas en ES/FR y no los ETF en FR/IT/UK).
+  # de esa bolsa (solo acciones: en la realidad los ETF europeos no pagan, por eso llevan by_asset_class: etf: buy_tax_rate 0).
   exchanges:
-    BME:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.002}   # España: ITF 0,2 %
-    SBF:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.004}   # Francia (Euronext París): FTT 0,4 %
-    BVME:  {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.001}   # Italia: FTT 0,1 %
-    LSE:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.005}   # Reino Unido: stamp duty 0,5 %
+    BME:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.002, by_asset_class: {etf: {buy_tax_rate: 0}}}   # España: ITF 0,2 %
+    SBF:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.004, by_asset_class: {etf: {buy_tax_rate: 0}}}   # Francia (Euronext París): FTT 0,4 %
+    BVME:  {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.001, by_asset_class: {etf: {buy_tax_rate: 0}}}   # Italia: FTT 0,1 %
+    LSE:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.005, by_asset_class: {etf: {buy_tax_rate: 0}}}   # Reino Unido: stamp duty 0,5 %
     XETRA: {commission_rate: 0.0005, commission_min: 3.0}                        # Alemania: sin impuesto de compra
     IBIS:  {commission_rate: 0.0005, commission_min: 3.0}                        # = XETRA (código que usa IBKR)
   # Acciones, ETF e índices fuera de USD cuya bolsa no esté aquí dan error (no se usan los costes de EE. UU.).

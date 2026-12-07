@@ -82,13 +82,11 @@ def test_director_risk_sim_any_capital(capital: float) -> None:
                 allowed = capital * min(proposal.proposed_fraction, lim.risk_per_trade)
                 if verdict.decision is RiskDecision.BLOCK:
                     assert q == 0
-                    assert "mínimo operable" in verdict.reasons[0]
+                    assert any("mínimo operable" in r for r in verdict.reasons)
                     # bloquear solo si de verdad 1 paso arriesga de más o pasa de la exposición
                     step = rules.rule_for(instrument).min_quantity
-                    assert (
-                        step * price * proposal.stop_distance > allowed
-                        or step * price > lim.max_exposure_per_asset * capital
-                    )
+                    min_total = step * price * proposal.stop_distance + costs.estimate(instrument, step, price)
+                    assert min_total > allowed or step * price > lim.max_exposure_per_asset * capital
                     continue
                 assert rules.accepts(instrument, q)
                 assert q * price * proposal.stop_distance <= allowed * (1 + 1e-9)

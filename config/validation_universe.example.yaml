@@ -1,0 +1,31 @@
+# Universo inicial de la validación con datos reales (tools/validar_todo.py, bloque V1).
+# Solo datos GRATIS (decisión #25): Yahoo para ETF, índices y VIX; Binance vía CCXT para cripto.
+# Para cambiarlo, copia este archivo a config/validation_universe.yaml.
+# PROVISIONAL: la lista la fija Carlos; es un punto de partida pequeño (más activos = backtests más lentos).
+# Ojo con el sesgo de supervivencia: son ETF e índices que existen HOY (ver data/README.md y docs/investigacion/I2).
+
+# Primer día que se descarga. Las ventanas de walk-forward necesitan >= 3-4 años por delante de la primera prueba.
+download_start: 2012-01-01
+
+# Se descargan Y se operan en la validación. source: yahoo | ccxt:<exchange>[:<timeframe>] | csv:<ruta>
+instruments:
+  # ETF grandes (renta variable EE. UU. y global, bonos, oro, sectores)
+  - {symbol: SPY, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: QQQ, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: IWM, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: EFA, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: EEM, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: TLT, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: GLD, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: XLE, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: XLF, asset: etf, exchange: ARCA, source: yahoo}
+  - {symbol: XLK, asset: etf, exchange: ARCA, source: yahoo}
+  # Índice (lo necesita panic_rebound_v1; se opera "vía ETF" con los costes de clase index)
+  - {symbol: "^GSPC", asset: index, source: yahoo}
+  # Cripto (Binance público, sin clave). Si Binance no está disponible en tu país: source: ccxt:kraken (solo ~2 años)
+  - {symbol: BTC/USDT, asset: crypto, currency: USDT, source: "ccxt:binance", start: 2017-09-01}
+  - {symbol: ETH/USDT, asset: crypto, currency: USDT, source: "ccxt:binance", start: 2017-09-01}
+
+# Solo se descargan y se LEEN (las estrategias los consultan); nunca se operan.
+reference:
+  - {symbol: "^VIX", asset: index, source: yahoo}

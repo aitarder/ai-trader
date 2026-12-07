@@ -39,3 +39,6 @@ engine_state/
 runs/
 # Estado local del broker (libro de IBKR paper)
 var/
+
+# Informes de la validación con datos reales (tools/validar_todo.py)
+reports/

@@ -35,7 +35,16 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 - Reloj: ``now`` de ``submit``/``fills``/``state`` nunca puede ir hacia atrás (``ValueError``). El simulador solo
   pide al lector datos con ``as_of = now`` y lanza ``LookAheadError`` si el lector devuelve una vela con
   ``available_at > now`` (lector defectuoso).
-- No simula stops: el contrato no los incluye; cerrar posiciones es tarea del motor (FLAT).
+- Stops en el broker (decisión #29): cada entrada ejecutada deja una orden de stop viva (``proposal.stop_distance`` y
+  ``proposal.stop_kind``), imitando la del broker real. Fijo: nivel = precio medio × (1 ∓ distancia). Trailing: el
+  nivel sigue al mejor precio (máximo en largos, mínimo en cortos) visto en las velas ANTERIORES: dentro de una
+  vela no se sabe si el máximo llegó antes que el mínimo, así que la vela solo mueve el nivel para las siguientes.
+  Se ejecuta en la primera vela, desde la de entrada, cuyo rango toca el nivel: al nivel; con gap (si la vela abre
+  ya más allá, p. ej. por debajo en un largo) a la APERTURA. Sale como un ``Fill`` normal en ``fills`` (con costes).
+  Una orden pendiente de esa misma vela (p. ej. un FLAT) se ejecuta antes, en la apertura. El motor sigue
+  comprobando el stop como respaldo y no duplica cierres: con la posición ya cerrada no propone nada ni el FLAT
+  tardío ejecuta nada. Un FLAT, un split que deja la posición en 0 o cualquier cierre completo retira el stop.
+  El kill-switch NO anula los stops (protegen); solo las entradas pendientes.
 - Acciones corporativas (C3, opcional con ``actions``): el lector del simulador da precios REALES (sin ajustar),
   así que un split cambia el precio de golpe y hay que cambiar también la posición, como hace un broker real:
   - Split de ratio ``r``: cantidad × ``r``, precio medio / ``r`` (el valor no cambia). La cantidad se redondea
@@ -76,6 +85,7 @@ from core.contracts import (
     Position,
     RiskDecision,
     RiskVerdict,
+    StopKind,
 )
 from core.interfaces import BarReader, CostEstimator
 from data.corporate_actions import (
@@ -103,6 +113,17 @@ class _PendingOrder:
 
 
 @dataclass(slots=True)
+class _StopOrder:
+    """Orden de stop viva de una posición (ver el docstring del módulo)."""
+
+    distance: float
+    trailing: bool
+    extreme: float  # mejor precio visto (máximo en largos, mínimo en cortos); empieza en el precio medio
+    first_ts: datetime  # primera vela (inclusive) en la que puede saltar: la de la entrada
+    last_checked: datetime | None = None
+
+
+@dataclass(slots=True)
 class _Holding:
     quantity: float
     avg_price: float
@@ -123,6 +144,8 @@ class SimBroker:
     ``quantity_rules``: paso y mínimo de cantidad por activo; si es ``None`` se leen de ``config/risk_limits``.
     ``actions``: fuente de acciones corporativas (``data.corporate_actions``); sin ella no se aplican splits ni
     dividendos a las posiciones. El ``reader`` debe dar precios SIN ajustar (los reales).
+    ``broker_stops``: deja un stop vivo por entrada, como el broker real (decisión #29). ``False`` solo sirve para
+    probar el respaldo del motor, o para que ``validation/`` mida el efecto del stop del broker.
     """
 
     def __init__(
@@ -133,6 +156,7 @@ class SimBroker:
         initial_cash: float | None = None,
         quantity_rules: QuantityRules | None = None,
         actions: CorporateActionSource | None = None,
+        broker_stops: bool = True,
     ) -> None:
         if getattr(reader, "adjusted", False) is True:
             raise ValueError("el simulador debe ejecutar con precios reales: usa un lector SIN ajustar")
@@ -161,6 +185,8 @@ class SimBroker:
         self._seen_actions: set[CorporateAction] = set()
         self._applied_actions: list[CorporateAction] = []
         self._unreported: list[Fill] = []
+        self._stops: dict[Instrument, _StopOrder] = {}
+        self._broker_stops = broker_stops
 
     # ------------------------------------------------------------------ interfaz Broker
 
@@ -221,16 +247,21 @@ class SimBroker:
         try:
             for _, _, order, bar in ready:
                 while actions and actions[0].effective_at <= bar.timestamp:
+                    self._run_stops(now, executed, before=actions[0].effective_at, only=actions[0].instrument)
                     self._apply_action(actions[0], now)
                     actions.pop(0)
+                # Los stops de las velas anteriores a la de esta orden saltaron antes que ella.
+                self._run_stops(now, executed, before=bar.timestamp, only=order.verdict.proposal.instrument)
                 fill = self._execute(order, bar, now)
                 done += 1
                 if fill is not None:
                     executed.append(fill)
                     self._fill_history.append(fill)
             while actions:
+                self._run_stops(now, executed, before=actions[0].effective_at, only=actions[0].instrument)
                 self._apply_action(actions[0], now)
                 actions.pop(0)
+            self._run_stops(now, executed)
         except Exception:
             # Un error a mitad (p. ej. un estimador de costes que falla) no puede perder nada: lo ya ejecutado se
             # entrega en el siguiente fills(), lo que faltaba sigue pendiente y las acciones sin aplicar, también.
@@ -238,6 +269,7 @@ class SimBroker:
             self._pending = [item[2] for item in ready[done:]] + self._pending
             self._seen_actions.difference_update(actions)
             raise
+        executed.sort(key=lambda f: f.filled_at)  # estable: a igual hora, el orden de ejecución
         return executed
 
     def state(self, now: datetime) -> PortfolioState:
@@ -326,6 +358,20 @@ class SimBroker:
         return tuple(order.verdict for order in self._pending)
 
     @property
+    def stop_orders(self) -> dict[Instrument, tuple[StopKind, float, float]]:
+        """Stops vivos: activo → (tipo, distancia, nivel actual). El nivel sale del precio medio (fijo) o del mejor
+        precio visto (trailing)."""
+        return {
+            instrument: (
+                StopKind.TRAILING if stop.trailing else StopKind.FIXED,
+                stop.distance,
+                self._stop_level(stop, self._holdings[instrument]),
+            )
+            for instrument, stop in self._stops.items()
+            if instrument in self._holdings
+        }
+
+    @property
     def equity_curve(self) -> list[tuple[datetime, float]]:
         """Equity en cada ``state`` (formato que espera ``validation/``). Copia: modificarla no afecta al broker."""
         return list(self._equity_curve)
@@ -399,6 +445,84 @@ class SimBroker:
             raise ValueError(f"el estimador devolvió costes negativos o no finitos ({costs})")
         self._cash -= quantity * price + costs
         self._apply_to_holding(instrument, holding, current, quantity, price)
+        after = self._holdings.get(instrument)
+        if after is None:
+            self._stops.pop(instrument, None)  # posición cerrada: su stop ya no tiene nada que proteger
+        elif proposal.direction is not Direction.FLAT and self._broker_stops:
+            # Entrada: el stop vive desde la vela de ejecución (y sustituye al anterior si se amplía la posición).
+            self._stops[instrument] = _StopOrder(
+                distance=proposal.stop_distance,
+                trailing=proposal.stop_kind is StopKind.TRAILING,
+                extreme=after.avg_price,
+                first_ts=bar.timestamp,
+            )
+        return Fill(instrument=instrument, filled_at=bar.timestamp, quantity=quantity, price=price, costs=costs)
+
+    # ------------------------------------------------------------------ stops en el broker
+
+    @staticmethod
+    def _stop_level(stop: _StopOrder, holding: _Holding) -> float:
+        long = holding.quantity > 0
+        if stop.trailing:
+            base = max(holding.avg_price, stop.extreme) if long else min(holding.avg_price, stop.extreme)
+        else:
+            base = holding.avg_price
+        return base * (1 - stop.distance) if long else base * (1 + stop.distance)
+
+    def _bars_from(self, instrument: Instrument, start: datetime, now: datetime) -> list[Bar]:
+        """Velas conocidas en ``now`` con ``timestamp >= start``, en orden."""
+        count = _INITIAL_LOOKBACK
+        while True:
+            bars = self._read(instrument, now, count)
+            if not bars:
+                return []
+            ordered = sorted(bars, key=lambda b: b.timestamp)
+            if ordered[0].timestamp < start or len(bars) < count:
+                return [b for b in ordered if b.timestamp >= start]
+            count *= 2
+
+    def _run_stops(
+        self, now: datetime, executed: list[Fill], *, before: datetime | None = None, only: Instrument | None = None
+    ) -> None:
+        """Comprueba los stops vivos contra las velas nuevas (``timestamp < before`` si se da) y ejecuta los que
+        saltan; los ``Fill`` se añaden a ``executed``."""
+        for instrument in sorted(self._stops, key=lambda i: (i.symbol, i.asset_class)):
+            if only is not None and instrument != only:
+                continue
+            stop = self._stops[instrument]
+            holding = self._holdings.get(instrument)
+            if holding is None:
+                del self._stops[instrument]
+                continue
+            start = stop.first_ts if stop.last_checked is None else stop.last_checked + timedelta(microseconds=1)
+            for bar in self._bars_from(instrument, start, now):
+                if before is not None and bar.timestamp >= before:
+                    break
+                long = holding.quantity > 0
+                level = self._stop_level(stop, holding)
+                price: float | None = None
+                if long:
+                    price = bar.open if bar.open <= level else (level if bar.low <= level else None)
+                else:
+                    price = bar.open if bar.open >= level else (level if bar.high >= level else None)
+                if price is not None:
+                    fill = self._close_by_stop(instrument, holding, price, bar)
+                    executed.append(fill)
+                    self._fill_history.append(fill)
+                    del self._stops[instrument]
+                    break
+                # No saltó: el máximo (o mínimo) de esta vela solo cuenta para las siguientes.
+                stop.extreme = max(stop.extreme, bar.high) if long else min(stop.extreme, bar.low)
+                stop.last_checked = bar.timestamp
+
+    def _close_by_stop(self, instrument: Instrument, holding: _Holding, price: float, bar: Bar) -> Fill:
+        quantity = -holding.quantity
+        costs = float(self._costs.estimate(instrument, quantity, price))
+        if not (math.isfinite(costs) and costs >= 0):
+            raise ValueError(f"el estimador devolvió costes negativos o no finitos ({costs})")
+        self._cash -= quantity * price + costs
+        self._apply_to_holding(instrument, holding, holding.quantity, quantity, price)
+        _LOG.info("stop de %s ejecutado: %+g a %g", instrument.symbol, quantity, price)
         return Fill(instrument=instrument, filled_at=bar.timestamp, quantity=quantity, price=price, costs=costs)
 
     # ------------------------------------------------------------------ acciones corporativas
@@ -502,9 +626,13 @@ class SimBroker:
         quantity = whole
         self._applied_actions.append(action)
         _LOG.info("split %g de %s: %g → %g", ratio, instrument.symbol, holding.quantity, quantity)
+        stop = self._stops.get(instrument)
         if quantity == 0:
             del self._holdings[instrument]
+            self._stops.pop(instrument, None)
             return
+        if stop is not None:
+            stop.extreme /= ratio  # el mejor precio visto pasa a las unidades nuevas, como el precio medio
         holding.quantity = quantity
         holding.avg_price /= ratio
         holding.last_price = price

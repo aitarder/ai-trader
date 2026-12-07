@@ -13,6 +13,7 @@ from core.contracts import (
     Instrument,
     RiskDecision,
     RiskVerdict,
+    StopKind,
     TradeProposal,
 )
 from execution.ibkr_broker import IbkrBroker
@@ -229,7 +230,14 @@ class FakeIbkrClient:
 
 def make_settings(tmp: Path | None = None, **overrides: object) -> IbkrSettings:
     ledger = None if tmp is None else tmp / "ledger.json"
-    base = IbkrSettings(reconnect_attempts=3, reconnect_backoff_s=2.0, commission_timeout_s=60.0, ledger_path=ledger)
+    # Los tests de las demás piezas cuentan las órdenes que salen: sin el stop del broker (los de stop lo encienden).
+    base = IbkrSettings(
+        reconnect_attempts=3,
+        reconnect_backoff_s=2.0,
+        commission_timeout_s=60.0,
+        ledger_path=ledger,
+        protective_stops=False,
+    )
     return replace(base, **overrides)  # type: ignore[arg-type]
 
 
@@ -267,6 +275,8 @@ def verdict(
     quantity: float = 10,
     decision: RiskDecision = RiskDecision.APPROVE,
     at: datetime = T0,
+    stop_distance: float = 0.05,
+    stop_kind: StopKind = StopKind.FIXED,
 ) -> RiskVerdict:
     proposal = TradeProposal(
         instrument=instrument,
@@ -274,9 +284,10 @@ def verdict(
         direction=direction,
         probability=0.6,
         proposed_fraction=0.005,
-        stop_distance=0.05,
+        stop_distance=stop_distance,
         contributing_signals=(),
         reason="test",
+        stop_kind=stop_kind,
     )
     qty = 0.0 if decision is RiskDecision.BLOCK else quantity
     return RiskVerdict(proposal, decision, qty, ("test",), 1.0)

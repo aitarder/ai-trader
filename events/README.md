@@ -32,3 +32,13 @@ FearEventSource(reader).events(as_of=ahora_utc)
 ```
 
 Tests: `python -m pytest tests/test_events_fear.py`.
+
+## Hecho: noticias en modo sombra (`news/`, C15)
+
+`events/news/` graba noticias con `received_at`, las clasifica UNA vez con Claude Haiku y las entrega como `MarketEvent`.
+
+- `NewsStore` (SQLite, `var/news/news.sqlite`): noticias + clasificaciones (`classified_at`, `model_id`, `prompt_version`, entrada y respuesta). Nunca se reclasifica.
+- `NewsClient` (Protocol) y `FinnhubNewsClient` (gratis; clave solo en `FINNHUB_API_KEY`; sin clave devuelve `[]`; sin probar contra la API real). `record_news` pone `received_at = ahora`.
+- `HaikuClassifier(llm)` con `LLMClient` (Protocol); `make_anthropic_llm()` crea el real con `ANTHROPIC_API_KEY` (sin clave → `None`). JSON validado; si no valida, queda neutral y no se reintenta. `classify_pending` para y reintenta luego si Claude no responde.
+- `NewsEventSource(store, instruments, shadow=True)` cumple `EventSource`: `detected_at = max(received_at, classified_at)` (o publicación + 2 h sin llegada). En modo sombra `impact = urgency = 0`.
+- Config: `news_v1` en `config/events.example.yaml`. Los tests no usan red ni la API real.

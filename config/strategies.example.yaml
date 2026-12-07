@@ -26,3 +26,95 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Bloque C8: versiones v2 (las v1 de arriba no cambian y sus backtests siguen siendo reproducibles).
+# Los valores por defecto son los de la v1 (+ los parámetros nuevos, PROVISIONALES): solo se cambian tras validar
+# (walk-forward, CPCV, meseta; ver docs/investigacion/I3_parametros_estrategias.md).
+#
+# Subsección opcional `by_asset_class` en cualquier v2: cada clase (stock, etf, index, future, crypto, forex)
+# sustituye SOLO las claves que nombra y hereda el resto. Sin ella, todas las clases usan los valores de arriba.
+# Ejemplo (I3, cripto con velas diarias; NO activado hasta validarlo):
+#   by_asset_class:
+#     crypto: {lookback: 21, skip: 0}
+
+trend_v2:
+  fast_ma: 20
+  slow_ma: 50
+  donchian_window: 20
+  vol_window: 20         # velas para medir la volatilidad (desviación típica de los retornos por vela)
+  min_z: 0.15            # separación entre medias en "volatilidades" por debajo de la cual vota FLAT
+  full_z: 3.0            # separación con la que strength llega a 1
+
+mean_reversion_v2:       # misma lógica que la v1 (mismas claves); la novedad es by_asset_class
+  rsi_period: 14
+  rsi_oversold: 30
+  rsi_overbought: 70
+  bb_window: 20
+  bb_std: 2.0
+  trend_window: 50
+  max_efficiency: 0.5
+
+momentum_v2:
+  lookback: 126
+  skip: 21
+  top_fraction: 0.3      # entra en LONG al estar en el 30 % mejor...
+  bottom_fraction: 0.3   # ...o en SHORT al estar en el 30 % peor
+  hold_fraction: 0.5     # histéresis: una vez dentro, sigue votando hasta salir del 50 % mejor (o peor). = top_fraction → como v1
+  hold_memory: 5         # velas hacia atrás que se reconstruyen para saber si ya estaba dentro (sin estado guardado)
+  min_universe: 3
+  full_universe: 10
+tsmom_v1:
+  lookback_short: 21     # rentabilidad a ~1 mes (velas)
+  lookback_mid: 63       # ~3 meses
+  lookback_long: 252     # ~12 meses
+  vol_short: 20          # ventana de volatilidad reciente
+  vol_long: 252          # ventana de volatilidad de referencia
+  vol_ratio: 2.0         # si vol reciente > vol_ratio x vol larga, la confianza baja a 0,25
+panic_rebound_v1:        # PROVISIONAL (Ficha 9 de I4): comprar el índice tras un pico de miedo del VIX
+  rank_window: 500       # velas del VIX para calcular su percentil móvil
+  enter_pct: 0.90        # percentil del VIX para entrar (0,85-0,95)
+  full_pct: 0.99         # percentil con el que strength llega a 1
+  exit_pct: 0.60         # mientras el percentil siga >= esto, se mantiene
+  spike_window: 10       # velas anteriores para la media del VIX
+  spike_ratio: 1.15      # VIX >= ratio x su media = subida rápida
+  hold_bars: 10          # máximo de velas en posición desde la última entrada (5-20)
+  trend_ma: 200          # media del índice para detectar mercado bajista prolongado
+  bear_bars: 60          # velas seguidas bajo esa media para bajar la confianza a 0,25
+  max_staleness_days: 5  # si el último cierre del VIX es más antiguo, abstención
+seasonality_v1:
+  days_before: 2         # días hábiles del final del mes con voto LONG (penúltimo y último)
+  days_after: 2          # días hábiles del inicio del mes siguiente con voto LONG (1.º y 2.º; en el cierre del 3.º sale)
+breakout_v1:
+  range_window: 20       # velas ANTERIORES que forman el rango
+  atr_period: 14
+  max_range_atr: 5.0     # consolidación: (máx - mín) <= max_range_atr x ATR
+  min_rel_volume: 1.5    # volumen de la vela / media del rango >= este valor
+  full_rel_volume: 3.0   # con este volumen relativo strength llega a 1
+  hold_bars: 10          # velas durante las que se mantiene el voto tras la ruptura
+  squeeze_mode: 0        # 1 = añade el disparador de compresión de volatilidad (ficha 5); 0 = solo rango+volumen
+  squeeze_pct: 10        # compresión: ancho de Bollinger en el X % más bajo de squeeze_lookback
+  squeeze_lookback: 250
+  bb_window: 20
+  arm_bars: 5            # velas tras la compresión en las que vale el disparo
+earnings_v1:             # PROVISIONAL (Ficha 8 de I4), solo con precios: sin la sorpresa del BPA
+  reaction_min: 0.02     # reacción anormal (activo - SPY) mínima para votar
+  reaction_span: 0.06    # reacción por encima del mínimo con la que strength llega a 1
+  volume_mult: 2.0       # volumen de la publicación >= N x la media de volume_window velas previas
+  volume_window: 20      # velas para la media de volumen
+  hold_bars: 20          # velas en posición desde el cierre de la reacción (10-60)
+pairs_v1:                # PROVISIONAL (Ficha 6 de I4). APAGADA: con allow_short: false (risk_limits) vota siempre FLAT
+  formation: 252         # velas anteriores al bloque con las que se estima β (regresión de ln A sobre ln B)
+  refit_bars: 63         # cada cuántas velas se vuelve a formar el par (bloques anclados al calendario)
+  eg_critical: -3.34     # Engle-Granger (Dickey-Fuller sobre los residuos): el par vale si t es MENOR que esto (~ p < 0,05)
+  z_window: 60           # velas de la media y la desviación del spread
+  enter_z: 2.0           # entrada con |z| >= esto
+  exit_z: 0.5            # salida con |z| <= esto
+  stop_z: 4.0            # ruptura del par con |z| >= esto: se cierra y no se re-entra
+  max_hold_bars: 20      # velas sin converger antes de cerrar
+  z_span: 2.0            # |z| por encima de enter_z con el que strength llega a 1
+# Lista FIJA de pares (sin búsqueda automática: multiplicaría el data snooping). a/b = símbolos; asset y exchange como en el almacén.
+pairs_v1_lista:
+  - {a: GLD, b: IAU, asset: etf, exchange: ARCA}
+  - {a: XLE, b: VDE, asset: etf, exchange: ARCA}
+  - {a: XLK, b: VGT, asset: etf, exchange: ARCA}

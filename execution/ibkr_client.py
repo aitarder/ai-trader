@@ -67,15 +67,21 @@ class OrderRequest:
     contract: ContractSpec
     action: OrderAction
     quantity: float
-    order_type: str  # "MKT" o "LMT"
-    tif: str  # "DAY", "IOC"...
+    order_type: str  # "MKT", "LMT", "STP", "STP LMT" o "TRAIL"
+    tif: str  # "DAY", "IOC", "GTC"...
     limit_price: float | None = None
+    stop_price: float | None = None  # precio de disparo de "STP" y "STP LMT" (``auxPrice`` en IBKR)
+    trailing_percent: float | None = None  # "TRAIL": distancia al mejor precio en % (p. ej. 5.0 = 5 %)
 
     def __post_init__(self) -> None:
         if not self.quantity > 0:
             raise ValueError("la cantidad de una orden debe ser positiva")
-        if self.order_type == "LMT" and (self.limit_price is None or not self.limit_price > 0):
-            raise ValueError("una orden LMT necesita precio límite positivo")
+        if self.order_type in ("LMT", "STP LMT") and (self.limit_price is None or not self.limit_price > 0):
+            raise ValueError(f"una orden {self.order_type} necesita precio límite positivo")
+        if self.order_type in ("STP", "STP LMT") and (self.stop_price is None or not self.stop_price > 0):
+            raise ValueError(f"una orden {self.order_type} necesita precio de stop positivo")
+        if self.order_type == "TRAIL" and (self.trailing_percent is None or not 0 < self.trailing_percent < 100):
+            raise ValueError("una orden TRAIL necesita un porcentaje entre 0 y 100")
 
 
 class OrderStatus(StrEnum):

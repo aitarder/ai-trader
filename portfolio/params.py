@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.config import load_config
-from core.contracts import Horizon
+from core.contracts import Direction, Horizon
+from portfolio.stops import StopPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +38,21 @@ class PortfolioParams:
     atr_multiple: float = 2.0
     stop_min: float = 0.005
     stop_max: float = 0.30
+    stop_policy: StopPolicy = field(default_factory=StopPolicy)  # decisión #29: fijo o trailing por operación
     max_exposure: float = (
         1.0  # tope del nominal por activo (fracción del capital): el de risk/ (max_exposure_per_asset)
     )
     max_risk_per_trade: float = 1.0  # tope del riesgo por operación de risk/ (risk_per_trade), para estimar costes
+    # --- director v2 (S9) ---
+    abstain_zero_confidence: bool = False  # DECISIÓN pendiente: FLAT con confidence 0 = abstención
+    time_exit_enabled: bool = False
+    time_exit_multiple: float = 2.0  # salida por tiempo = multiple × velas del horizonte de la entrada
+    max_holding_bars: Mapping[str, int] = field(default_factory=dict)  # por estrategia, manda sobre lo anterior
+    regime_category: str = "regimen"
+    regime_max_age_days: float = 10.0  # un evento de régimen más viejo se ignora (régimen neutral)
+    # LONG = risk-on, SHORT = risk-off, FLAT = neutral → multiplicadores de peso por estrategia y de base_risk
+    regime_multipliers: Mapping[Direction, Mapping[str, float]] = field(default_factory=dict)
+    regime_base_risk: Mapping[Direction, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not 0.5 <= self.min_probability < self.full_probability <= 1:
@@ -73,6 +85,15 @@ class PortfolioParams:
             raise ValueError("max_exposure debe estar en (0, 1]")
         if not 0 < self.max_risk_per_trade <= 1:
             raise ValueError("max_risk_per_trade debe estar en (0, 1]")
+        if self.time_exit_multiple <= 0 or any(v < 1 for v in self.max_holding_bars.values()):
+            raise ValueError("time_exit: horizon_multiple > 0 y max_holding_bars enteros >= 1")
+        if self.regime_max_age_days <= 0:
+            raise ValueError("regime.max_age_days debe ser positivo")
+        for mults in self.regime_multipliers.values():
+            if any(not 0 <= m <= 10 for m in mults.values()):
+                raise ValueError("regime: los multiplicadores de estrategia deben estar entre 0 y 10")
+        if any(not 0 <= m <= 1 for m in self.regime_base_risk.values()):
+            raise ValueError("regime: base_risk_multiplier debe estar entre 0 y 1 (nunca aumenta el riesgo)")
 
 
 def _number(section: Mapping[str, Any], key: str, where: str) -> float:
@@ -96,6 +117,32 @@ def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return value
 
 
+def _stop_policy(stop: Mapping[str, Any]) -> StopPolicy:
+    """Sección ``stop.kind`` (opcional): sin ella, valores por defecto de ``StopPolicy``."""
+    raw = stop.get("kind")
+    if raw is None:
+        return StopPolicy()
+    if not isinstance(raw, dict):
+        raise ValueError("config/portfolio.stop.kind debe ser una sección")
+    default = StopPolicy()
+    horizons = raw.get("trailing_horizons")
+    strategies = raw.get("trend_strategies")
+    if (
+        horizons is not None
+        and not isinstance(horizons, list)
+        or strategies is not None
+        and not isinstance(strategies, list)
+    ):
+        raise ValueError("config/portfolio.stop.kind: trailing_horizons y trend_strategies deben ser listas")
+    return StopPolicy(
+        mode=str(raw.get("mode", default.mode)),
+        trailing_horizons=default.trailing_horizons
+        if horizons is None
+        else frozenset(Horizon(str(h)) for h in horizons),
+        trend_strategies=default.trend_strategies if strategies is None else frozenset(str(x) for x in strategies),
+    )
+
+
 def params_from_dict(
     data: Mapping[str, Any], *, max_exposure: float = 1.0, max_risk_per_trade: float = 1.0
 ) -> PortfolioParams:
@@ -110,7 +157,30 @@ def params_from_dict(
         if not isinstance(raw, dict) or not isinstance(raw.get("strategies"), list):
             raise ValueError("config/portfolio.correlation_groups: cada grupo necesita strategies (lista) y rho")
         groups.append(CorrelationGroup(frozenset(str(s) for s in raw["strategies"]), _number(raw, "rho", "grupo.")))
+    time_exit = data.get("time_exit") or {}
+    regime = data.get("regime") or {}
+    if not isinstance(time_exit, dict) or not isinstance(regime, dict):
+        raise ValueError("config/portfolio: time_exit y regime deben ser secciones")
+    abstain = data.get("abstain_zero_confidence", False)
+    enabled = time_exit.get("enabled", False)
+    if not isinstance(abstain, bool) or not isinstance(enabled, bool):
+        raise ValueError("config/portfolio: abstain_zero_confidence y time_exit.enabled deben ser true/false")
+    holding = time_exit.get("max_holding_bars") or {}
+    regime_mults: dict[Direction, dict[str, float]] = {}
+    regime_risk: dict[Direction, float] = {}
+    for key, direction in (("risk_on", Direction.LONG), ("risk_off", Direction.SHORT), ("neutral", Direction.FLAT)):
+        sub = regime.get(key)
+        if sub is None:
+            continue
+        if not isinstance(sub, dict):
+            raise ValueError(f"config/portfolio.regime.{key} debe ser una sección")
+        regime_risk[direction] = (
+            _number(sub, "base_risk_multiplier", f"regime.{key}.") if ("base_risk_multiplier" in sub) else 1.0
+        )
+        mults = sub.get("strategy_multipliers") or {}
+        regime_mults[direction] = {str(k): _number(mults, k, f"regime.{key}.strategy_multipliers.") for k in mults}
     mc = _section(data, "monte_carlo")
+    policy = _stop_policy(_section(data, "stop"))
     horizons = _section(mc, "horizons")
     stop = _section(data, "stop")
     return PortfolioParams(
@@ -129,8 +199,19 @@ def params_from_dict(
         atr_multiple=_number(stop, "atr_multiple", "stop."),
         stop_min=_number(stop, "min_distance", "stop."),
         stop_max=_number(stop, "max_distance", "stop."),
+        stop_policy=policy,
         max_exposure=max_exposure,
         max_risk_per_trade=max_risk_per_trade,
+        abstain_zero_confidence=abstain,
+        time_exit_enabled=enabled,
+        time_exit_multiple=(
+            _number(time_exit, "horizon_multiple", "time_exit.") if "horizon_multiple" in time_exit else 2.0
+        ),
+        max_holding_bars={str(k): _integer(holding, k, "time_exit.max_holding_bars.") for k in holding},
+        regime_category=str(regime.get("category", "regimen")),
+        regime_max_age_days=_number(regime, "max_age_days", "regime.") if "max_age_days" in regime else 10.0,
+        regime_multipliers=regime_mults,
+        regime_base_risk=regime_risk,
     )
 
 
