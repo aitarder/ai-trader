@@ -1,0 +1,31 @@
+# Configuración de engine/live.py (bloque S19): el motor operando en IBKR PAPER cada sesión.
+# Para cambiarla, copia este archivo a config/live.yaml (no se sube a git).
+# Conexión con IBKR (host, puerto 7497/4002, cuenta DU...) en .env, como en execution/. Los puertos de dinero real
+# están bloqueados en execution/settings.py y este proceso no los abre.
+
+# Activos que opera el motor. source: de dónde se actualizan las velas antes de cada paso
+# (yahoo · ccxt:<exchange>[:<timeframe>] · csv:<ruta>, igual que python -m data.ingest).
+# Los valores de abajo son de EJEMPLO: el universo real lo decidís Carlos y Sebastián.
+universe:
+  - {symbol: SPY, asset_class: etf, currency: USD, source: yahoo}
+  - {symbol: QQQ, asset_class: etf, currency: USD, source: yahoo}
+
+# Actualizar las velas con data/ antes de cada paso. false = usar lo que ya haya en el almacén.
+refresh_data: true
+# Días hacia atrás que se vuelven a descargar en cada actualización (lo ya guardado no se duplica).
+refresh_days: 10
+# Primera descarga de un activo que aún no está en el almacén: desde esta fecha (lo necesitan las estrategias).
+history_start: "2018-01-01"
+
+# Avisar en el diario si la última vela de un activo es más vieja que esto (fines de semana y festivos incluidos).
+max_bar_age_hours: 96
+
+# Modo --bucle: un paso cada estos minutos mientras algún mercado del universo esté abierto (cripto 24/7; bolsa de
+# la apertura al cierre + retraso, horario de config/data). En cada paso: ejecuciones de IBKR, drawdown,
+# kill-switch y decisión sobre cada activo con vela NUEVA. La frecuencia de decisión la marca la vela de cada activo:
+# velas diarias (yahoo) → una decisión al día tras el cierre; velas de 1 h (ccxt:<exchange>:1h) → una por hora.
+# Velas intradía de bolsa: necesitan una fuente nueva en data/ (propuesta C23) y validar las estrategias con ellas.
+interval_minutes: 5
+
+# Candado: impide que corran dos procesos a la vez (dos motores enviarían órdenes duplicadas).
+lock_path: engine_state/live.lock

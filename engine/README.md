@@ -11,6 +11,7 @@ broker (simulado o IBKR) → diario. El mismo `Engine.step(now)` sirve para back
 | `clock.py` | `GuardedReader`: todos los módulos leen velas a través de él; leer después del "ahora" da `LookAheadError` |
 | `journal.py` | Diario JSONL (`decision`, `fill`, `equity`, `note`), consultable con DuckDB (`read_json_auto`) |
 | `state.py` | Estado que sobrevive a reinicios: kill-switch, capital, stops, pendientes, entradas soltadas, último lote de ejecuciones, última vela vista |
+| `live.py` | `python -m engine.live --bucle`: el mismo motor con `IbkrBroker` en **paper**, un paso cada `interval_minutes` mientras el mercado esté abierto (S19, `config/live.example.yaml`) |
 | `backtest.py` | `python -m engine.backtest --desde 2015-01-01` con las piezas reales (S1, S2, S3, C2) |
 
 Acciones corporativas (C3): estrategias y director leen precios ajustados point-in-time (`AdjustedReader` encima
