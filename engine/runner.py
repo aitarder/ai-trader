@@ -20,7 +20,8 @@ Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
 
 Decisiones de diseño (ver el PR de S5):
 - Solo se decide sobre velas nuevas: la misma vela no genera dos órdenes (ni tras reiniciar). Si una vela se
-  publica tan tarde que ya ha pasado otro periodo entero desde su cierre, no se decide sobre ella (se ejecutaría
+  publica tan tarde que la siguiente ya ha abierto (con calendario de sesiones, decisión #32: la siguiente sesión de
+  su mercado; sin él, ha pasado otro periodo entero desde su cierre), no se decide sobre ella (se ejecutaría
   a un precio anterior a la decisión). Retraso normal (minutos en cripto) se acepta: la decisión no ve nada de
   ese hueco, así que el error de precio no tiene sesgo.
 - Un activo con orden pendiente no recibe otra (evita duplicados si el broker tarda en ejecutar). La orden no se
@@ -46,6 +47,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from core.config import load_config
 from core.contracts import (
+    AssetClass,
     Bar,
     DecisionRecord,
     Direction,
@@ -62,6 +64,7 @@ from core.contracts import (
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
 from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
+from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
@@ -116,6 +119,9 @@ class KillSwitchLike(Protocol):
     def deactivate(self) -> None: ...
 
     def to_dict(self) -> dict[str, Any]: ...
+
+
+_SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # mercados con sesión diaria
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +193,9 @@ class Engine:
     ``kill_switch`` es el mismo objeto que usa el ``RiskEngine``. ``other_readers``: otros lectores vigilados a
     los que el motor también marca el reloj (p. ej. el lector SIN ajustar del broker, que debe ejecutar a precios
     reales mientras las estrategias leen precios ajustados por splits/dividendos).
+    ``sessions`` (decisión #32): calendario de sesiones (``data.sessions``). Con él, una vela diaria de acciones, ETF
+    o índices solo se descarta por "tardía" si la siguiente sesión de su mercado ya abrió; sin él (o sin hora de
+    apertura, o con velas que no son de cierre de sesión, o cripto y forex), vale la regla por periodos.
     """
 
     def __init__(
@@ -206,6 +215,7 @@ class Engine:
         event_sources: Sequence[EventSource] = (),
         other_readers: Sequence[GuardedReader] = (),
         corporate_actions: CorporateActionSource | None = None,
+        sessions: SessionCalendar | None = None,
     ) -> None:
         """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
         dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
@@ -243,6 +253,7 @@ class Engine:
         self.event_sources = tuple(event_sources)
         self.other_readers = tuple(other_readers)
         self.corporate_actions = corporate_actions
+        self.sessions = sessions
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
@@ -737,11 +748,16 @@ class Engine:
                 Note(now, "el broker aún tiene una orden viva en el activo: no se decide", instrument), self.mode
             )
             return None
-        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+        late = self._late_reason(instrument, bars, now)
+        if late is not None:
             # La vela llegó tan tarde que la siguiente ya ha abierto: el simulador ejecutaría a una apertura
             # ANTERIOR a esta decisión, que además ve otros activos publicados a tiempo (fuga entre activos).
             self.journal.record_note(
-                Note(now, f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide", instrument),
+                Note(
+                    now,
+                    f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide ({late})",
+                    instrument,
+                ),
                 self.mode,
             )
             return None
@@ -795,6 +811,26 @@ class Engine:
             self._save()
             self.broker.submit(verdict, now)
         return record
+
+    def _late_reason(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> str | None:
+        """Por qué la última vela llegó demasiado tarde para decidir sobre ella, o ``None`` si aún sirve.
+
+        Con calendario (decisión #32) y una vela diaria de acciones, ETF o índices: tarde solo si la siguiente sesión
+        de su mercado ya abrió. Así la vela del viernes sirve hasta la apertura del lunes (con la regla por periodos
+        se perdía si el paso corría en fin de semana). Festivos: fuera de alcance. En lo demás (cripto, forex, futuros,
+        sin calendario, sin hora de apertura, velas intradía): ha pasado otro periodo entero desde su cierre.
+        """
+        last = bars[-1]
+        if self.sessions is not None and instrument.asset_class in _SESSION_CLASSES:
+            session = self.sessions.close_for(instrument)
+            if session.open_time is not None and session.is_session_close(last.timestamp):
+                opens = session.next_open_after(last.timestamp)
+                if now >= opens:
+                    return f"la siguiente sesión abrió el {opens.isoformat()}"
+                return None
+        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+            return "ya ha pasado otro periodo entero desde su cierre"
+        return None
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float
