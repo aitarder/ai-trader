@@ -84,6 +84,8 @@ class CorporateAction:
     value: float
 
     def __post_init__(self) -> None:
+        if not isinstance(self.kind, ActionKind):  # "split" (str) se trataría en silencio como un dividendo
+            raise TypeError(f"kind debe ser ActionKind, recibido {type(self.kind).__name__}")
         _require_utc("effective_at", self.effective_at)
         _require_utc("available_at", self.available_at)
         if self.instrument.asset_class not in ADJUSTABLE_CLASSES:
@@ -238,9 +240,10 @@ def adjustment_factors(bars: Sequence[Bar], actions: Sequence[CorporateAction]) 
     """Factor de cada vela de ``bars`` (ordenadas por cierre, sin ajustar) para las ``actions`` dadas.
 
     Las acciones deben ser ya las aplicables (ver ``applicable_actions``). El dividendo usa el cierre sin ajustar
-    de la última vela de ``bars`` anterior a su ``effective_at``; si no hay ninguna, la acción no afecta a ninguna
-    vela de ``bars`` y se ignora. Por eso ajustar una ventana final de la historia da lo mismo que ajustar la
-    historia entera y quedarse con esa ventana.
+    de la última vela de ``bars`` anterior a su ``effective_at``, pasado a las acciones de justo antes del ex-date
+    si entre esa vela y el ex-date hubo un split (velas con huecos o publicadas tarde); si no hay ninguna vela
+    anterior, la acción no afecta a ninguna vela de ``bars`` y se ignora. Por eso ajustar una ventana final de la
+    historia da lo mismo que ajustar la historia entera y quedarse con esa ventana.
     """
     for prev, cur in zip(bars, bars[1:], strict=False):
         if cur.timestamp <= prev.timestamp:
@@ -259,6 +262,11 @@ def adjustment_factors(bars: Sequence[Bar], actions: Sequence[CorporateAction]) 
             price_mult, volume_mult = 1.0 / action.value, action.value
         else:
             ref_close = bars[n - 1].close
+            for other in actions:  # splits entre la vela de referencia y el ex-date: el dividendo va en acciones
+                if (  # posteriores a ellos (uno con el mismo ex-date no: el dividendo va en acciones de antes)
+                    other.kind is ActionKind.SPLIT and bars[n - 1].timestamp < other.effective_at < action.effective_at
+                ):
+                    ref_close /= other.value
             ratio = 1.0 - action.value / ref_close
             if ratio <= 0:
                 raise CorporateActionError(

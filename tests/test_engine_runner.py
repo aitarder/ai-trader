@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -466,3 +468,226 @@ def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     assert EngineState.from_dict(data).pending[AAA].costs == 3.5
     del data["pending"][0]["costs"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(data).pending[AAA].costs == 0.0
+
+
+def test_orden_guardada_antes_de_enviarla_sobrevive_a_un_corte(tmp_path: Path) -> None:
+    """Corte justo después de ``broker.submit``: al reiniciar, la ejecución es de una orden del motor (con stop),
+    no una "orden manual" sin stop, y la misma vela no vuelve a generar otra orden."""
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(2): Direction.LONG}, config=cfg)
+    w.engine.step(avail(1))
+    real_submit = w.broker.submit
+
+    def submit_then_crash(verdict: RiskVerdict, now: datetime) -> None:
+        real_submit(verdict, now)
+        raise KeyboardInterrupt("corte de luz justo después de enviar")
+
+    w.broker.submit = submit_then_crash  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        w.engine.step(avail(2))
+    w.broker.submit = real_submit  # type: ignore[method-assign]
+    assert len(w.broker.submitted) == 1
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=w.broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    assert AAA in engine2.pending
+    engine2.step(avail(2) + timedelta(minutes=5))  # misma vela tras el reinicio: no se reenvía
+    assert len(w.broker.submitted) == 1
+    engine2.step(avail(3))  # se ejecuta la orden enviada antes del corte
+    assert AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
+
+
+def test_envio_que_falla_antes_de_llegar_al_broker_no_bloquea_el_activo_tras_reiniciar(tmp_path: Path) -> None:
+    """Revisión adversarial: la pendiente ya está en disco pero ``submit`` falla sin llegar al broker (conexión
+    caída). Tras reiniciar, el broker no la tiene viva: el motor la suelta y vuelve a decidir con la vela
+    siguiente (no se queda bloqueado esperando un ``Fill`` que nunca llegará)."""
+
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, state_path=path)
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(2, 8)}, config=cfg)
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+
+    def submit_fails(verdict: RiskVerdict, now: datetime) -> None:
+        raise ConnectionError("TWS caído antes de enviar")
+
+    broker.submit = submit_fails  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        w.engine.step(avail(2))
+    saved = load_state(path)
+    assert saved is not None and AAA in saved.pending
+    del broker.submit  # vuelve el submit real (el de la clase)
+
+    kill2 = FakeKillSwitch()
+    engine2 = Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=FakeRisk(kill2),
+        broker=broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    engine2.step(avail(3))
+    assert any("cancelada o rechazada" in n.message for n in w.journal.notes)
+    assert len(broker.submitted) == 1  # se decide de nuevo con la vela 3 y esta vez llega al broker
+    engine2.step(avail(4))
+    assert len(w.journal.fills) == 1 and AAA in engine2.stops
+    assert not any("orden manual" in n.message for n in w.journal.notes)
+
+
+class _RiskWithStateCheck(FakeRisk):
+    """FakeRisk que, como ``RiskEngine``, revisa el drawdown en cada paso (``check_state``)."""
+
+    def check_state(self, state: PortfolioState, now: datetime) -> None:
+        if state.drawdown >= self.max_dd - 1e-9:
+            self.kill_switch.activate("drawdown", now)
+
+
+def test_kill_switch_por_drawdown_salta_aunque_no_haya_propuestas() -> None:
+    """Con el drawdown en el máximo y ninguna señal nueva, el kill-switch se activa igual (y queda en el diario)."""
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=EngineConfig(lookback_bars=50, enforce_stops=False))
+    w.risk = _RiskWithStateCheck(w.kill)
+    w.engine.risk = w.risk
+    w.director.fraction = 0.05  # posición grande: la caída del 40 % deja la cuenta muy por debajo del pico
+    w.run()
+    assert len(w.journal.decisions) == 1  # solo la entrada: ninguna propuesta pasa por risk/ tras la caída
+    assert w.kill.active
+    assert any("kill-switch activado" in n.message for n in w.journal.notes)
+
+
+def test_kill_switch_por_drawdown_con_risk_engine_real_se_guarda_y_sobrevive_al_reinicio(tmp_path: Path) -> None:
+    """Revisión adversarial con ``RiskEngine`` y ``KillSwitch`` reales: la caída activa el kill-switch en el mismo
+    paso en que se ve (sin propuestas), el broker lo recibe en el acto y queda guardado en disco para el reinicio."""
+    from risk.kill_switch import KillSwitch
+    from risk.risk_engine import RiskEngine
+    from tests.helpers_risk import ZeroCosts, limits
+
+    path = tmp_path / "state.json"
+    cfg = EngineConfig(lookback_bars=50, enforce_stops=False, state_path=path)
+    kill = KillSwitch()
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=cfg, fraction=0.05)
+    w.engine.kill_switch = kill
+    w.engine.risk = RiskEngine(limits(risk_per_trade=0.05, max_exposure_per_asset=1.0), ZeroCosts(), kill)
+    w.engine.step(avail(2))
+    w.engine.step(avail(3))  # compra ejecutada
+    assert w.broker.qty.get(AAA, 0) > 0 and not kill.active
+    w.engine.step(avail(4))
+    w.engine.step(avail(5))  # el cierre de 60 se conoce aquí: drawdown ≈ 40 % sin ninguna propuesta
+    assert kill.active and "drawdown" in kill.reason
+    assert w.broker.kill  # el broker lo sabe ya en este paso, no en el siguiente configure
+    assert len(w.journal.decisions) == 1
+    saved = load_state(path)
+    assert saved is not None and saved.kill_switch["active"]
+    kill2 = KillSwitch()
+    Engine(
+        reader=w.reader,
+        universe=[AAA],
+        strategies=w.strategies,
+        director=w.director,
+        risk=RiskEngine(limits(risk_per_trade=0.05, max_exposure_per_asset=1.0), ZeroCosts(), kill2),
+        broker=w.broker,
+        journal=w.journal,
+        kill_switch=kill2,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=cfg,
+    )
+    assert kill2.active  # solo lo quita una persona
+
+
+def test_estado_con_equity_nan_para_el_motor_en_vez_de_esconder_el_drawdown() -> None:
+    """Revisión adversarial: ``max(0, nan)`` = 0, así que una equity NaN daría drawdown 0 y el kill-switch nunca
+    saltaría. El motor se para (y lo anota) en lugar de seguir operando a ciegas."""
+    w = World({AAA: [100.0] * 5})
+    orig_state = w.broker.state
+
+    def nan_state(now: datetime) -> PortfolioState:
+        return replace(orig_state(now), equity=float("nan"))
+
+    w.broker.state = nan_state  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="no finito"):
+        w.engine.step(avail(1))
+    assert any("no finito" in n.message for n in w.journal.notes)
+
+
+def test_capital_infinito_o_nan_desde_la_app_se_rechaza() -> None:
+    """Revisión adversarial: el capital también llega sin pasar por YAML (la app llama a ``set_allocated_capital``).
+    ``inf > 0`` es verdadero: sin comprobar que es finito, un capital infinito desactivaba los topes de exposición
+    sobre el capital asignado y quedaba guardado en disco."""
+    from backtest_and_sim.sim_broker import SimBroker
+
+    w = World({AAA: [100.0] * 5})
+    for bad in (float("inf"), float("nan"), -1.0):
+        with pytest.raises(ValueError):
+            w.engine.set_allocated_capital(bad, avail(0))
+    assert w.engine.allocated_capital == 10_000.0
+    sim = SimBroker(w.reader, FakeCosts(), initial_cash=1_000.0)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            sim.configure(allocated_capital=bad, kill_switch_active=False)
+        with pytest.raises(ValueError):
+            SimBroker(w.reader, FakeCosts(), initial_cash=bad)
+
+
+def test_reintentar_un_paso_que_fallo_vuelve_a_decidir_la_misma_vela() -> None:
+    """Revisión: si el director falla, la vela no queda como vista y el reintento con el mismo ``now`` decide."""
+    w = World({AAA: [100.0] * 6}, {day(3): Direction.LONG})
+    for i in range(3):
+        w.engine.step(avail(i))
+    real = w.director.propose
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("fallo transitorio")
+        return real(*args, **kwargs)
+
+    w.director.propose = flaky  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        w.engine.step(avail(3))
+    w.engine.step(avail(3))
+    assert len(w.journal.decisions) == 1
+    w.engine.step(avail(3))  # la vela ya está decidida: no se repite
+    assert len(w.journal.decisions) == 1
+
+
+def test_el_punto_de_equity_del_paso_en_que_salta_el_kill_switch_lo_marca() -> None:
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=EngineConfig(lookback_bars=50, enforce_stops=False))
+    w.risk = _RiskWithStateCheck(w.kill)
+    w.engine.risk = w.risk
+    w.director.fraction = 0.05
+    w.run()
+    activated = next(n.at for n in w.journal.notes if "kill-switch activado" in n.message)
+    assert all(p.kill_switch_active for p in w.journal.equity if p.at >= activated)
+
+
+def test_engine_config_rechaza_capital_infinito() -> None:
+    with pytest.raises(ValueError, match="finito"):
+        EngineConfig(allocated_capital=float("inf"))
