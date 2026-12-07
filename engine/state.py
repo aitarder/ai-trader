@@ -79,6 +79,7 @@ class EngineState:
     last_fills: list[Fill] = field(default_factory=list)
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
+    director: dict[str, Any] = field(default_factory=dict)  # memoria del director (salida por tiempo, S9)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +97,7 @@ class EngineState:
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
             "last_now": self.last_now.isoformat() if self.last_now else None,
+            "director": self.director,
         }
 
     @classmethod
@@ -114,6 +116,7 @@ class EngineState:
             last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
+            director=dict(data.get("director") or {}),
         )
 
 

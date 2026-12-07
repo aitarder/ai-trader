@@ -19,6 +19,7 @@ from data.corporate_actions import ActionKind, CorporateAction, MemoryCorporateA
 from data.store import BarStore, MemoryBackend, ParquetBackend, PointInTimeReader
 from engine.backtest import BacktestResult, PreloadedReader, main, run_backtest, suspicious_jumps
 from engine.clock import GuardedReader
+from portfolio.params import load_params
 from tests.helpers_engine import T0, make_bars, memory_reader, random_walk, stock
 
 UNIVERSE = [stock(s) for s in ("AAA", "BBB", "CCC", "DDD")]
@@ -76,6 +77,9 @@ def backtest(bars: list[Bar], source: MemoryCorporateActions | None = None) -> B
         capital=CAPITAL,
         costs=ZeroCosts(),
         actions=source,
+        # Sin salida por tiempo (S9): este escenario mide los splits con posiciones abiertas; cerrar antes por tiempo
+        # deja DDD fuera antes de su contrasplit y la compra posterior se redondea distinto (no es lo que se prueba).
+        director_params=replace(load_params(), time_exit_enabled=False),
     )
 
 

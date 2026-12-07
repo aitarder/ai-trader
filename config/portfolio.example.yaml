@@ -11,9 +11,46 @@ exit_threshold: 0.2      # con posición abierta: puntuación en contra más all
 # Grupos de estrategias correlacionadas: dentro de un grupo los votos se promedian y el grupo pesa
 # n / (1 + (n − 1)·rho). Una estrategia que no está en ningún grupo forma un grupo de 1 (peso 1).
 # trend_v1 y momentum_v1 siguen tendencias parecidas; rho PROVISIONAL hasta medirlo con datos.
+# Grupos de I4 (ρ = hipótesis hasta medirlos con votos históricos). Las estrategias que aún no existen no estorban:
+# un grupo del que no llega ninguna señal no pesa. seasonality_v1, earnings_v1 y pairs_v1 van solas.
 correlation_groups:
-  - strategies: [trend_v1, momentum_v1]
+  - strategies: [trend_v1, momentum_v1, tsmom_v1, breakout_v1, squeeze_v1]   # tendencia / ruptura
     rho: 0.5
+  - strategies: [mean_reversion_v1, panic_rebound_v1]                         # comprar lo sobrevendido
+    rho: 0.4
+
+# Director v2 (S9). DECISIÓN pendiente de Carlos y Sebastián: ¿un FLAT con confidence 0 es una abstención (no cuenta
+# en el denominador)? false = regla (1) de S2 tal cual (todo FLAT cuenta). Con true, las estrategias especialistas
+# (pánico, resultados, cambio de mes) pueden abrir aunque haya muchas otras fuera de su ámbito.
+abstain_zero_confidence: false
+
+# Salida por tiempo (I3 §7, I4 hallazgo 1): con posición abierta, al pasar el límite de velas desde la entrada y si
+# ninguna de las estrategias que la abrieron sigue votando a favor → FLAT. Límite = horizon_multiple × velas del
+# horizonte de la entrada (monte_carlo.horizons), o el de max_holding_bars si la estrategia lo tiene (el mayor de
+# las que abrieron). PROVISIONAL.
+time_exit:
+  enabled: true
+  horizon_multiple: 2
+  max_holding_bars:
+    seasonality_v1: 4
+    panic_rebound_v1: 10
+    earnings_v1: 20
+    breakout_v1: 10
+
+# Régimen de mercado (eventos "regimen" de events/regime.py, C13; ficha 12 de I4): LONG = risk-on, SHORT = risk-off,
+# FLAT = neutral. Multiplica el peso de cada estrategia en la votación y el base_risk. Sin evento (o más viejo que
+# max_age_days) → neutral. Multiplicadores PROVISIONALES: los sustituirá el ML.
+regime:
+  category: regimen
+  max_age_days: 10
+  risk_on:
+    base_risk_multiplier: 1.0
+    strategy_multipliers: {trend_v1: 1.25, momentum_v1: 1.25, tsmom_v1: 1.25, breakout_v1: 1.25,
+                           mean_reversion_v1: 0.75, panic_rebound_v1: 0.75}
+  risk_off:
+    base_risk_multiplier: 0.5
+    strategy_multipliers: {trend_v1: 0.75, momentum_v1: 0.75, tsmom_v1: 0.75, breakout_v1: 0.75,
+                           mean_reversion_v1: 1.25, panic_rebound_v1: 1.25}
 
 monte_carlo:
   seed: 42               # semilla fija: misma entrada → misma probabilidad (reproducible en backtest)

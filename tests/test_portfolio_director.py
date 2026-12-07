@@ -57,7 +57,10 @@ def test_example_config_loads_and_validates() -> None:
     p = load_params()
     assert p.min_probability == 0.55 and p.full_probability == 0.75 and p.base_risk == 0.005
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
-    assert p.correlation_groups == (CorrelationGroup(frozenset({"trend_v1", "momentum_v1"}), 0.5),)
+    assert p.correlation_groups == (
+        CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),
+        CorrelationGroup(frozenset({"mean_reversion_v1", "panic_rebound_v1"}), 0.4),
+    )
     assert (p.atr_period, p.atr_multiple, p.stop_min, p.stop_max) == (14, 2.0, 0.005, 0.30)
     assert p.max_bar_age_days == 5
     assert p.max_exposure == 0.20  # el max_exposure_per_asset de config/risk_limits
