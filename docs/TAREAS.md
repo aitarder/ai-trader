@@ -78,3 +78,52 @@ se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadi
 - Las fases de `docs/ARQUITECTURA.md` son la hoja de ruta del producto; el orden de trabajo es el de este archivo.
 - La rama `claude/project-thread-qrjchg` (otra versión de `data/` con pandas) **no se usa**; solo referencia para C3/I2.
 - Lo que no está en esta tabla no se hace sin que Carlos o Sebastián lo pidan.
+
+## Estado a 7 de diciembre (lo lee el Claude de cada uno al empezar)
+
+> Esta sección resume el estado; lo que manda sigue siendo `docs/hechos/<ID>.md` en `main`.
+
+- **Etapa 1 completa en `main`:** C1–C6 (Carlos) y S1–S5 (Sebastián). Entró con el PR #25 (integración de los
+  PR #15–#24) más los arreglos de la auditoría #26–#29 y #38–#40, #42. `main`: 974 tests, ruff y mypy en verde.
+- **Investigación en `main`:** I2, I3, I4, I5 y el cambio de orden de S6/S7 (#30).
+- **Pendiente de Merge, con conflictos (no fusionados a propósito):**
+  - **#31 I1** (costes IBKR): choca en `config/risk_limits.example.yaml` con la auditoría (que ya añadió
+    `commission_max_rate` y `quantity`). Hay que juntar los valores de I1 con esa estructura.
+  - **#32 S8** (costes por bolsa, de Sebastián): choca en `risk/costs.py`, `sim_broker.py`, `director.py` y la
+    config. Al resolverlo: conservar la comprobación de costes finitos de #39 y unificar el tope de comisión 0
+    (#25 = sin tope; #32 = comisión 0).
+  - **#37** (bloques nuevos de la Etapa 2b, C7–C22 y S9–S13): sale de la rama de I1; se fusiona tras #31.
+  - **#41** (revisión IBKR/motor): choca en `engine/runner.py` con #42, que arregló lo mismo (ejecuciones
+    parciales) de otra forma. Hay que rehacerlo sobre `main`.
+- **Carlos, tu siguiente paso:** según esta tabla solo te queda **I1** (terminado, falta resolver el conflicto de
+  #31 y fusionar). Cuando entre #37, siguen tus bloques de la Etapa 2b.
+- **Sebastián:** S8 (#32) y luego S6/S7 (la interfaz va al final, ver #30).
+
+### Para Carlos (revisa tú, ya están en `main`)
+
+Los PR #38 (datos, estrategias, eventos) y #40 (validation) pedían tu aprobación y se fusionaron con la de
+Sebastián. Si algo no te convence, abre un PR que lo cambie. Puntos que dejaron sin tocar para que decidas:
+
+- **Momentum mezcla velas horarias de cripto con diarias de bolsa:** `lookback`/`skip` cuentan velas, no tiempo.
+- **Momentum con un activo de datos viejos** (ingesta parada, deslistado): sus últimas velas cubren otro
+  periodo y se comparan igual. Va con lo anterior: medir en tiempo, o descartar activos con el último cierre
+  demasiado antiguo.
+- **Velas con volumen 0 se ejecutan en el simulador** (no hubo negociación real).
+- **VIX: la histéresis se limita a `lookback_bars` (260):** si el VIX pasa más de un año entre 22 y 25 tras un
+  episodio, el episodio se pierde. Muy improbable.
+- **Validation (#40):** el Monte Carlo de drawdowns mide solo al cierre de cada operación y sobre capital fijo
+  (puede salir menor que el real); con parámetros enteros pequeños el ±20 % se sale del rango; `cpcv_check` no
+  comprueba que N y k coincidan con la config.
+
+### Decisiones abiertas de Carlos y Sebastián (no las decide ningún Claude)
+
+- **Kill-switch:** ¿solo bloquea entradas o también cierra las posiciones abiertas? ¿Un estado no válido (equity
+  NaN) lo activa? Hoy solo bloquea entradas.
+- **Tipo de stop:** fijo, trailing u orden de stop colocada en el broker (hoy el motor lo comprueba al cierre).
+- **¿El tamaño de posición descuenta los costes?** (y el director aún no tiene en cuenta los topes de exposición
+  y efectivo de `risk/` al estimar costes).
+- **Splits y dividendos en IBKR:** cómo tratarlos en real (en simulación ya se aplican, C3). Relacionado: con
+  `step` > 1 un split pasa a efectivo lo que no llega al paso; y el stop de un corto con un split publicado tarde.
+- **Vela del viernes en paper/real (#42):** el filtro de "vela publicada demasiado tarde" (`engine/runner.py`)
+  descarta la vela del viernes si el paso corre el sábado o el lunes antes de la apertura. Opciones: medir el
+  retraso de publicación, o filtrar solo si la siguiente apertura ya pasó (necesita calendario de sesiones).

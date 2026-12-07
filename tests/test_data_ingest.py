@@ -96,3 +96,48 @@ def test_build_source_parses_specs() -> None:
     assert isinstance(build_source("csv:x.csv", config), CsvSource)
     with pytest.raises(ValueError):
         build_source("bloomberg", config)
+
+
+def test_ingest_does_not_store_a_provisional_close() -> None:
+    """VIX: se fecha a las 16:00 NY pero el cierre oficial es a las 16:15. Una descarga a las 16:05 trae un valor
+    provisional; si se guardara, el almacén (solo añadir) nunca lo corregiría. Se espera al available_at."""
+    vix = Instrument("^VIX", AssetClass.INDEX)
+    close_ts = datetime(2026, 1, 15, 21, 0, tzinfo=UTC)  # 16:00 EST
+    provisional = 30.0
+    final = 32.5
+
+    class VixSource:
+        name = "fake"
+
+        def __init__(self, last_close: float) -> None:
+            self.last_close = last_close
+
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            prev = RawBar(close_ts - timedelta(days=1), 20, 20, 20, 20, 0)
+            c = self.last_close
+            return [prev, RawBar(close_ts, c, c, c, c, 0)]
+
+    config = load_data_config(EXAMPLE_CONFIG)
+    store = BarStore(MemoryBackend())
+    early = ingest(
+        VixSource(provisional),
+        vix,
+        close_ts - timedelta(days=2),
+        close_ts,
+        store,
+        config,
+        retrieved_at=close_ts + timedelta(minutes=5),
+    )
+    assert early.cleaning.dropped_unclosed == 1 and early.write.added == 1
+    later = ingest(
+        VixSource(final),
+        vix,
+        close_ts - timedelta(days=2),
+        close_ts,
+        store,
+        config,
+        retrieved_at=close_ts + config.delay_for(AssetClass.INDEX),
+    )
+    assert later.write.added == 1 and later.write.conflicts == 0
+    bars = PointInTimeReader(store).latest(vix, as_of=close_ts + timedelta(days=1), count=5)
+    assert [b.close for b in bars] == [20, final]

@@ -33,19 +33,17 @@ class CsvSource:
                 raise ValueError(f"{self._path}: faltan columnas {missing}")
             out: list[RawBar] = []
             for line_no, row in enumerate(reader, start=2):
-                ts = datetime.fromisoformat(row["timestamp"])
+                try:
+                    ts = datetime.fromisoformat((row["timestamp"] or "").strip())
+                except ValueError as exc:
+                    raise ValueError(f"{self._path}:{line_no}: timestamp no válido ({exc})") from exc
                 if ts.tzinfo is None:
                     raise ValueError(f"{self._path}:{line_no}: timestamp sin zona horaria")
                 if not start <= ts <= end:
                     continue
-                out.append(
-                    RawBar(
-                        timestamp=ts,
-                        open=float(row["open"]),
-                        high=float(row["high"]),
-                        low=float(row["low"]),
-                        close=float(row["close"]),
-                        volume=float(row["volume"]),
-                    )
-                )
+                try:
+                    values = [float((row[c] or "").strip()) for c in REQUIRED_COLUMNS[1:]]
+                except ValueError as exc:  # celda vacía o texto: decir en qué línea, no solo "could not convert"
+                    raise ValueError(f"{self._path}:{line_no}: valor no numérico ({exc})") from exc
+                out.append(RawBar(ts, *values))
         return out

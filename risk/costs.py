@@ -6,12 +6,16 @@ Lo usan ``risk/`` (``RiskVerdict.estimated_costs``), ``portfolio/`` y el simulad
 Fórmula para ``|quantity|`` unidades a ``price``:
     comisión = max(commission_min, commission_per_unit × |q|)   (acciones, ETF, futuros)
              o max(commission_min, commission_rate × |q| × price) (cripto, forex, índices)
+    y, si ``commission_max_rate`` > 0, como mucho commission_max_rate × |q| × price (IBKR Pro Fixed en
+    acciones de EE. UU.: máximo 1 % del valor de la orden; importa con órdenes pequeñas, donde el mínimo de
+    1 USD sería más del 1 %)
     spread + slippage = |q| × price × (half_spread + slippage)
 Con cantidad 0 no hay operación y el coste es 0.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -20,12 +24,19 @@ from core.config import load_config
 from core.contracts import AssetClass, Instrument
 from risk.limits import CONFIG_NAME
 
-_KNOWN_KEYS = {"commission_per_unit", "commission_rate", "commission_min", "half_spread", "slippage"}
+_KNOWN_KEYS = {
+    "commission_per_unit",
+    "commission_rate",
+    "commission_min",
+    "commission_max_rate",
+    "half_spread",
+    "slippage",
+}
 
 
 def _non_negative(data: Mapping[str, Any], key: str, where: str) -> float:
     value = data.get(key, 0.0)
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not (math.isfinite(value) and value >= 0):
         raise ValueError(f"costs.{where}.{key} debe ser un número >= 0, recibido {value!r}")
     return float(value)
 
@@ -37,6 +48,7 @@ class CostParams:
     commission_per_unit: float = 0.0
     commission_rate: float = 0.0
     commission_min: float = 0.0
+    commission_max_rate: float = 0.0  # tope de la comisión como fracción del valor (0 = sin tope)
     half_spread: float = 0.0
     slippage: float = 0.0
 
@@ -88,12 +100,16 @@ class CostModel:
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
         """Coste total (comisión + spread + slippage) para ``|quantity|`` unidades a ``price``."""
-        if price <= 0:
-            raise ValueError("el precio debe ser positivo")
+        if not (math.isfinite(price) and price > 0):
+            raise ValueError(f"el precio debe ser positivo y finito, recibido {price}")
+        if not math.isfinite(quantity):
+            raise ValueError(f"la cantidad debe ser finita, recibido {quantity}")
         units = abs(quantity)
         if units == 0:
             return 0.0
         p = self.params_for(instrument)
         notional = units * price
         commission = max(p.commission_min, p.commission_per_unit * units + p.commission_rate * notional)
+        if p.commission_max_rate > 0:
+            commission = min(commission, p.commission_max_rate * notional)
         return commission + notional * (p.half_spread + p.slippage)
