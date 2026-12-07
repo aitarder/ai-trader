@@ -26,3 +26,15 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+panic_rebound_v1:        # PROVISIONAL (Ficha 9 de I4): comprar el índice tras un pico de miedo del VIX
+  rank_window: 500       # velas del VIX para calcular su percentil móvil
+  enter_pct: 0.90        # percentil del VIX para entrar (0,85-0,95)
+  full_pct: 0.99         # percentil con el que strength llega a 1
+  exit_pct: 0.60         # mientras el percentil siga >= esto, se mantiene
+  spike_window: 10       # velas anteriores para la media del VIX
+  spike_ratio: 1.15      # VIX >= ratio x su media = subida rápida
+  hold_bars: 10          # máximo de velas en posición desde la última entrada (5-20)
+  trend_ma: 200          # media del índice para detectar mercado bajista prolongado
+  bear_bars: 60          # velas seguidas bajo esa media para bajar la confianza a 0,25
+  max_staleness_days: 5  # si el último cierre del VIX es más antiguo, abstención
