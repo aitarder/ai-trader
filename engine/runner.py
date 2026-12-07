@@ -59,6 +59,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
+from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
 from engine.clock import GuardedReader, require_utc
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
@@ -202,7 +203,11 @@ class Engine:
         config: EngineConfig | None = None,
         event_sources: Sequence[EventSource] = (),
         other_readers: Sequence[GuardedReader] = (),
+        corporate_actions: CorporateActionSource | None = None,
     ) -> None:
+        """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
+        dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
+        activo no opera ese día. En backtest el simulador ya aplica las acciones: no se pasa."""
         if mode not in MODES:
             raise ValueError(f"mode debe ser uno de {MODES}, recibido {mode!r}")
         if not universe:
@@ -235,6 +240,7 @@ class Engine:
         self.mode = mode
         self.event_sources = tuple(event_sources)
         self.other_readers = tuple(other_readers)
+        self.corporate_actions = corporate_actions
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
@@ -337,6 +343,7 @@ class Engine:
         if invalid:
             return self._halt_invalid_state(state, fills, invalid, now)
         self._check_state(state, now)
+        self._apply_corporate_actions(state, now)
         if isinstance(self.risk, ChecksState):
             self.risk.check_state(state, now)
             if self.kill_switch.active and not kill_active:
@@ -376,6 +383,7 @@ class Engine:
             self._apply_kill_switch(now)
 
         self._state.last_now = now
+        self._state.known_positions = {p.instrument: (p.quantity, p.avg_price) for p in positions.values()}
         self._save()
         return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
 
@@ -480,6 +488,8 @@ class Engine:
         for instrument, position in positions.items():
             if instrument in self._state.pending or instrument in alive:
                 continue
+            if self._is_blocked_by_actions(instrument, now):
+                continue
             bars = self.reader.latest(instrument, as_of=now, count=1)
             price = bars[-1].close if bars else position.last_price
             if not (math.isfinite(price) and price > 0):
@@ -497,6 +507,77 @@ class Engine:
             )
             records.append(self._evaluate_and_submit(instrument, proposal, price, projected, positions, now))
         return records
+    def _apply_corporate_actions(self, state: PortfolioState, now: datetime) -> None:
+        """S17 (decisión #31): splits y dividendos nuevos desde el paso anterior.
+
+        Ajusta las órdenes pendientes (cantidad × ratio, precio ÷ ratio; los stops son una distancia relativa al
+        precio medio del broker y no cambian) y cuadra la posición con la que devuelve el broker: debe ser la del
+        paso anterior × el ratio (y el precio medio ÷ el ratio). Si no cuadra, el activo no opera el resto del día
+        y queda un aviso en el diario (el broker puede no haber ajustado aún, o el dato ser erróneo).
+        """
+        today = now.date().isoformat()
+        self._state.action_blocked = {i: d for i, d in self._state.action_blocked.items() if d == today}
+        if self.corporate_actions is None:
+            return
+        after = self._state.actions_checked_at or self._state.last_now
+        self._state.actions_checked_at = now
+        if after is None:
+            return
+        held = {p.instrument: p for p in state.positions if p.quantity != 0}
+        for instrument in self.universe:
+            actions = newly_applicable(self.corporate_actions, instrument, after=after, as_of=now)
+            if not actions:
+                continue
+            ratio = 1.0
+            for action in actions:
+                if action.kind is ActionKind.SPLIT:
+                    ratio *= action.value
+            detail = ", ".join(f"{a.kind.value} {a.value:g}" for a in actions)
+            if ratio == 1.0:
+                message = f"acción corporativa ({detail}): sin ajuste de cantidades"
+                self.journal.record_note(Note(now, message, instrument), self.mode)
+                continue
+            for book in (self._state.pending, self._state.released):
+                order = book.get(instrument)
+                if order is not None:
+                    book[instrument] = replace(
+                        order,
+                        quantity=order.quantity * ratio,
+                        price=order.price / ratio,
+                        base_quantity=None if order.base_quantity is None else order.base_quantity * ratio,
+                    )
+            problem = self._split_mismatch(held.get(instrument), self._state.known_positions.get(instrument), ratio)
+            if problem is None:
+                self.journal.record_note(
+                    Note(now, f"split ({detail}) aplicado: la posición cuadra con el broker", instrument), self.mode
+                )
+            else:
+                self._state.action_blocked[instrument] = today
+                self.journal.record_note(
+                    Note(now, f"AVISO split ({detail}): {problem}; {instrument.symbol} no opera hoy", instrument),
+                    self.mode,
+                )
+        self._save()
+
+    @staticmethod
+    def _split_mismatch(position: Position | None, before: tuple[float, float] | None, ratio: float) -> str | None:
+        """None si la posición del broker es la anterior × ``ratio``; si no, el motivo del descuadre."""
+        had = before is not None and before[0] != 0
+        if position is None:
+            return None if not had else "el broker ya no devuelve la posición que había"
+        if before is None or not had:
+            return "el broker tiene una posición que el motor no conocía antes del split (no se puede cuadrar)"
+        expected = before[0] * ratio
+        tolerance = max(1e-6 * abs(expected), 1.0 if ratio < 1 else 1e-9)  # contra-split: fracciones en efectivo
+        if abs(position.quantity - expected) > tolerance:
+            return f"el broker devuelve {position.quantity:g} unidades y se esperaban {expected:g}"
+        expected_avg = before[1] / ratio
+        if expected_avg > 0 and abs(position.avg_price - expected_avg) > 0.01 * expected_avg:
+            return f"el broker devuelve precio medio {position.avg_price:g} y se esperaba {expected_avg:g}"
+        return None
+
+    def _is_blocked_by_actions(self, instrument: Instrument, now: datetime) -> bool:
+        return self._state.action_blocked.get(instrument) == now.date().isoformat()
 
     def _apply_kill_switch(self, now: datetime) -> None:
         """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
@@ -587,6 +668,8 @@ class Engine:
         alive: frozenset[Instrument] = frozenset(),
     ) -> DecisionRecord | None:
         """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
+        if self._is_blocked_by_actions(instrument, now):
+            return None  # split que no cuadra con el broker: hoy no se opera (ni stops) en este activo
         bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
         if not bars:
             return None
