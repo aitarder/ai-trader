@@ -27,3 +27,36 @@ Probar: `python -m pytest tests/test_validation_*.py`.
 
 Probar: `python -m pytest tests/test_validation_cpcv.py tests/test_validation_trial_registry.py
 tests/test_validation_robustness.py tests/test_validation_advanced.py`.
+
+## Validar todas las estrategias con datos reales (bloque V1)
+
+Un solo comando que descarga datos gratis (decisión #25) y pasa cada estrategia por `validation/`: walk-forward con
+purga, CPCV, PBO, Sharpe deflactado con el registro de pruebas y robustez con la rejilla de I3, con los costes de
+`risk/costs.py`. El informe sale en `reports/validacion_<fecha>.md` (una línea por estrategia: PASA / NO PASA, Sharpe
+neto, operaciones, drawdown y motivo). El tramo fuera de muestra de `config/data` no se lee nunca.
+
+En PowerShell, dentro de la carpeta del repo (una sola vez):
+
+```powershell
+pip install -e ".[dev,data,sources]"
+```
+
+Después:
+
+```powershell
+python -m tools.validar_todo --estrategias trend_v1 --rapido --descargar   # prueba corta (descarga + 1 estrategia)
+python -m tools.validar_todo --descargar                                   # todo (puede tardar HORAS: déjalo de noche)
+python -m tools.validar_todo                                               # repetir sin volver a descargar
+python -m tools.validar_todo --solo-descargar                              # solo bajar datos
+```
+
+- Universo: `config/validation_universe.example.yaml` (ETF grandes, `^GSPC`, BTC y ETH, y el VIX solo como lectura).
+  Cópialo a `config/validation_universe.yaml` para cambiarlo. Si una descarga falla, el resto sigue y se avisa.
+- `--parametros i3` (por defecto) valida los valores "a validar" de I3; `--parametros actuales` los de `config/strategies`.
+  `--meseta-amplia` añade a la rejilla los valores sueltos de I3. `--rapido` usa menos variantes (solo para probar).
+- `--stops fijo trailing`: compara los dos tipos de stop. Hoy `EngineConfig` solo tiene stop fijo, así que el informe
+  dice "trailing: no disponible"; cuando el motor lo admita (campo `trailing_stop` o `stop_type`) se activará solo.
+- `earnings_v1` sale como OMITIDA: necesita el calendario de resultados (Finnhub), que no hay gratis para este universo.
+- Cada ejecución añade sus variantes al registro de pruebas (`var/validation/trials.jsonl`): repetir la validación
+  endurece el Sharpe deflactado a propósito.
+- Probar sin red: `python -m pytest tests/test_tools_validar_todo.py`.
