@@ -26,6 +26,7 @@ from core.contracts import (
     RiskDecision,
     RiskVerdict,
     Signal,
+    StopKind,
     TradeProposal,
 )
 from core.interfaces import BarReader
@@ -199,8 +200,11 @@ class FakeSimBroker:
 class FakeDirector:
     """Mayoría simple de votos; cierra con FLAT si la mayoría se vuelve en contra. Lee precios del lector."""
 
-    def __init__(self, reader: BarReader, *, fraction: float = 0.005, stop: float = 0.05) -> None:
+    def __init__(
+        self, reader: BarReader, *, fraction: float = 0.005, stop: float = 0.05, stop_kind: StopKind = StopKind.FIXED
+    ) -> None:
         self.reader = reader
+        self.stop_kind = stop_kind
         self.fraction = fraction
         self.stop = stop
         self.calls: list[tuple[Instrument, datetime, PortfolioState]] = []
@@ -243,6 +247,7 @@ class FakeDirector:
             stop_distance=0.0 if direction is Direction.FLAT else self.stop,
             contributing_signals=tuple(signals),
             reason=reason,
+            stop_kind=self.stop_kind,
         )
 
 

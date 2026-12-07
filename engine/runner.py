@@ -28,8 +28,10 @@ Decisiones de diseño (ver el PR de S5):
   (el broker hace lo mismo en ``configure``) y los FLAT siguen.
 - Riesgo y director ven un estado **proyectado**: las órdenes aprobadas en este mismo paso (o aún pendientes)
   cuentan ya como posición. Sin esto, dos compras en el mismo paso podrían saltarse ``max_gross_exposure``.
-- Stop por cierre: el tamaño de ``risk/`` supone que el stop salta; el motor lo hace cumplir proponiendo FLAT
-  (que también pasa por ``risk/``) y se ejecuta en la apertura siguiente, con su gap.
+- Stop (decisión #29): el broker lleva el stop VIVO de cada posición (``stop_kind`` de la propuesta: fijo o trailing) y
+  lo ejecuta dentro de la vela; su ``Fill`` llega por ``fills`` y el motor solo lo anota. Además el motor lo
+  comprueba como respaldo (por cierre): si el cierre lo cruza, propone FLAT (que también pasa por ``risk/``) y se
+  ejecuta en la apertura siguiente, con su gap. Con la posición ya cerrada por el broker no propone nada.
 - Todo error de un módulo se propaga: un backtest con un fallo silencioso es peor que uno que se para.
 """
 

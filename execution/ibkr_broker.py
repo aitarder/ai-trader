@@ -641,8 +641,12 @@ class IbkrBroker:
                     del ledger.stop_specs[key]
                     self._save()
                 continue
-            if key in ledger.pending_flats:
-                continue  # se va a cerrar: el stop se cancela y no se repone
+            if key in ledger.pending_flats or any(o.is_exit for o in alive):
+                # Se va a cerrar (o el cierre ya está en IBKR): el stop no se repone y, si queda alguno vivo,
+                # se cancela (un stop que sobrevive al cierre podría abrir una posición contraria).
+                for order in protective:
+                    self._request_cancel(order, "cierre en curso")
+                continue
             action = OrderAction.SELL if position.quantity > 0 else OrderAction.BUY
             quantity = abs(position.quantity)
             current = [

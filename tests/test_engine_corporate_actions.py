@@ -76,7 +76,7 @@ def backtest(bars: list[Bar], source: MemoryCorporateActions | None = None) -> B
         end=END,
         capital=CAPITAL,
         costs=ZeroCosts(),
-        broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
+        broker_stops=False,  # aquí se miden los splits (con stop vivo: test_backtest_and_sim_stops)
         actions=source,
         # Sin salida por tiempo (S9): este escenario mide los splits con posiciones abiertas; cerrar antes por tiempo
         # deja DDD fuera antes de su contrasplit y la compra posterior se redondea distinto (no es lo que se prueba).
@@ -211,7 +211,7 @@ def test_adjusted_broker_reader_is_refused() -> None:
             end=END,
             capital=CAPITAL,
             costs=ZeroCosts(),
-            broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
+            broker_stops=False,  # aquí se miden los splits (con stop vivo: test_backtest_and_sim_stops)
             broker_reader=PointInTimeReader(store, adjusted=True, actions=actions()),
         )
 
@@ -252,7 +252,7 @@ def test_other_market_publishing_between_ex_date_and_next_bar() -> None:
             end=END,
             capital=CAPITAL,
             costs=ZeroCosts(),
-            broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
+            broker_stops=False,  # aquí se miden los splits (con stop vivo: test_backtest_and_sim_stops)
             actions=source,
         )
 

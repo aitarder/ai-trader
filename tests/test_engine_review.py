@@ -15,6 +15,7 @@ from core.contracts import (
     PortfolioState,
     RiskDecision,
     RiskVerdict,
+    StopKind,
     TradeProposal,
 )
 from engine.clock import GuardedReader
@@ -47,6 +48,7 @@ def sim_world(
     *,
     stop: float = 0.05,
     broker_stops: bool = False,
+    stop_kind: StopKind = StopKind.FIXED,
 ) -> tuple[Engine, SimBroker, MemoryJournal]:
     """``broker_stops=False``: prueba el respaldo del motor (el stop del broker tiene sus propios tests)."""
     reader = GuardedReader(memory_reader(bars))
@@ -57,7 +59,7 @@ def sim_world(
         reader=reader,
         universe=universe,
         strategies=[ScriptedStrategy("s1", script)],
-        director=FakeDirector(reader, stop=stop),
+        director=FakeDirector(reader, stop=stop, stop_kind=stop_kind),
         risk=FakeRisk(kill),
         broker=broker,
         journal=journal,
