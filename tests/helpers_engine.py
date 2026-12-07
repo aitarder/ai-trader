@@ -26,6 +26,7 @@ from core.contracts import (
     RiskDecision,
     RiskVerdict,
     Signal,
+    StopKind,
     TradeProposal,
 )
 from core.interfaces import BarReader
@@ -90,6 +91,11 @@ class FakeKillSwitch:
         self._active = False
         self._reason = ""
         self._at: datetime | None = None
+        self._invalid = False
+
+    @property
+    def invalid_state(self) -> bool:
+        return self._active and self._invalid
 
     @property
     def active(self) -> bool:
@@ -99,18 +105,21 @@ class FakeKillSwitch:
     def reason(self) -> str:
         return self._reason
 
-    def activate(self, reason: str, now: datetime) -> None:
+    def activate(self, reason: str, now: datetime, *, invalid_state: bool = False) -> None:
         if not self._active:
             self._active, self._reason, self._at = True, reason, now
+            self._invalid = invalid_state
 
     def deactivate(self) -> None:
         self._active, self._reason, self._at = False, "", None
+        self._invalid = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "active": self._active,
             "reason": self._reason,
             "activated_at": self._at.isoformat() if self._at else None,
+            "invalid_state": self._invalid,
         }
 
 
@@ -199,8 +208,11 @@ class FakeSimBroker:
 class FakeDirector:
     """Mayoría simple de votos; cierra con FLAT si la mayoría se vuelve en contra. Lee precios del lector."""
 
-    def __init__(self, reader: BarReader, *, fraction: float = 0.005, stop: float = 0.05) -> None:
+    def __init__(
+        self, reader: BarReader, *, fraction: float = 0.005, stop: float = 0.05, stop_kind: StopKind = StopKind.FIXED
+    ) -> None:
         self.reader = reader
+        self.stop_kind = stop_kind
         self.fraction = fraction
         self.stop = stop
         self.calls: list[tuple[Instrument, datetime, PortfolioState]] = []
@@ -243,6 +255,7 @@ class FakeDirector:
             stop_distance=0.0 if direction is Direction.FLAT else self.stop,
             contributing_signals=tuple(signals),
             reason=reason,
+            stop_kind=self.stop_kind,
         )
 
 

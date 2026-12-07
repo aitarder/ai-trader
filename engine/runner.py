@@ -20,7 +20,8 @@ Orden de un paso ``step(now)`` (fijo, ver ``docs/TAREAS.md`` S5):
 
 Decisiones de diseño (ver el PR de S5):
 - Solo se decide sobre velas nuevas: la misma vela no genera dos órdenes (ni tras reiniciar). Si una vela se
-  publica tan tarde que ya ha pasado otro periodo entero desde su cierre, no se decide sobre ella (se ejecutaría
+  publica tan tarde que la siguiente ya ha abierto (con calendario de sesiones, decisión #32: la siguiente sesión de
+  su mercado; sin él, ha pasado otro periodo entero desde su cierre), no se decide sobre ella (se ejecutaría
   a un precio anterior a la decisión). Retraso normal (minutos en cripto) se acepta: la decisión no ve nada de
   ese hueco, así que el error de precio no tiene sesgo.
 - Un activo con orden pendiente no recibe otra (evita duplicados si el broker tarda en ejecutar). La orden no se
@@ -28,8 +29,10 @@ Decisiones de diseño (ver el PR de S5):
   (el broker hace lo mismo en ``configure``) y los FLAT siguen.
 - Riesgo y director ven un estado **proyectado**: las órdenes aprobadas en este mismo paso (o aún pendientes)
   cuentan ya como posición. Sin esto, dos compras en el mismo paso podrían saltarse ``max_gross_exposure``.
-- Stop por cierre: el tamaño de ``risk/`` supone que el stop salta; el motor lo hace cumplir proponiendo FLAT
-  (que también pasa por ``risk/``) y se ejecuta en la apertura siguiente, con su gap.
+- Stop (decisión #29): el broker lleva el stop VIVO de cada posición (``stop_kind`` de la propuesta: fijo o trailing) y
+  lo ejecuta dentro de la vela; su ``Fill`` llega por ``fills`` y el motor solo lo anota. Además el motor lo
+  comprueba como respaldo (por cierre): si el cierre lo cruza, propone FLAT (que también pasa por ``risk/``) y se
+  ejecuta en la apertura siguiente, con su gap. Con la posición ya cerrada por el broker no propone nada.
 - Todo error de un módulo se propaga: un backtest con un fallo silencioso es peor que uno que se para.
 """
 
@@ -44,6 +47,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from core.config import load_config
 from core.contracts import (
+    AssetClass,
     Bar,
     DecisionRecord,
     Direction,
@@ -59,6 +63,8 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
+from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
+from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
@@ -105,11 +111,17 @@ class KillSwitchLike(Protocol):
     @property
     def reason(self) -> str: ...
 
-    def activate(self, reason: str, now: datetime) -> None: ...
+    @property
+    def invalid_state(self) -> bool: ...
+
+    def activate(self, reason: str, now: datetime, *, invalid_state: bool = False) -> None: ...
 
     def deactivate(self) -> None: ...
 
     def to_dict(self) -> dict[str, Any]: ...
+
+
+_SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # mercados con sesión diaria
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +193,9 @@ class Engine:
     ``kill_switch`` es el mismo objeto que usa el ``RiskEngine``. ``other_readers``: otros lectores vigilados a
     los que el motor también marca el reloj (p. ej. el lector SIN ajustar del broker, que debe ejecutar a precios
     reales mientras las estrategias leen precios ajustados por splits/dividendos).
+    ``sessions`` (decisión #32): calendario de sesiones (``data.sessions``). Con él, una vela diaria de acciones, ETF
+    o índices solo se descarta por "tardía" si la siguiente sesión de su mercado ya abrió; sin él (o sin hora de
+    apertura, o con velas que no son de cierre de sesión, o cripto y forex), vale la regla por periodos.
     """
 
     def __init__(
@@ -199,7 +214,12 @@ class Engine:
         config: EngineConfig | None = None,
         event_sources: Sequence[EventSource] = (),
         other_readers: Sequence[GuardedReader] = (),
+        corporate_actions: CorporateActionSource | None = None,
+        sessions: SessionCalendar | None = None,
     ) -> None:
+        """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
+        dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
+        activo no opera ese día. En backtest el simulador ya aplica las acciones: no se pasa."""
         if mode not in MODES:
             raise ValueError(f"mode debe ser uno de {MODES}, recibido {mode!r}")
         if not universe:
@@ -232,6 +252,8 @@ class Engine:
         self.mode = mode
         self.event_sources = tuple(event_sources)
         self.other_readers = tuple(other_readers)
+        self.corporate_actions = corporate_actions
+        self.sessions = sessions
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
@@ -251,7 +273,11 @@ class Engine:
                 at = parse_dt(raw) if isinstance(raw, str) else None
                 if at is None:
                     raise ValueError("estado guardado: kill-switch activo sin 'activated_at'")
-                kill_switch.activate(str(restored.get("reason") or "restaurado tras reinicio"), at)
+                kill_switch.activate(
+                    str(restored.get("reason") or "restaurado tras reinicio"),
+                    at,
+                    invalid_state=bool(restored.get("invalid_state", False)),
+                )
 
     # ------------------------------------------------------------------------------------------ controles
 
@@ -278,7 +304,7 @@ class Engine:
         self._save()
 
     def activate_kill_switch(self, reason: str, now: datetime) -> None:
-        """Botón de parada: bloquea toda entrada nueva (los cierres siguen permitidos)."""
+        """Botón de parada: bloquea toda entrada nueva y, en el siguiente paso, cierra todas las posiciones (#28)."""
         self.kill_switch.activate(reason, now)
         self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
         self._apply_kill_switch(now)
@@ -326,7 +352,11 @@ class Engine:
         if kill_active:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
+        invalid = _non_finite_fields(state)
+        if invalid:
+            return self._halt_invalid_state(state, fills, invalid, now)
         self._check_state(state, now)
+        self._apply_corporate_actions(state, now)
         if isinstance(self.risk, ChecksState):
             self.risk.check_state(state, now)
             if self.kill_switch.active and not kill_active:
@@ -346,6 +376,10 @@ class Engine:
 
         projected = self._project(state, self._state.pending)
         decisions: list[DecisionRecord] = []
+        if self.kill_switch.active and not self.kill_switch.invalid_state:
+            # Decisión #28: kill-switch activo (y estado válido) → cerrar TODAS las posiciones con órdenes normales.
+            decisions.extend(self._close_all(now, positions, projected, alive))
+            projected = self._project(state, self._state.pending)
         for instrument in self.universe:
             record = self._decide(instrument, now, positions, projected, events, alive)
             if record is None:
@@ -362,6 +396,7 @@ class Engine:
             self._apply_kill_switch(now)
 
         self._state.last_now = now
+        self._state.known_positions = {p.instrument: (p.quantity, p.avg_price) for p in positions.values()}
         self._save()
         return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
 
@@ -397,13 +432,30 @@ class Engine:
                 # Ejecución parcial: el broker aún tiene la orden viva (o un Fill suyo por entregar). La pendiente
                 # sigue (el resto no debe consumir otra orden) y una entrada guarda ya su stop.
                 if pending.direction is not Direction.FLAT:
-                    self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    self._state.stops[fill.instrument] = StopInfo(
+                        pending.direction, pending.stop_distance, pending.stop_kind
+                    )
                 continue
             self._state.pending.pop(fill.instrument, None)
             if pending is None:
+                held_stop = self._state.stops.get(fill.instrument)
+                if held_stop is not None and (fill.quantity > 0) != (held_stop.direction is Direction.LONG):
+                    # El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor.
+                    del self._state.stops[fill.instrument]
+                    self.journal.record_note(
+                        Note(
+                            now,
+                            f"stop {held_stop.kind.value} ejecutado en el broker: {fill.quantity:+g} a {fill.price:g}",
+                            fill.instrument,
+                        ),
+                        self.mode,
+                    )
+                    continue
                 released = self._state.released.pop(fill.instrument, None)
                 if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
-                    self._state.stops[fill.instrument] = StopInfo(released.direction, released.stop_distance)
+                    self._state.stops[fill.instrument] = StopInfo(
+                        released.direction, released.stop_distance, released.stop_kind
+                    )
                     self.journal.record_note(
                         Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
                         self.mode,
@@ -417,7 +469,9 @@ class Engine:
             if pending.direction is Direction.FLAT:
                 self._state.stops.pop(fill.instrument, None)
             else:
-                self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+                self._state.stops[fill.instrument] = StopInfo(
+                    pending.direction, pending.stop_distance, pending.stop_kind
+                )
         if delivered:
             # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
             # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
@@ -428,18 +482,135 @@ class Engine:
         return fills
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
-        numbers = (state.cash, state.equity, state.peak_equity, state.day_start_equity)
-        if not all(math.isfinite(v) for v in numbers):
-            # ``PortfolioState.drawdown`` con equity NaN da 0 (``max(0, nan)``): el kill-switch no saltaría nunca.
-            raise RuntimeError(
-                f"el broker devolvió un estado no finito (cash, equity, pico, inicio de día) = {numbers}"
-            )
         if state.as_of > now:
             raise LookAheadError(f"el broker devolvió un estado futuro ({state.as_of.isoformat()})")
         if abs(state.allocated_capital - self._state.allocated_capital) > CAPITAL_TOLERANCE:
             raise RuntimeError(
                 f"el broker no aplicó el capital asignado: {state.allocated_capital} != {self._state.allocated_capital}"
             )
+
+    def _halt_invalid_state(
+        self, state: PortfolioState, fills: tuple[Fill, ...], invalid: Sequence[str], now: datetime
+    ) -> StepResult:
+        """Estado de la cuenta no finito (decisión #28): ``PortfolioState.drawdown`` con NaN daría 0 y el kill-switch
+        no saltaría nunca. Se activa el kill-switch como ``invalid_state`` (bloquea entradas y anula las pendientes,
+        pero NO cierra: con datos rotos no se manda nada al broker) y se avisa en el diario. Sin más decisiones."""
+        reason = f"estado de la cuenta no finito ({', '.join(invalid)}): solo se bloquea, NO se cierran posiciones"
+        if not self.kill_switch.active:
+            self.kill_switch.activate(reason, now, invalid_state=True)
+        self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
+        self._apply_kill_switch(now)
+        self._state.last_now = now
+        self._save()
+        return StepResult(now=now, state=state, fills=fills, decisions=())
+
+    def _close_all(
+        self,
+        now: datetime,
+        positions: Mapping[Instrument, Position],
+        projected: PortfolioState,
+        alive: frozenset[Instrument],
+    ) -> list[DecisionRecord]:
+        """Cierra toda posición abierta con un FLAT que pasa por ``risk/`` y por el broker (como cualquier orden).
+
+        Se salta el activo con una orden ya en curso (propia o viva en el broker): si el cierre falla, el paso
+        siguiente lo reintenta."""
+        records: list[DecisionRecord] = []
+        why = self.kill_switch.reason or "activado"
+        for instrument, position in positions.items():
+            if instrument in self._state.pending or instrument in alive:
+                continue
+            if self._is_blocked_by_actions(instrument, now):
+                continue
+            bars = self.reader.latest(instrument, as_of=now, count=1)
+            price = bars[-1].close if bars else position.last_price
+            if not (math.isfinite(price) and price > 0):
+                self.journal.record_note(Note(now, "kill-switch: sin precio válido para cerrar", instrument), self.mode)
+                continue
+            proposal = TradeProposal(
+                instrument=instrument,
+                created_at=now,
+                direction=Direction.FLAT,
+                probability=1.0,  # salida forzada, no es una apuesta
+                proposed_fraction=0.0,
+                stop_distance=0.0,
+                contributing_signals=(),
+                reason=f"kill-switch: cierre de todas las posiciones ({why})",
+            )
+            records.append(self._evaluate_and_submit(instrument, proposal, price, projected, positions, now))
+        return records
+
+    def _apply_corporate_actions(self, state: PortfolioState, now: datetime) -> None:
+        """S17 (decisión #31): splits y dividendos nuevos desde el paso anterior.
+
+        Ajusta las órdenes pendientes (cantidad × ratio, precio ÷ ratio; los stops son una distancia relativa al
+        precio medio del broker y no cambian) y cuadra la posición con la que devuelve el broker: debe ser la del
+        paso anterior × el ratio (y el precio medio ÷ el ratio). Si no cuadra, el activo no opera el resto del día
+        y queda un aviso en el diario (el broker puede no haber ajustado aún, o el dato ser erróneo).
+        """
+        today = now.date().isoformat()
+        self._state.action_blocked = {i: d for i, d in self._state.action_blocked.items() if d == today}
+        if self.corporate_actions is None:
+            return
+        after = self._state.actions_checked_at or self._state.last_now
+        self._state.actions_checked_at = now
+        if after is None:
+            return
+        held = {p.instrument: p for p in state.positions if p.quantity != 0}
+        for instrument in self.universe:
+            actions = newly_applicable(self.corporate_actions, instrument, after=after, as_of=now)
+            if not actions:
+                continue
+            ratio = 1.0
+            for action in actions:
+                if action.kind is ActionKind.SPLIT:
+                    ratio *= action.value
+            detail = ", ".join(f"{a.kind.value} {a.value:g}" for a in actions)
+            if ratio == 1.0:
+                message = f"acción corporativa ({detail}): sin ajuste de cantidades"
+                self.journal.record_note(Note(now, message, instrument), self.mode)
+                continue
+            for book in (self._state.pending, self._state.released):
+                order = book.get(instrument)
+                if order is not None:
+                    book[instrument] = replace(
+                        order,
+                        quantity=order.quantity * ratio,
+                        price=order.price / ratio,
+                        base_quantity=None if order.base_quantity is None else order.base_quantity * ratio,
+                    )
+            problem = self._split_mismatch(held.get(instrument), self._state.known_positions.get(instrument), ratio)
+            if problem is None:
+                self.journal.record_note(
+                    Note(now, f"split ({detail}) aplicado: la posición cuadra con el broker", instrument), self.mode
+                )
+            else:
+                self._state.action_blocked[instrument] = today
+                self.journal.record_note(
+                    Note(now, f"AVISO split ({detail}): {problem}; {instrument.symbol} no opera hoy", instrument),
+                    self.mode,
+                )
+        self._save()
+
+    @staticmethod
+    def _split_mismatch(position: Position | None, before: tuple[float, float] | None, ratio: float) -> str | None:
+        """None si la posición del broker es la anterior × ``ratio``; si no, el motivo del descuadre."""
+        had = before is not None and before[0] != 0
+        if position is None:
+            return None if not had else "el broker ya no devuelve la posición que había"
+        if before is None or not had:
+            return "el broker tiene una posición que el motor no conocía antes del split (no se puede cuadrar)"
+        expected = before[0] * ratio
+        tolerance = max(1e-6 * abs(expected), 1.0 if ratio < 1 else 1e-9)  # contra-split: fracciones en efectivo
+        if abs(position.quantity - expected) > tolerance:
+            return f"el broker devuelve {position.quantity:g} unidades y se esperaban {expected:g}"
+        expected_avg = before[1] / ratio
+        if expected_avg > 0 and abs(position.avg_price - expected_avg) > 0.01 * expected_avg:
+            return f"el broker devuelve precio medio {position.avg_price:g} y se esperaba {expected_avg:g}"
+        return None
+
+    def _is_blocked_by_actions(self, instrument: Instrument, now: datetime) -> bool:
+        return self._state.action_blocked.get(instrument) == now.date().isoformat()
 
     def _apply_kill_switch(self, now: datetime) -> None:
         """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
@@ -472,7 +643,9 @@ class Engine:
             else:
                 same_side = position is not None and (position.quantity > 0) == (pending.direction is Direction.LONG)
                 if same_side:
-                    self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    self._state.stops[instrument] = StopInfo(
+                        pending.direction, pending.stop_distance, pending.stop_kind
+                    )
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
                 self._state.released[instrument] = pending
@@ -530,6 +703,8 @@ class Engine:
         alive: frozenset[Instrument] = frozenset(),
     ) -> DecisionRecord | None:
         """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
+        if self._is_blocked_by_actions(instrument, now):
+            return None  # split que no cuadra con el broker: hoy no se opera (ni stops) en este activo
         bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
         if not bars:
             return None
@@ -573,11 +748,16 @@ class Engine:
                 Note(now, "el broker aún tiene una orden viva en el activo: no se decide", instrument), self.mode
             )
             return None
-        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+        late = self._late_reason(instrument, bars, now)
+        if late is not None:
             # La vela llegó tan tarde que la siguiente ya ha abierto: el simulador ejecutaría a una apertura
             # ANTERIOR a esta decisión, que además ve otros activos publicados a tiempo (fuga entre activos).
             self.journal.record_note(
-                Note(now, f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide", instrument),
+                Note(
+                    now,
+                    f"vela de {last.timestamp.isoformat()} publicada demasiado tarde: no se decide ({late})",
+                    instrument,
+                ),
                 self.mode,
             )
             return None
@@ -592,11 +772,23 @@ class Engine:
                 return None
         self._check_proposal(instrument, proposal, now)
 
-        verdict = self.risk.evaluate(proposal, projected, last.close, now)
+        return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
+
+    def _evaluate_and_submit(
+        self,
+        instrument: Instrument,
+        proposal: TradeProposal,
+        price: float,
+        projected: PortfolioState,
+        positions: Mapping[Instrument, Position],
+        now: datetime,
+    ) -> DecisionRecord:
+        """Propuesta → ``risk/`` → diario → (si no es BLOCK) pendiente en disco y envío al broker."""
+        verdict = self.risk.evaluate(proposal, projected, price, now)
         if verdict.proposal != proposal:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
         # Al diario ANTES de enviar: si ``submit`` falla después de llegar al broker, la orden queda con su motivo.
-        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, last.close))
+        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, price))
         self.journal.record(record)
         if verdict.decision is not RiskDecision.BLOCK:
             self._state.released.pop(instrument, None)
@@ -605,8 +797,9 @@ class Engine:
                 submitted_at=now,
                 direction=proposal.direction,
                 quantity=verdict.approved_quantity,
-                price=last.close,
+                price=price,
                 stop_distance=proposal.stop_distance,
+                stop_kind=proposal.stop_kind,
                 costs=verdict.estimated_costs,
                 base_quantity=held.quantity if held is not None else 0.0,
             )
@@ -618,6 +811,26 @@ class Engine:
             self._save()
             self.broker.submit(verdict, now)
         return record
+
+    def _late_reason(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> str | None:
+        """Por qué la última vela llegó demasiado tarde para decidir sobre ella, o ``None`` si aún sirve.
+
+        Con calendario (decisión #32) y una vela diaria de acciones, ETF o índices: tarde solo si la siguiente sesión
+        de su mercado ya abrió. Así la vela del viernes sirve hasta la apertura del lunes (con la regla por periodos
+        se perdía si el paso corría en fin de semana). Festivos: fuera de alcance. En lo demás (cripto, forex, futuros,
+        sin calendario, sin hora de apertura, velas intradía): ha pasado otro periodo entero desde su cierre.
+        """
+        last = bars[-1]
+        if self.sessions is not None and instrument.asset_class in _SESSION_CLASSES:
+            session = self.sessions.close_for(instrument)
+            if session.open_time is not None and session.is_session_close(last.timestamp):
+                opens = session.next_open_after(last.timestamp)
+                if now >= opens:
+                    return f"la siguiente sesión abrió el {opens.isoformat()}"
+                return None
+        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+            return "ya ha pasado otro periodo entero desde su cierre"
+        return None
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float
@@ -634,6 +847,9 @@ class Engine:
                 )
             return None
         if not stop.hit(position.avg_price, close):
+            advanced = stop.advanced(position.avg_price, close)  # trailing: el mejor cierre sube el nivel
+            if advanced is not stop:
+                self._state.stops[instrument] = advanced
             return None
         level = stop.level(position.avg_price)
         return TradeProposal(
@@ -645,7 +861,7 @@ class Engine:
             stop_distance=0.0,
             contributing_signals=(),
             reason=(
-                f"stop: cierre {close:g} cruza {level:g} (precio medio {position.avg_price:g}, "
+                f"stop: cierre {close:g} cruza {level:g} ({stop.kind.value}, precio medio {position.avg_price:g}, "
                 f"distancia {stop.stop_distance:.2%})"
             ),
         )
@@ -705,6 +921,21 @@ class Engine:
             self._state.director = memory()
         if self.config.state_path is not None:
             save_state(self._state, self.config.state_path)
+
+
+def _non_finite_fields(state: PortfolioState) -> list[str]:
+    """Campos numéricos del estado que son NaN o infinitos (vacío si todo es finito)."""
+    bad = [
+        name
+        for name in ("allocated_capital", "cash", "equity", "peak_equity", "day_start_equity")
+        if not math.isfinite(getattr(state, name))
+    ]
+    bad += [
+        f"posición {p.instrument.symbol}"
+        for p in state.positions
+        if not (math.isfinite(p.quantity) and math.isfinite(p.last_price))
+    ]
+    return bad
 
 
 def _notes(verdict: RiskVerdict, price: float) -> str:

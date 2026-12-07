@@ -18,6 +18,7 @@ Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUIT
 | `seasonality.py` | `SeasonalityStrategy(params=None)` | `seasonality_v1` | SHORT | Cambio de mes: LONG del penúltimo día hábil al 3.º del mes siguiente, solo ETF/índices (lunes-viernes, sin festivos). Ojo: los costes (~12 operaciones/año) se comen buena parte de la ventaja histórica |
 | `breakout.py` | `BreakoutStrategy(params=None)` | `breakout_v1` | SHORT | Ruptura del rango de 20 velas anteriores con consolidación (rango <= 5 ATR) y volumen >= 1,5x; ruptura fallida vota al revés (0,5). `squeeze_mode: 1` añade la compresión de Bollinger como segundo disparador. Grupo de tendencia (correlada con `trend_v1`); forex = FLAT |
 | `earnings.py` | `EarningsStrategy(events, reader, benchmark, params=None)` | `earnings_v1` | SHORT | C21: deriva tras resultados; fechas de `events/earnings.py` (C10), reacción del precio frente a SPY con volumen (sin sorpresa del BPA); sale por tiempo |
+| `pairs.py` | `PairsStrategy(reader, pairs=None, params=None, allow_short=None)` | `pairs_v1` | SHORT | C22: spread de un par FIJO (`pairs_v1_lista`): β por mínimos cuadrados, Engle-Granger sin retardos, z de 60 velas; entra con \|z\| >= 2, sale con <= 0,5, ruptura en 4 o a las 20 velas. **APAGADA:** con `allow_short: false` vota siempre FLAT ("pares desactivado: requiere cortos"). Falta aprobar las dos patas a la vez (propuesta en el PR) |
 
 Parámetros en `config/strategies.example.yaml`; indicadores en `indicators.py`. Cada docstring explica cómo se
 calculan `strength` y `confidence`.

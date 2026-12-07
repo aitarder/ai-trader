@@ -8,6 +8,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Direction, Horizon
+from portfolio.stops import StopPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +38,7 @@ class PortfolioParams:
     atr_multiple: float = 2.0
     stop_min: float = 0.005
     stop_max: float = 0.30
+    stop_policy: StopPolicy = field(default_factory=StopPolicy)  # decisión #29: fijo o trailing por operación
     max_exposure: float = (
         1.0  # tope del nominal por activo (fracción del capital): el de risk/ (max_exposure_per_asset)
     )
@@ -115,6 +117,32 @@ def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return value
 
 
+def _stop_policy(stop: Mapping[str, Any]) -> StopPolicy:
+    """Sección ``stop.kind`` (opcional): sin ella, valores por defecto de ``StopPolicy``."""
+    raw = stop.get("kind")
+    if raw is None:
+        return StopPolicy()
+    if not isinstance(raw, dict):
+        raise ValueError("config/portfolio.stop.kind debe ser una sección")
+    default = StopPolicy()
+    horizons = raw.get("trailing_horizons")
+    strategies = raw.get("trend_strategies")
+    if (
+        horizons is not None
+        and not isinstance(horizons, list)
+        or strategies is not None
+        and not isinstance(strategies, list)
+    ):
+        raise ValueError("config/portfolio.stop.kind: trailing_horizons y trend_strategies deben ser listas")
+    return StopPolicy(
+        mode=str(raw.get("mode", default.mode)),
+        trailing_horizons=default.trailing_horizons
+        if horizons is None
+        else frozenset(Horizon(str(h)) for h in horizons),
+        trend_strategies=default.trend_strategies if strategies is None else frozenset(str(x) for x in strategies),
+    )
+
+
 def params_from_dict(
     data: Mapping[str, Any], *, max_exposure: float = 1.0, max_risk_per_trade: float = 1.0
 ) -> PortfolioParams:
@@ -152,6 +180,7 @@ def params_from_dict(
         mults = sub.get("strategy_multipliers") or {}
         regime_mults[direction] = {str(k): _number(mults, k, f"regime.{key}.strategy_multipliers.") for k in mults}
     mc = _section(data, "monte_carlo")
+    policy = _stop_policy(_section(data, "stop"))
     horizons = _section(mc, "horizons")
     stop = _section(data, "stop")
     return PortfolioParams(
@@ -170,6 +199,7 @@ def params_from_dict(
         atr_multiple=_number(stop, "atr_multiple", "stop."),
         stop_min=_number(stop, "min_distance", "stop."),
         stop_max=_number(stop, "max_distance", "stop."),
+        stop_policy=policy,
         max_exposure=max_exposure,
         max_risk_per_trade=max_risk_per_trade,
         abstain_zero_confidence=abstain,

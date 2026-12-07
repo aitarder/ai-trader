@@ -22,17 +22,20 @@ availability_delay_minutes:
   crypto: 2
   forex: 5
 
-# Hora de cierre de la sesión diaria por mercado (clave = exchange del instrumento).
+# Hora de cierre (``time``) y, opcional, de apertura (``open``) de la sesión diaria por mercado (clave = exchange del
+# instrumento). La apertura la usa el motor para saber si una vela llegó "tarde": solo se descarta cuando la
+# siguiente sesión ya abrió (la del viernes vale hasta la apertura del lunes). Sin ``open``, el motor usa su regla
+# antigua (ha pasado otro periodo entero desde el cierre de la vela).
 session_close:
-  default: {timezone: America/New_York, time: "16:00"}
-  NYSE: {timezone: America/New_York, time: "16:00"}
-  NASDAQ: {timezone: America/New_York, time: "16:00"}
-  ARCA: {timezone: America/New_York, time: "16:00"}
-  BME: {timezone: Europe/Madrid, time: "17:30"}
-  XETRA: {timezone: Europe/Berlin, time: "17:30"}
-  SBF: {timezone: Europe/Paris, time: "17:30"}   # Euronext París (subasta de cierre 17:30-17:35)
-  BVME: {timezone: Europe/Rome, time: "17:30"}   # Borsa Italiana, Milán (subasta de cierre 17:30-17:35)
-  LSE: {timezone: Europe/London, time: "16:30"}
+  default: {timezone: America/New_York, time: "16:00", open: "09:30"}
+  NYSE: {timezone: America/New_York, time: "16:00", open: "09:30"}
+  NASDAQ: {timezone: America/New_York, time: "16:00", open: "09:30"}
+  ARCA: {timezone: America/New_York, time: "16:00", open: "09:30"}
+  BME: {timezone: Europe/Madrid, time: "17:30", open: "09:00"}
+  XETRA: {timezone: Europe/Berlin, time: "17:30", open: "09:00"}
+  SBF: {timezone: Europe/Paris, time: "17:30", open: "09:00"}   # Euronext París (subasta de cierre 17:30-17:35)
+  BVME: {timezone: Europe/Rome, time: "17:30", open: "09:00"}   # Borsa Italiana, Milán (subasta de cierre 17:30-17:35)
+  LSE: {timezone: Europe/London, time: "16:30", open: "08:00"}
   # Códigos de IBKR distintos de los nuestros (IBIS = XETRA, BM = BME...): ver data/exchanges.py
 
 cleaning:

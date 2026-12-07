@@ -64,7 +64,7 @@ from core.interfaces import BarReader, CostEstimator
 from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_overlay
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
-from portfolio.stops import stop_distance
+from portfolio.stops import choose_stop_kind, stop_distance
 from portfolio.voting import VoteTally, tally
 from risk.quantity import QuantityRules
 
@@ -338,6 +338,7 @@ class VotingDirector:
             fraction = new_fraction
         else:
             return None  # no se estabiliza: mejor no operar que operar con costes mal estimados
+        stop_kind, stop_why = choose_stop_kind(p.stop_policy, signals, direction, horizon)
         return TradeProposal(
             instrument=instrument,
             created_at=now,
@@ -347,7 +348,9 @@ class VotingDirector:
             stop_distance=stop,
             contributing_signals=tuple(signals),
             reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction)
+            + f"; {stop_why}"
             + (f"; eventos: {'; '.join(overlay.reasons)}" if overlay is not None and overlay.reasons else ""),
+            stop_kind=stop_kind,
         )
 
     @staticmethod

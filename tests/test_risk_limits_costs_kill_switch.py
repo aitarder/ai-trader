@@ -146,3 +146,21 @@ def test_costs_reject_non_finite_inputs(quantity: float, price: float) -> None:
     """``nan <= 0`` es falso: un precio NaN devolvía un coste NaN en silencio."""
     with pytest.raises(ValueError):
         CostModel.from_config().estimate(SPY, quantity, price)
+
+
+def test_kill_switch_estado_invalido_no_cierra_y_se_guarda() -> None:
+    """Decisión #28: por defecto cierra posiciones; si salta por estado inválido solo bloquea."""
+    normal = KillSwitch()
+    assert not normal.closes_positions
+    normal.activate("drawdown", NOW)
+    assert normal.closes_positions and not normal.invalid_state
+    invalid = KillSwitch()
+    invalid.activate("equity NaN", NOW, invalid_state=True)
+    assert invalid.active and invalid.invalid_state and not invalid.closes_positions
+    invalid.activate("drawdown", NOW)  # ya activo: no cambia nada
+    assert invalid.invalid_state
+    restored = KillSwitch.from_dict(invalid.to_dict())
+    assert restored.invalid_state and not restored.closes_positions
+    assert KillSwitch.from_dict(normal.to_dict()).closes_positions
+    invalid.deactivate()
+    assert not invalid.invalid_state

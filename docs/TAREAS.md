@@ -8,6 +8,15 @@
 > Configuración de cada módulo en `config/<modulo>.example.yaml`, leída con `core.config.load_config`.
 > Dentro de tu módulo puedes crear los archivos auxiliares que necesites aunque no aparezcan aquí.
 
+
+## Estado a 7 de diciembre por la tarde (manda sobre las secciones de estado más antiguas)
+
+- **Hecho y en `main` o en el PR de integración del 7 dic:** toda la Etapa 1 (C1–C6, S1–S5), I1–I5, C7–C22 (C22 *pares* apagada hasta permitir cortos), S8–S12 y S14–S18.
+- **Validación (V1):** `python -m tools.validar_todo --descargar` (ver `validation/README.md`). Hay que **ejecutarla en un PC con internet**: la sesión de Claude no tiene red. Empieza por `--estrategias trend_v1 --rapido`.
+- **Pendiente de código:** S13 (deslistados en el motor: lo está haciendo el Claude de Sebastián). Propuestas sin bloque todavía: `strategies=` en `run_backtest` (quita el parche de V1), aprobación conjunta de las dos patas de pares (`core/`), `id` permanente en `Instrument` (`core/`), probar en IBKR paper las órdenes `TRAIL` y `STP LMT` (S15b).
+- **Siguientes fases:** validar con datos reales → paper trading en IBKR (3 meses) → real con poco capital → nube → S6 y S7 (al final de todo).
+- **Decisiones abiertas:** cortos sí/no (desbloquea C22), capital orientativo y pérdida máxima, proveedor de nube, Kraken.
+
 ## Etapa 1 · El motor (los dos a la vez)
 
 ### Carlos — datos, estrategias, validación y eventos
@@ -77,7 +86,7 @@ cada investigación.
 | C15 | `events/` noticias en modo sombra | `feat/events-noticias` | De I5: grabar noticias gratis (IBKR) con `received_at`, clasificarlas con Claude Haiku guardando fecha, modelo y versión del prompt (nunca reclasificar el pasado), `NewsEventSource`. En sombra: se graban, no ajustan riesgo todavía. Tests con cliente falso (sin red) |
 | C16 | `data/` universo point-in-time | `feat/data-universo` | De I2: identificador permanente de cada valor (los tickers se reutilizan) y universo según la fecha. Tests |
 | C17 | `data/` deslistados | `feat/data-deslistados` | De I2: evento de deslistado con último precio; si falta, `delisting_return_default` por bolsa (Nasdaq −0,55; NYSE/AMEX −0,30 **PROVISIONAL, sin confirmar**); `survivorship_check`; lector de Binance para cripto. Avisar a Sebastián (S13). Tests |
-| C18 | `data/` conector Sharadar | `feat/data-sharadar` | De I2. **DECISIÓN:** comprar Sharadar (299 $/año) antes de validar sobre acciones sueltas. Velas sin ajustar + acciones corporativas en el formato de C3. Tests con datos falsos |
+| C18 | `data/` listado gratuito (Alpha Vantage) | `feat/data-listado-gratis` | Decisión #25 (datos gratis): `LISTING_STATUS` de Alpha Vantage → CSV de universo de C16, en vez de Sharadar. Tests |
 | C19 | `data/` bolsas europeas | `feat/data-bolsas-europa` | De S8: sesión de cierre de SBF y BVME y alias de códigos de IBKR (p. ej. IBIS = XETRA). Tests |
 | C20 | `strategies/breakout.py` | `feat/estrategia-ruptura` | De I4 fichas 4 y 5: id `breakout_v1` (ruptura de rango con volumen) con la compresión de volatilidad como modo. Tests |
 | C21 | `strategies/earnings.py` | `feat/estrategia-resultados` | De I4 ficha 8: id `earnings_v1` (usa C10). Tests |
@@ -92,6 +101,11 @@ cada investigación.
 | S11 | `portfolio/event_overlay.py` | `feat/portfolio-eventos` | De I5 reglas R1–R6: multiplicador de riesgo 0..1 solo para entradas nuevas (mínimo de todos, nunca > 1); los eventos de todo el mercado no deben frenar cripto salvo que se indique. Determinista. Tests |
 | S12 | `risk/` costes por bolsa y clase | `feat/costes-bolsa-clase` | De S8 (opcional: solo si Sebastián lo pide; si no, saltarlo): sobrescritura por bolsa **y** clase de activo para no cobrar impuestos de compra a los ETF europeos. Tests |
 | S13 | `engine/` deslistados | `feat/motor-deslistados` | De I2/C17: el motor consume el evento de deslistado y cierra la posición al último precio (o con el retorno por defecto). Test de punta a punta |
+| S14 | `risk/` + `engine/` kill-switch cierra todo | `feat/kill-switch-cierra` | Decisión #28: al saltar, además de bloquear entradas, cierra todas las posiciones (órdenes de cierre que pasan por el broker con el mismo código en simulación y real). Si salta por estado inválido (NaN, datos corruptos) bloquea y avisa, pero NO cierra. Tests de los dos casos |
+| S15 | `execution/` + `portfolio/` stop en el broker, fijo o trailing | `feat/stop-broker` | Decisión #29: el stop se coloca como orden en IBKR (y el simulador lo imita) además de comprobarlo el motor; el director elige por operación entre fijo y trailing de forma determinista y lo registra en el diario; parámetros en config para que la validación compare ambos. Tests |
+| S16 | `risk/` tamaño con costes | `feat/tamano-con-costes` | Decisión #30: la cantidad se calcula para que pérdida al stop + comisión + spread + slippage (`CostEstimator`) no supere el riesgo marcado. Tests |
+| S17 | `execution/` + `engine/` splits en real | `feat/splits-real` | Decisión #31: antes de operar en IBKR se leen los splits/dividendos del día (C3), se ajustan stops y cantidades y se cuadran con las posiciones de IBKR; si no cuadra, ese activo no opera ese día y se avisa. Tests con broker falso |
+| S18 | `engine/` vela del viernes | `feat/vela-tardia-calendario` | Decisión #32: una vela solo se descarta por "tardía" si la siguiente sesión ya abrió (calendario de sesiones de `data/sessions.py`, festivos fuera de alcance); la del viernes vale hasta la apertura del lunes. Tests |
 
 ## Etapa 3 · Interfaz (al final de todo)
 

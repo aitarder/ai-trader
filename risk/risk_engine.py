@@ -196,12 +196,22 @@ class RiskEngine:
             return self._block(proposal, [reason], checks)
 
         limited_by: list[str] = []
-        quantity = capital * proposal.proposed_fraction / risk_unit
+        cost_limited = False
+        budget = capital * proposal.proposed_fraction
         if proposal.proposed_fraction > self.limits.risk_per_trade + EPS:
-            quantity = capital * self.limits.risk_per_trade / risk_unit
+            budget = capital * self.limits.risk_per_trade
             limited_by.append(
                 f"riesgo por operación recortado de {proposal.proposed_fraction:.2%} a {self.limits.risk_per_trade:.2%}"
             )
+        quantity = budget / risk_unit
+        # Decisión #30: pérdida al stop + costes estimados (comisión, spread, slippage, impuesto) <= riesgo marcado.
+        with_costs = self._max_quantity_with_costs(proposal, price, risk_unit, budget)
+        if with_costs < quantity - EPS * max(1.0, quantity):
+            limited_by.append(
+                f"costes estimados descontados del riesgo por operación: de {quantity:g} a {with_costs:g} unidades"
+            )
+            quantity = with_costs
+            cost_limited = True
 
         own_value = abs(position.quantity) * price if position is not None else 0.0
         asset_room = self.limits.max_exposure_per_asset * capital - own_value
@@ -243,7 +253,7 @@ class RiskEngine:
 
         approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
-            if quantity <= EPS:
+            if quantity <= EPS and not cost_limited:
                 reason = f"sin margen de exposición en {proposal.instrument.symbol}: la cantidad aprobada es 0"
             else:
                 room = max(0.0, min(asset_room, gross_room, cash_room * price))
@@ -270,6 +280,29 @@ class RiskEngine:
             checks=checks,
         )
 
+    def _max_quantity_with_costs(self, proposal: TradeProposal, price: float, risk_unit: float, budget: float) -> float:
+        """Mayor cantidad ``q`` con ``q × risk_unit + costes(q) <= budget`` (bisección determinista).
+
+        Los costes se estiman con el signo de la operación (compra positiva, venta negativa). Siempre devuelve una
+        cantidad factible (su riesgo total no pasa de ``budget``); 0 si ni una cantidad ínfima cabe.
+        """
+        sign = 1.0 if proposal.direction is Direction.LONG else -1.0
+
+        def total_risk(q: float) -> float:
+            return q * risk_unit + self.costs.estimate(proposal.instrument, sign * q, price)
+
+        high = budget / risk_unit
+        if total_risk(high) <= budget:
+            return high
+        low = 0.0
+        for _ in range(100):
+            mid = (low + high) / 2
+            if total_risk(mid) <= budget:
+                low = mid
+            else:
+                high = mid
+        return low
+
     def _below_minimum(
         self,
         proposal: TradeProposal,
@@ -286,10 +319,15 @@ class RiskEngine:
         """
         rule = self.quantity_rules.rule_for(proposal.instrument)
         allowed = capital * min(proposal.proposed_fraction, self.limits.risk_per_trade)
+        sign = 1.0 if proposal.direction is Direction.LONG else -1.0
+        min_costs = self.costs.estimate(
+            proposal.instrument, sign * rule.min_quantity, risk_unit / proposal.stop_distance
+        )
         reason = (
             f"la cantidad {which} redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
             f"{proposal.instrument.symbol} ({rule.min_quantity:g}, paso {rule.step:g}); con el mínimo se "
-            f"arriesgarían {rule.min_quantity * risk_unit:.2f} y el riesgo permitido es {allowed:.2f}"
+            f"arriesgarían {rule.min_quantity * risk_unit:.2f} al stop más {min_costs:.2f} de costes estimados "
+            f"y el riesgo permitido es {allowed:.2f}"
         )
         if price is not None and exposure_room is not None:
             reason += (
