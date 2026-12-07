@@ -26,3 +26,10 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+earnings_v1:             # PROVISIONAL (Ficha 8 de I4), solo con precios: sin la sorpresa del BPA
+  reaction_min: 0.02     # reacción anormal (activo - SPY) mínima para votar
+  reaction_span: 0.06    # reacción por encima del mínimo con la que strength llega a 1
+  volume_mult: 2.0       # volumen de la publicación >= N x la media de volume_window velas previas
+  volume_window: 20      # velas para la media de volumen
+  hold_bars: 20          # velas en posición desde el cierre de la reacción (10-60)
