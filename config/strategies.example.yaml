@@ -82,3 +82,6 @@ panic_rebound_v1:        # PROVISIONAL (Ficha 9 de I4): comprar el índice tras 
   trend_ma: 200          # media del índice para detectar mercado bajista prolongado
   bear_bars: 60          # velas seguidas bajo esa media para bajar la confianza a 0,25
   max_staleness_days: 5  # si el último cierre del VIX es más antiguo, abstención
+seasonality_v1:
+  days_before: 2         # días hábiles del final del mes con voto LONG (penúltimo y último)
+  days_after: 2          # días hábiles del inicio del mes siguiente con voto LONG (1.º y 2.º; en el cierre del 3.º sale)
