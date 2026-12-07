@@ -1,0 +1,66 @@
+# AI Trader en un servidor en la nube: IB Gateway (sin pantalla, con IBC) + el motor en IBKR PAPER.
+# No se usa a mano: servidor/bot.sh lo maneja (arrancar, parar, logs...). Guía: servidor/GUIA_SERVIDOR.md.
+# Los datos personales están en servidor/.env y la contraseña en servidor/ib_password.txt: NINGUNO se sube a GitHub.
+
+name: aitrader
+
+services:
+  ib-gateway:
+    # Imagen pública y mantenida de IB Gateway + IBC (auto-login y reinicio diario): github.com/gnzsnz/ib-gateway-docker
+    image: ghcr.io/gnzsnz/ib-gateway:stable
+    restart: unless-stopped
+    environment:
+      TWS_USERID: ${IB_USUARIO:?falta IB_USUARIO en servidor/.env}
+      TWS_PASSWORD_FILE: /run/secrets/ib_password   # la contraseña va en un archivo aparte, no en variables
+      TRADING_MODE: paper            # FIJO: este servidor nunca entra en la cuenta real
+      READ_ONLY_API: "no"            # el motor tiene que poder mandar órdenes (en paper)
+      TWOFA_TIMEOUT_ACTION: restart  # si el aviso del móvil caduca sin aprobar, vuelve a intentarlo
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      TWOFA_EXIT_INTERVAL: "120"
+      AUTO_RESTART_TIME: ${REINICIO_DIARIO:-06:15 AM}   # reinicio diario SIN pedir 2FA (hora del servidor)
+      EXISTING_SESSION_DETECTED_ACTION: primary
+      TIME_ZONE: ${ZONA_HORARIA:-Europe/Madrid}
+      TZ: ${ZONA_HORARIA:-Europe/Madrid}
+      VNC_SERVER_PASSWORD: ${VNC_PASSWORD:-}            # vacío = sin VNC (solo para diagnosticar)
+      TWS_SETTINGS_PATH: /home/ibgateway/tws_settings
+    secrets: [ib_password]
+    volumes:
+      - gateway-ajustes:/home/ibgateway/tws_settings
+    ports:
+      # Nada abierto a internet. El VNC (si se activa) solo se ve desde el propio servidor (túnel SSH).
+      - "127.0.0.1:5900:5900"
+    logging: &logs
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  motor:
+    build:
+      context: ..
+      dockerfile: servidor/Dockerfile
+    image: aitrader-motor
+    restart: unless-stopped
+    depends_on: [ib-gateway]
+    environment:
+      # Dentro del servidor, el Gateway paper escucha en 4002 y se le llega por el puerto 4004 (socat de la imagen).
+      IBKR_HOST: ib-gateway
+      IBKR_PORT: "4004"
+      IBKR_CLIENT_ID: ${IB_CLIENT_ID:-1}
+      IBKR_ACCOUNT: ${IB_CUENTA:?falta IB_CUENTA en servidor/.env}
+      IB_IGNORAR: ${IB_IGNORAR:-}
+      ADOPTAR_POSICIONES: ${ADOPTAR_POSICIONES:-no}
+      BOT_OPCIONES: ${BOT_OPCIONES:-}
+      TZ: ${ZONA_HORARIA:-Europe/Madrid}
+    volumes:
+      # Estado, diario, velas y libro de IBKR quedan en el disco del servidor: sobreviven a reinicios y actualizaciones.
+      - ../engine_state:/app/engine_state
+      - ../data_store:/app/data_store
+      - ../var:/app/var
+      - ../config:/app/config:ro
+    logging: *logs
+
+volumes:
+  gateway-ajustes:
+
+secrets:
+  ib_password:
+    file: ./ib_password.txt   # lo crea servidor/instalar.sh (solo lo leen root y el Gateway)

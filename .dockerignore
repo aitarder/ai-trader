@@ -1,0 +1,20 @@
+# Lo que NO entra en la imagen del motor (servidor/Dockerfile): secretos, estado local y cosas pesadas.
+.git
+.env
+**/.env
+servidor/*.env
+servidor/ib_password.txt
+!servidor/plantilla.env
+.venv
+venv
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+app
+data_store
+engine_state
+var
+runs
+reports
+.equipo
