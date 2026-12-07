@@ -10,8 +10,10 @@ from statistics import quantiles
 import pytest
 
 from validation.robustness import (
+    MirrorGrid,
     ShuffleMethod,
     drawdown_monte_carlo,
+    format_plateau_report,
     max_drawdown_from_pnls,
     parameter_plateau,
     quantile,
@@ -161,6 +163,94 @@ def test_joint_variants_stay_within_max_change() -> None:
 def test_plateau_invalid_arguments(kwargs: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         parameter_plateau(BASE, smooth, **kwargs)  # type: ignore[arg-type]
+
+
+# --- rejilla ampliada (C7) ---
+
+RSI = {"rsi_oversold": 30.0, "rsi_overbought": 70.0, "min_gap": 0.002, "min_universe": 3.0}
+
+
+def test_absolute_values_are_tested_alone_including_zero() -> None:
+    result = parameter_plateau(
+        RSI, lambda p: 1.0, vary=("rsi_oversold",), steps=(), n_joint=0, absolute_values={"min_gap": [0.0, 0.005, 0.01]}
+    )
+    absolute = [v for v in result.variants if v.kind == "absolute"]
+    assert [v.params["min_gap"] for v in absolute] == [0.0, 0.005, 0.01]
+    assert all(v.changed == ("min_gap",) for v in absolute)
+
+
+def test_mirror_grid_moves_pair_together() -> None:
+    grid = MirrorGrid("rsi_oversold", "rsi_overbought", ((25, 75), (35, 65), (30, 70)))
+    result = parameter_plateau(RSI, lambda p: 1.0, steps=(), n_joint=0, mirror_grids=[grid])
+    mirror = [v for v in result.variants if v.kind == "mirror"]
+    assert [(v.params["rsi_oversold"], v.params["rsi_overbought"]) for v in mirror] == [
+        (25, 75),
+        (35, 65),
+    ]  # 30/70 = base
+    assert all(v.changed == ("rsi_oversold", "rsi_overbought") for v in mirror)
+
+
+def test_excluded_params_never_move() -> None:
+    seen: list[Mapping[str, float]] = []
+
+    def record(params: Mapping[str, float]) -> float:
+        seen.append(dict(params))
+        return 1.0
+
+    parameter_plateau(RSI, record, exclude=("min_universe",), integer_params=("min_universe",), n_joint=10)
+    assert len(seen) > 10 and {p["min_universe"] for p in seen} == {3.0}
+    with pytest.raises(ValueError):
+        parameter_plateau(RSI, record, exclude=("nope",))
+    with pytest.raises(ValueError):
+        parameter_plateau(RSI, record, exclude=("min_gap",), absolute_values={"min_gap": [0.0]})
+
+
+def test_trade_counts_reported_per_variant() -> None:
+    def trades(params: Mapping[str, float]) -> int:
+        return int(100 / params["rsi_oversold"] * 10)
+
+    result = parameter_plateau(
+        RSI,
+        lambda p: 1.0,
+        vary=("rsi_oversold",),
+        n_joint=0,
+        count_trades=trades,
+        absolute_values={"rsi_oversold": [25]},
+    )
+    assert result.base_n_trades == 33
+    assert all(v.n_trades == int(1000 / v.params["rsi_oversold"]) for v in result.variants)
+    text = format_plateau_report(result)
+    assert "operaciones 33" in text and "[absolute] rsi_oversold=25" in text
+
+
+def test_trade_counts_none_by_default_and_invalid_variants_have_none() -> None:
+    def evaluate(params: Mapping[str, float]) -> float:
+        if params["rsi_oversold"] > 33:
+            raise ValueError("incoherente")
+        return 1.0
+
+    result = parameter_plateau(RSI, evaluate, vary=("rsi_oversold",), n_joint=0, count_trades=lambda p: 7)
+    assert result.base_n_trades == 7
+    assert any(v.score is None and v.n_trades is None for v in result.variants)
+    assert parameter_plateau(RSI, lambda p: 1.0, n_joint=0).base_n_trades is None
+    assert "INVÁLIDA" in format_plateau_report(result)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"absolute_values": {"nope": [1.0]}},
+        {"absolute_values": {"min_gap": []}},
+        {"absolute_values": {"min_gap": [math.nan]}},
+        {"integer_params": ("min_universe",), "absolute_values": {"min_universe": [2.5]}},
+        {"mirror_grids": [MirrorGrid("rsi_oversold", "rsi_oversold", ((1, 2),))]},
+        {"mirror_grids": [MirrorGrid("rsi_oversold", "nope", ((1, 2),))]},
+        {"mirror_grids": [MirrorGrid("rsi_oversold", "rsi_overbought", ())]},
+    ],
+)
+def test_extended_grid_invalid_arguments(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        parameter_plateau(RSI, lambda p: 1.0, **kwargs)  # type: ignore[arg-type]
 
 
 # --- Monte Carlo de drawdowns ---
