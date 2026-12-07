@@ -19,6 +19,9 @@ Par谩metros: primero los de la clase de activo (``costs.stock``, ``costs.etf``鈥
 tiene entrada en ``costs.exchanges``, sus claves sustituyen a las de la clase. Si la entrada de la bolsa define
 ``commission_per_unit`` o ``commission_rate``, **toda la comisi贸n** sale de ella (las claves de comisi贸n que no
 ponga valen 0 / sin tope), para no mezclar una comisi贸n por acci贸n de EE. UU. con un porcentaje europeo.
+Una entrada de bolsa puede llevar ``by_asset_class: {etf: {buy_tax_rate: 0}}``: sobrescrituras por clase de activo
+que se aplican encima de las de la bolsa (p. ej. los ETF europeos no pagan impuesto de compra). Sin la subsecci贸n,
+todo igual.
 Acciones, ETF e 铆ndices en una moneda distinta de USD **sin** entrada de su bolsa dan ``ValueError`` (no se usan en
 silencio los costes de EE. UU., que son m谩s baratos).
 """
@@ -45,6 +48,7 @@ _RATE_KEYS = (
 )
 _KNOWN_KEYS = set(_RATE_KEYS)
 EXCHANGES_KEY = "exchanges"
+BY_CLASS_KEY = "by_asset_class"
 # Clases cuyas comisiones por defecto son las de EE. UU.: fuera de USD exigen una entrada de su bolsa.
 _US_DEFAULT_CLASSES = {AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX}
 
@@ -106,17 +110,39 @@ class CostModel:
     ) -> None:
         self._params = dict(params)
         self._exchanges: dict[str, dict[str, Any]] = {}
+        self._exchange_classes: dict[str, dict[AssetClass, dict[str, Any]]] = {}
         for name, entry in (exchanges or {}).items():
             if not isinstance(name, str) or not name.strip():
                 raise ValueError(f"costs.{EXCHANGES_KEY}: nombre de bolsa inv谩lido {name!r}")
             where = f"{EXCHANGES_KEY}.{name}"
             if not isinstance(entry, Mapping):
                 raise ValueError(f"costs.{where} debe ser un diccionario")
-            _validate_keys(entry, where)
+            plain = {k: v for k, v in entry.items() if k != BY_CLASS_KEY}
+            _validate_keys(plain, where)
             key = name.strip().upper()
             if key in self._exchanges:
                 raise ValueError(f"costs.{EXCHANGES_KEY}: bolsa '{name}' repetida")
-            self._exchanges[key] = dict(entry)
+            self._exchanges[key] = plain
+            self._exchange_classes[key] = self._parse_by_class(entry.get(BY_CLASS_KEY), where)
+
+    @staticmethod
+    def _parse_by_class(data: Any, where: str) -> dict[AssetClass, dict[str, Any]]:
+        """Valida ``by_asset_class`` de una bolsa (clave = clase de activo, valores = claves de coste)."""
+        if data is None:
+            return {}
+        if not isinstance(data, Mapping):
+            raise ValueError(f"costs.{where}.{BY_CLASS_KEY} debe ser un diccionario")
+        parsed: dict[AssetClass, dict[str, Any]] = {}
+        for name, entry in data.items():
+            try:
+                asset_class = AssetClass(name)
+            except ValueError as exc:
+                raise ValueError(f"costs.{where}.{BY_CLASS_KEY}: clase de activo desconocida '{name}'") from exc
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"costs.{where}.{BY_CLASS_KEY}.{name} debe ser un diccionario")
+            _validate_keys(entry, f"{where}.{BY_CLASS_KEY}.{name}")
+            parsed[asset_class] = dict(entry)
+        return parsed
 
     @classmethod
     def from_dict(cls, costs: Mapping[str, Any]) -> CostModel:
@@ -158,7 +184,9 @@ class CostModel:
         exchange = (instrument.exchange or "").strip().upper()
         override = self._exchanges.get(exchange) if exchange else None
         if override is not None:
-            return base.with_override(override)
+            params = base.with_override(override)
+            by_class = self._exchange_classes.get(exchange, {}).get(instrument.asset_class)
+            return params.with_override(by_class) if by_class else params
         if instrument.asset_class in _US_DEFAULT_CLASSES and instrument.currency.strip().upper() != "USD":
             raise ValueError(
                 f"costes desconocidos para {instrument.symbol} ({instrument.exchange}, {instrument.currency}): "
