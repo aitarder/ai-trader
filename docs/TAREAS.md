@@ -107,6 +107,28 @@ cada investigación.
 | S17 | `execution/` + `engine/` splits en real | `feat/splits-real` | Decisión #31: antes de operar en IBKR se leen los splits/dividendos del día (C3), se ajustan stops y cantidades y se cuadran con las posiciones de IBKR; si no cuadra, ese activo no opera ese día y se avisa. Tests con broker falso |
 | S18 | `engine/` vela del viernes | `feat/vela-tardia-calendario` | Decisión #32: una vela solo se descarta por "tardía" si la siguiente sesión ya abrió (calendario de sesiones de `data/sessions.py`, festivos fuera de alcance); la del viernes vale hasta la apertura del lunes. Tests |
 
+## Etapa 2c · Operar en paper, ML y laboratorio (Sebastián)
+
+Huecos encontrados al revisar `main` el 7 de diciembre: sin ellos el motor solo sabe hacer backtest. Mismo método
+(en orden, uno a la vez, rama fija). Ninguno decide las cuestiones abiertas (cortos, capital y pérdida máxima,
+umbrales, nube, Kraken): todo lo que dependa de ellas queda **configurable** con el valor prudente de hoy. Los
+puertos de dinero real siguen bloqueados en `execution/settings.py` y ningún bloque los abre.
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S19 | `engine/` operar en paper cada sesión | `feat/operar-paper` | `engine/live.py`: `python -m engine.live` ejecuta el mismo `Engine.step(now)` con `IbkrBroker` (solo paper: las guardas de `execution/settings.py` no se tocan). En bucle (`--bucle`) da un paso cada pocos minutos mientras el mercado de algún activo esté abierto (cripto 24/7; bolsa según el horario de `config/data`), o uno solo con `--una-vez`. Decide sobre cada activo cuando tiene vela nueva. Antes de cada paso actualiza las velas con `data/` y comprueba que la última vela es la de la sesión; si no, no opera ese activo y lo apunta. Diario JSONL, estado y kill-switch persistentes en disco (los de S5); candado para que no corran dos procesos; capital asignado, universo y hora en `config/live.example.yaml`. Tests de punta a punta con cliente IBKR falso (sin red) |
+| S15b | `execution/` probar los stops en IBKR paper | `feat/stop-broker-paper` | `python -m tools.probar_stops_ibkr`: contra la cuenta **paper** (TWS/Gateway abierto en el PC de Sebastián) coloca y cancela una orden `TRAIL` y una `STP LMT` de 1 acción y comprueba que IBKR las acepta con los campos que manda `IbkrBroker` (S15). Guarda el resultado en `docs/pruebas/S15b_<fecha>.md`. Lo ejecuta un humano: la sesión de Claude no tiene red. Tests del script con cliente falso |
+| S20 | `portfolio/` director con ML | `feat/director-ml` | Requisito 5 de ARQUITECTURA: modelo reproducible (semilla fija) que pondera los votos de cada estrategia según su historial y el régimen, aprendiendo del diario con resultados **netos de costes**. Solo reentrena en cada ciclo de walk-forward y con un mínimo de operaciones (config); cada versión del modelo queda guardada y registrada en `trial_registry` y solo sustituye a la anterior si pasa `validation/`. Mientras no haya modelo aprobado, el director sigue siendo `VotingDirector` (S2/S9). Cumple `Director`. Tests sin mirar al futuro |
+| S21 | `engine_ai/` laboratorio con Claude | `feat/engine-ai` | Claude por API (clave en `.env`, modelo y límite de gasto en `config/engine_ai.example.yaml`): lee el diario y las métricas, propone variantes de parámetros y explica decisiones en lenguaje claro. Sus propuestas van a `validation/` y al registro de pruebas; **nunca** envía órdenes ni toca el riesgo. Si la API falla, el motor sigue igual y se apunta. Tests con cliente falso (sin red) |
+
+**Propuesta para Carlos (no es bloque hasta que él diga que sí):** **C23** `data/` velas intradía de bolsa
+(rama `feat/data-intradia`): fuente de velas de 1 h para acciones y ETF (p. ej. históricos de IBKR) para que el
+motor pueda decidir durante la sesión y no solo al cierre (lo pidió Sebastián el 7 dic). Antes de operar con ellas,
+validar las estrategias en ese marco temporal. La cripto ya puede usar 1 h con `ccxt:<exchange>:1h`.
+
+Después de S21 siguen **S6** y **S7** (Etapa 3), que pasan a ser lo siguiente de Sebastián cuando el motor esté
+operando en paper.
+
 ## Etapa 3 · Interfaz (al final de todo)
 
 Primero queremos el producto funcionando para nosotros (decisión #24 de `docs/DECISIONES.md`): la API y la app
