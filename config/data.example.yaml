@@ -30,7 +30,10 @@ session_close:
   ARCA: {timezone: America/New_York, time: "16:00"}
   BME: {timezone: Europe/Madrid, time: "17:30"}
   XETRA: {timezone: Europe/Berlin, time: "17:30"}
+  SBF: {timezone: Europe/Paris, time: "17:30"}   # Euronext París (subasta de cierre 17:30-17:35)
+  BVME: {timezone: Europe/Rome, time: "17:30"}   # Borsa Italiana, Milán (subasta de cierre 17:30-17:35)
   LSE: {timezone: Europe/London, time: "16:30"}
+  # Códigos de IBKR distintos de los nuestros (IBIS = XETRA, BM = BME...): ver data/exchanges.py
 
 cleaning:
   # Variación de cierre a cierre que se avisa como sospechosa (0.4 = 40 %): splits o errores del proveedor.
