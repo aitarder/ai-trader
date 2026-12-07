@@ -26,3 +26,7 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+seasonality_v1:
+  days_before: 2         # días hábiles del final del mes con voto LONG (penúltimo y último)
+  days_after: 2          # días hábiles del inicio del mes siguiente con voto LONG (1.º y 2.º; en el cierre del 3.º sale)
