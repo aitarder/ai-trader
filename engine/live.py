@@ -1,0 +1,430 @@
+"""Operar en IBKR **paper** cada sesión (bloque S19): ``python -m engine.live --una-vez`` o ``--bucle``.
+
+Ejecuta el MISMO ``Engine.step(now)`` que el backtest, con ``IbkrBroker`` en vez de ``SimBroker`` y el reloj de
+pared como ``now``. En ``--bucle`` da un paso cada ``interval_minutes`` mientras algún mercado del universo esté
+abierto (cripto: siempre; bolsa: de la apertura al cierre + retraso de ``data/``, para recoger la vela de cierre).
+En cada paso entran las ejecuciones de IBKR, se vigila el drawdown y el kill-switch y se decide sobre cada activo
+que tenga una vela NUEVA: con velas diarias una decisión al día por activo (tras el cierre); con velas de 1 h
+(``source: ccxt:<exchange>:1h``) una por hora. La frecuencia de decisión la marca la vela de cada activo, no el
+reloj del bucle; los stops viven en IBKR y actúan en cualquier momento de la sesión. Cada paso:
+
+1. Candado (``lock_path``): si otro proceso del motor está corriendo, no hace nada (evita órdenes duplicadas).
+2. Actualiza las velas del universo con ``data/`` (``refresh_data``); un fallo de descarga en un activo se apunta
+   en el diario y los demás siguen. Avisa si la última vela de un activo es demasiado vieja (``max_bar_age_hours``):
+   el motor solo decide sobre velas nuevas, así que ese activo no opera ese día.
+3. ``Engine.step(now)``: ejecuciones de IBKR → estado → riesgo → decisiones → órdenes → diario. El estado, el
+   kill-switch y el diario se guardan en disco (``config/engine``), así que un reinicio sigue donde lo dejó.
+
+Seguridad: solo modo ``paper``. Los puertos y cuentas de dinero real los rechaza ``execution/settings.py`` (no se
+tocan aquí). Las cuestiones abiertas (universo, capital, cortos, umbrales) salen de la configuración, no de aquí.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time as time_module
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from core.config import load_config
+from core.contracts import AssetClass, Instrument
+from core.interfaces import BarReader, CostEstimator, EventSource
+from data.config import DataConfig, load_data_config
+from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions, load_actions_csv
+from data.exchanges import canonical_exchange
+from data.ingest import build_source, ingest
+from data.sources.base import DataSource
+from data.store import BarStore, ParquetBackend, PointInTimeReader
+from engine.backtest import default_strategies
+from engine.clock import GuardedReader, require_utc
+from engine.journal import EngineJournal, JsonlJournal, Note
+from engine.runner import Engine, EngineConfig, StepResult
+from execution.ibkr_broker import IbkrBroker
+from execution.ibkr_client import instrument_to_contract
+from execution.settings import IbkrSettings
+from portfolio.director import VotingDirector
+from risk.costs import CostModel
+from risk.kill_switch import KillSwitch
+from risk.limits import RiskLimits, load_risk_limits
+from risk.risk_engine import RiskEngine
+from risk.vol_target import PortfolioVolTarget
+
+MODE = "paper"  # S19 solo opera en paper; el paso a real es una decisión de Carlos y Sebastián
+
+
+class LockedError(RuntimeError):
+    """Otro proceso del motor tiene el candado."""
+
+
+@dataclass(frozen=True, slots=True)
+class LiveAsset:
+    """Un activo del universo y la fuente de la que se actualizan sus velas."""
+
+    instrument: Instrument
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
+class LiveConfig:
+    """Parámetros de ``config/live.example.yaml``."""
+
+    assets: tuple[LiveAsset, ...]
+    refresh_data: bool = True
+    refresh_days: int = 10
+    history_start: datetime = datetime(2018, 1, 1, tzinfo=UTC)
+    max_bar_age: timedelta = timedelta(hours=96)
+    interval_minutes: float = 5.0
+    lock_path: Path = field(default=Path("engine_state/live.lock"))
+
+    def __post_init__(self) -> None:
+        if not self.assets:
+            raise ValueError("live: el universo está vacío")
+        instruments = [a.instrument for a in self.assets]
+        if len(set(instruments)) != len(instruments):
+            raise ValueError("live: el universo tiene activos repetidos")
+        if self.refresh_days < 1:
+            raise ValueError("live: refresh_days debe ser al menos 1")
+        if self.interval_minutes <= 0:
+            raise ValueError("live: interval_minutes debe ser positivo")
+        if self.max_bar_age <= timedelta(0):
+            raise ValueError("live: max_bar_age_hours debe ser positivo")
+
+    @property
+    def universe(self) -> tuple[Instrument, ...]:
+        return tuple(a.instrument for a in self.assets)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LiveConfig:
+        raw_universe = data.get("universe") or []
+        if not isinstance(raw_universe, list):
+            raise ValueError("live: 'universe' debe ser una lista")
+        assets: list[LiveAsset] = []
+        for entry in raw_universe:
+            if not isinstance(entry, Mapping) or not entry.get("symbol") or not entry.get("asset_class"):
+                raise ValueError(f"live: cada activo necesita symbol y asset_class, recibido {entry!r}")
+            instrument = Instrument(
+                str(entry["symbol"]),
+                AssetClass(str(entry["asset_class"])),
+                str(entry.get("currency") or "USD").upper(),
+                canonical_exchange(entry.get("exchange")),
+            )
+            assets.append(LiveAsset(instrument, str(entry.get("source") or "yahoo")))
+        refresh = data.get("refresh_data", True)
+        if not isinstance(refresh, bool):
+            raise ValueError(f"live: refresh_data debe ser true o false, recibido {refresh!r}")
+        start = date.fromisoformat(str(data.get("history_start") or "2018-01-01"))
+        return cls(
+            assets=tuple(assets),
+            refresh_data=refresh,
+            refresh_days=int(data.get("refresh_days", 10)),
+            history_start=datetime.combine(start, time(0), tzinfo=UTC),
+            max_bar_age=timedelta(hours=float(data.get("max_bar_age_hours", 96))),
+            interval_minutes=float(data.get("interval_minutes", 5)),
+            lock_path=Path(str(data.get("lock_path") or "engine_state/live.lock")),
+        )
+
+    @classmethod
+    def from_config(cls) -> LiveConfig:
+        return cls.from_dict(load_config("live"))
+
+
+def check_tradable(universe: Sequence[Instrument], settings: IbkrSettings) -> None:
+    """Falla al arrancar si algún activo no se puede operar en IBKR (mejor que descubrirlo con una orden)."""
+    for instrument in universe:
+        instrument_to_contract(
+            instrument, base_currency=settings.base_currency, crypto_exchange=settings.crypto_exchange
+        )
+
+
+@contextmanager
+def process_lock(path: Path, now: datetime) -> Iterator[None]:
+    """Candado de archivo (vale en Mac, Windows y Linux). Si el proceso muere, el archivo queda: bórralo a mano
+    tras comprobar que no hay otro ``engine.live`` corriendo (el mensaje lo explica)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError as exc:
+        owner = path.read_text(encoding="utf-8", errors="replace").strip()
+        raise LockedError(
+            f"ya hay un motor en marcha ({owner or 'sin datos'}). Si no es así (se cerró de golpe), borra {path}"
+        ) from exc
+    try:
+        os.write(fd, f"pid {os.getpid()} desde {now.isoformat(timespec='seconds')}".encode())
+        os.close(fd)
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def refresh_bars(
+    assets: Sequence[LiveAsset],
+    store: BarStore,
+    data_config: DataConfig,
+    now: datetime,
+    *,
+    refresh_days: int,
+    history_start: datetime,
+    source_factory: Callable[[str, DataConfig], DataSource] = build_source,
+) -> list[str]:
+    """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás)."""
+    notes: list[str] = []
+    known = set(store.instruments())
+    for asset in assets:
+        start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
+        try:
+            report = ingest(
+                source_factory(asset.source, data_config),
+                asset.instrument,
+                start,
+                now,
+                store,
+                data_config,
+                retrieved_at=now,
+            )
+        except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
+            notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
+            continue
+        if report.write.conflicts:
+            notes.append(
+                f"datos: {asset.instrument.symbol} tiene {report.write.conflicts} vela(s) que no cuadran con lo "
+                "guardado (se mantiene lo guardado; revisar)"
+            )
+    return notes
+
+
+def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetime, max_age: timedelta) -> list[str]:
+    """Activos cuya última vela conocida es más vieja que ``max_age`` (ese día no operan: no hay vela nueva)."""
+    stale: list[str] = []
+    for instrument in universe:
+        last = reader.latest(instrument, as_of=now, count=1)
+        if not last:
+            stale.append(f"{instrument.symbol} (sin velas)")
+        elif now - last[-1].timestamp > max_age:
+            stale.append(f"{instrument.symbol} (última {last[-1].timestamp.isoformat(timespec='minutes')})")
+    return stale
+
+
+_ALWAYS_OPEN = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
+
+
+def market_open(now: datetime, universe: Sequence[Instrument], data_config: DataConfig, *, grace: timedelta) -> bool:
+    """True si toca dar pasos: algún activo es cripto/forex o la sesión de su bolsa está abierta.
+
+    La ventana de una bolsa va de la apertura al cierre + retraso de ``data/`` + ``grace``, para recoger la vela de
+    cierre en cuanto está disponible. Sin hora de apertura en ``config/data`` se toman las 8 h antes del cierre.
+    Fines de semana fuera; los festivos se cuentan como sesión (un paso de más no hace nada: no hay vela nueva).
+    """
+    require_utc("now", now)
+    for instrument in universe:
+        if instrument.asset_class in _ALWAYS_OPEN:
+            return True
+        session = data_config.sessions.close_for(instrument)
+        local_day = now.astimezone(ZoneInfo(session.timezone)).date()
+        for day in (local_day, local_day - timedelta(days=1)):
+            if day.weekday() >= 5:
+                continue
+            close = session.close_utc(day)
+            opens = session.open_utc(day) if session.open_time is not None else close - timedelta(hours=8)
+            if opens <= now <= close + data_config.delay_for(instrument.asset_class) + grace:
+                return True
+    return False
+
+
+@dataclass(slots=True)
+class LiveSession:
+    """El motor montado para paper. Se construye con ``build_session``; los tests le pasan un cliente IBKR falso."""
+
+    engine: Engine
+    broker: IbkrBroker
+    journal: EngineJournal
+    config: LiveConfig
+    store: BarStore
+    data_config: DataConfig
+    raw_reader: PointInTimeReader
+    source_factory: Callable[[str, DataConfig], DataSource] = build_source
+
+    def run_once(self, now: datetime) -> StepResult:
+        """Un paso completo (con candado). Los errores quedan en el diario y se relanzan."""
+        require_utc("now", now)
+        with process_lock(self.config.lock_path, now):
+            notes: list[str] = []
+            if self.config.refresh_data:
+                notes += refresh_bars(
+                    self.config.assets,
+                    self.store,
+                    self.data_config,
+                    now,
+                    refresh_days=self.config.refresh_days,
+                    history_start=self.config.history_start,
+                    source_factory=self.source_factory,
+                )
+            stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
+            if stale:
+                notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
+            for text in notes:
+                self.journal.record_note(Note(now, text), MODE)
+            return self.engine.step(now)
+
+
+def build_session(
+    *,
+    client: Any,
+    config: LiveConfig,
+    store: BarStore,
+    data_config: DataConfig,
+    journal: EngineJournal,
+    settings: IbkrSettings | None = None,
+    engine_config: EngineConfig | None = None,
+    limits: RiskLimits | None = None,
+    costs: CostEstimator | None = None,
+    actions: CorporateActionSource | None = None,
+    event_sources: Sequence[EventSource] = (),
+    capital: float | None = None,
+    source_factory: Callable[[str, DataConfig], DataSource] = build_source,
+) -> LiveSession:
+    """Monta el motor de paper con las piezas reales (las mismas que ``engine.backtest``) e ``IbkrBroker``."""
+    settings = settings or IbkrSettings.load()
+    check_tradable(config.universe, settings)
+    limits = limits or load_risk_limits()
+    costs = costs or CostModel.from_config()
+    engine_config = engine_config or EngineConfig.from_config()
+    actions = actions if actions is not None else MemoryCorporateActions()
+    allocated = capital or engine_config.allocated_capital or limits.allocated_capital
+
+    raw = PointInTimeReader(store)
+    # Estrategias y director: precios ajustados point-in-time (C3); IBKR ejecuta a precios reales.
+    reader = GuardedReader(AdjustedReader(raw, actions))
+    kill_switch = KillSwitch()
+    broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe)
+    engine = Engine(
+        reader=reader,
+        universe=config.universe,
+        strategies=default_strategies(reader, config.universe),
+        director=VotingDirector(reader, costs, allow_short=limits.allow_short),
+        risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
+        broker=broker,
+        journal=journal,
+        kill_switch=kill_switch,
+        allocated_capital=allocated,
+        mode=MODE,
+        config=engine_config,
+        event_sources=event_sources,
+        corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
+        sessions=data_config.sessions,
+    )
+    return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory)
+
+
+def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
+    path = data_config.corporate_actions_path
+    if path is not None and path.exists():
+        return load_actions_csv(path, store.instruments(), sessions=data_config.sessions)
+    print(
+        f"AVISO: no hay archivo de acciones corporativas ({path}): un split se verá como un desplome y el motor no "
+        "podrá cuadrarlo con IBKR.",
+        file=sys.stderr,
+    )
+    return MemoryCorporateActions()
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Callable[[float], None] = time_module.sleep,
+    client_factory: Callable[[], Any] | None = None,
+) -> int:
+    parser = argparse.ArgumentParser(prog="python -m engine.live", description="Motor operando en IBKR paper")
+    when = parser.add_mutually_exclusive_group(required=True)
+    when.add_argument("--una-vez", action="store_true", help="un paso ahora y termina (para cron o el Programador)")
+    when.add_argument(
+        "--bucle", action="store_true", help="un paso cada interval_minutes mientras algún mercado esté abierto"
+    )
+    when.add_argument("--parar", metavar="MOTIVO", help="activa el kill-switch (cierra todo en el siguiente paso)")
+    when.add_argument("--reanudar", metavar="QUIEN", help="desactiva el kill-switch (queda en el diario quién)")
+    parser.add_argument("--capital", type=float, default=None, help="capital asignado (por defecto, config)")
+    parser.add_argument("--pasos", type=int, default=None, help=argparse.SUPPRESS)  # tests: límite de --bucle
+    args = parser.parse_args(argv)
+
+    try:
+        config = LiveConfig.from_config()
+        engine_config = EngineConfig.from_config()
+        data_config = load_data_config()
+        store = BarStore(ParquetBackend(data_config.store_path))
+        if client_factory is None:
+            from execution.ib_async_client import IbAsyncClient
+
+            client_factory = IbAsyncClient
+        journal_path = engine_config.journal_path or Path("engine_state/journal.jsonl")
+        journal_path.parent.mkdir(parents=True, exist_ok=True)
+        journal = JsonlJournal(journal_path)
+        session = build_session(
+            client=client_factory(),
+            config=config,
+            store=store,
+            data_config=data_config,
+            journal=journal,
+            engine_config=engine_config,
+            actions=_load_actions(data_config, store),
+            capital=args.capital,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if args.parar:
+            session.engine.activate_kill_switch(args.parar, clock())
+            print("Kill-switch ACTIVADO: no entra nada nuevo y en el siguiente paso se cierran las posiciones.")
+            return 0
+        if args.reanudar:
+            session.engine.deactivate_kill_switch(clock(), args.reanudar)
+            print("Kill-switch desactivado.")
+            return 0
+        steps = 0
+        interval = timedelta(minutes=config.interval_minutes)
+        idle_logged = False
+        while True:
+            now = clock()
+            if args.bucle and not market_open(now, config.universe, data_config, grace=2 * interval):
+                if not idle_logged:
+                    print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
+                    idle_logged = True
+                sleep(interval.total_seconds())
+                continue
+            idle_logged = False
+            try:
+                result = session.run_once(now)
+            except LockedError as exc:
+                print(str(exc), file=sys.stderr)
+                return 3
+            except Exception as exc:  # ya está en el diario; en bucle se reintenta en el siguiente paso
+                print(f"Error en el paso: {type(exc).__name__}: {exc}", file=sys.stderr)
+                if not args.bucle:
+                    return 1
+            else:
+                if result.fills or result.decisions or not args.bucle:
+                    print(
+                        f"{result.now.isoformat(timespec='minutes')}: equity {result.state.equity:,.2f} · "
+                        f"{len(result.fills)} ejecuciones · {len(result.decisions)} decisiones",
+                        flush=True,
+                    )
+            steps += 1
+            if args.una_vez or (args.pasos is not None and steps >= args.pasos):
+                return 0
+            sleep(interval.total_seconds())
+    finally:
+        session.broker.disconnect()
+        if isinstance(journal, JsonlJournal):
+            journal.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
