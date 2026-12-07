@@ -20,12 +20,3 @@ pending_order_timeout_hours: 120
 state_path: engine_state/engine_state.json
 journal_path: engine_state/journal.jsonl
 
-# Deslistados (S13, de I2): retorno aplicado al último precio cuando un valor se deslista por malos resultados y el
-# proveedor no da precio final. Por bolsa (Instrument.exchange). Nasdaq −0,55 (Shumway y Warther 1999);
-# NYSE/AMEX −0,30 PROVISIONAL, sin confirmar. Cuando C17 los ponga en config/data, hay que dejar una sola copia.
-delisting:
-  return_default:
-    NASDAQ: -0.55
-    NYSE: -0.30
-    AMEX: -0.30
-    default: -0.55

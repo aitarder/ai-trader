@@ -2,82 +2,83 @@
 
 Cuando un valor deja de cotizar ya no hay vela siguiente donde ejecutar un FLAT: la posición se quedaría abierta y
 valorada a su último precio para siempre (sesgo de supervivencia: se pierde justo la caída). El motor consume el
-evento de deslistado y cierra la posición:
+``data.delisting.DelistingEvent`` de C17 y cierra la posición a:
 
-- al ``final_price`` del evento (último precio o pago de la compra), si lo trae;
-- si no, y la baja fue por malos resultados (``reason == "performance"``), al último precio × (1 + retorno por
-  defecto de su bolsa) (``delisting.return_default`` en ``config/engine``; Nasdaq −0,55 [Shumway y Warther 1999],
-  NYSE/AMEX −0,30 PROVISIONAL sin confirmar, ver I2);
-- si no, al último precio conocido.
+    precio = (``last_price`` del evento, o el último precio conocido por el broker) × (1 + ``final_return``)
 
-C17 (de Carlos) aún no está en ``main``: aquí solo se fija lo que el motor necesita (``Delisting`` y
-``DelistingSource``). Cuando C17 entre, su fuente cumple este protocolo o se adapta con unas líneas.
+``final_return`` ya trae el retorno por defecto de la bolsa si la baja fue por malos resultados y faltaba el dato
+(``survivorship.delisting_return_default`` de ``config/data``). Si es ``None`` (compra o cambio de ticker sin dato),
+se cierra al último precio y el diario lo avisa.
+
+Point-in-time: ``delisted_on`` es el último día de cotización; el evento se usa a partir del día UTC siguiente.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 
-from core.contracts import Instrument, LookAheadError
+from data.delisting import DelistingEvent, delisting_events
+from data.universe import MemoryUniverse
 
-PERFORMANCE = "performance"
-
-
-@dataclass(frozen=True, slots=True)
-class Delisting:
-    """Un valor deja de cotizar en ``delisted_at``; se supo en ``available_at``."""
-
-    instrument: Instrument
-    delisted_at: datetime
-    available_at: datetime
-    reason: str  # "performance" (malos resultados, quiebra, exclusión), "acquisition", "other"…
-    final_price: float | None = None  # último precio o pago por acción, si el proveedor lo da
-
-    def __post_init__(self) -> None:
-        for name in ("delisted_at", "available_at"):
-            value = getattr(self, name)
-            if value.tzinfo is None or value.utcoffset() is None:
-                raise ValueError(f"{name} debe llevar zona horaria (UTC)")
-        if self.final_price is not None and not self.final_price >= 0:
-            raise ValueError("final_price no puede ser negativo")
+MIN_PRICE = 1e-6  # ``Fill`` exige precio positivo: una baja del −100 % se liquida a este precio
 
 
 class DelistingSource(Protocol):
-    """Deslistados conocidos en ``as_of`` (``available_at <= as_of``)."""
+    """Deslistados conocidos en ``as_of``."""
 
-    def delistings(self, *, as_of: datetime) -> Sequence[Delisting]: ...
+    def delistings(self, *, as_of: datetime) -> Sequence[DelistingEvent]: ...
+
+
+def is_known(event: DelistingEvent, now: datetime) -> bool:
+    """Se conoce a partir del día siguiente a su último día de cotización."""
+    return event.delisted_on < now.date()
 
 
 class MemoryDelistings:
-    """Fuente en memoria (tests y backtests con una lista conocida)."""
+    """Lista fija de eventos (tests y backtests con bajas conocidas)."""
 
-    def __init__(self, items: Sequence[Delisting]) -> None:
-        self._items = tuple(items)
+    def __init__(self, events: Sequence[DelistingEvent]) -> None:
+        self._events = tuple(events)
 
-    def delistings(self, *, as_of: datetime) -> Sequence[Delisting]:
-        return [d for d in self._items if d.available_at <= as_of]
-
-
-def check_known(delisting: Delisting, now: datetime) -> None:
-    if delisting.available_at > now:
-        raise LookAheadError(f"deslistado de {delisting.instrument.symbol} aún no conocido en {now.isoformat()}")
+    def delistings(self, *, as_of: datetime) -> Sequence[DelistingEvent]:
+        return [e for e in self._events if is_known(e, as_of)]
 
 
-def default_return(delisting: Delisting, defaults: Mapping[str, float]) -> float:
-    """Retorno aplicado al último precio cuando no hay ``final_price`` (0 si no fue por malos resultados)."""
-    if delisting.final_price is not None or delisting.reason != PERFORMANCE:
-        return 0.0
-    exchange = (delisting.instrument.exchange or "").upper()
-    return defaults.get(exchange, defaults.get("default", 0.0))
+class UniverseDelistings:
+    """Adapta ``data.delisting.delisting_events`` (C17) a ``DelistingSource``."""
+
+    def __init__(
+        self,
+        universe: MemoryUniverse,
+        defaults: Mapping[str, float],
+        *,
+        last_prices: Mapping[str, float] | None = None,
+        final_returns: Mapping[str, float] | None = None,
+    ) -> None:
+        self.universe = universe
+        self.defaults = defaults
+        self.last_prices = last_prices
+        self.final_returns = final_returns
+
+    def delistings(self, *, as_of: datetime) -> Sequence[DelistingEvent]:
+        day: date = as_of.date()
+        events = delisting_events(
+            self.universe, day, self.defaults, last_prices=self.last_prices, final_returns=self.final_returns
+        )
+        return [e for e in events if is_known(e, as_of)]
 
 
-def settlement_price(delisting: Delisting, last_price: float, defaults: Mapping[str, float]) -> float:
-    """Precio al que se cierra la posición. Nunca 0 (``Fill`` exige precio positivo): mínimo 1e-6."""
-    if delisting.final_price is not None:
-        price = delisting.final_price
-    else:
-        price = last_price * (1 + default_return(delisting, defaults))
-    return max(price, 1e-6)
+def settlement_price(event: DelistingEvent, broker_last: float) -> float:
+    """Precio de liquidación: (último precio del evento o del broker) × (1 + retorno final)."""
+    base = event.last_price if event.last_price is not None else broker_last
+    ret = event.final_return if event.final_return is not None else 0.0
+    return max(base * (1 + ret), MIN_PRICE)
+
+
+def describe(event: DelistingEvent) -> str:
+    if event.final_return is None:
+        return "sin retorno final (falta el dato real): al último precio"
+    kind = "por defecto de su bolsa" if event.return_is_estimated else "real"
+    return f"retorno final {event.final_return:+.0%} ({kind})"

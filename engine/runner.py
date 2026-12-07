@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -67,7 +67,7 @@ from core.interfaces import Broker, Director, EventSource, RiskGate
 from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
 from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
-from engine.delisting import Delisting, DelistingSource, check_known, default_return, settlement_price
+from engine.delisting import DelistingSource, describe, is_known, settlement_price
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from strategies.base_strategy import BaseStrategy
@@ -136,8 +136,6 @@ class EngineConfig:
     allocated_capital: float | None = None  # None = el de config/risk_limits
     state_path: Path | None = None
     journal_path: Path | None = None
-    # S13: retorno aplicado al último precio de un deslistado por malos resultados sin precio final, por bolsa
-    delisting_return_default: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.lookback_bars < 1:
@@ -165,12 +163,7 @@ class EngineConfig:
             raise ValueError(f"allocated_capital debe ser un número o null, recibido {capital!r}")
         state_path = data.get("state_path")
         journal_path = data.get("journal_path")
-        raw_returns = (data.get("delisting") or {}).get("return_default") or {}
-        returns: dict[str, float] = {}
-        for key, value in raw_returns.items():
-            if isinstance(value, bool) or not isinstance(value, int | float) or not -1 <= value <= 0:
-                raise ValueError(f"delisting.return_default.{key} debe estar entre -1 y 0, recibido {value!r}")
-            returns[str(key).upper() if key != "default" else "default"] = float(value)
+
         return cls(
             lookback_bars=lookback,
             enforce_stops=stops,
@@ -178,7 +171,6 @@ class EngineConfig:
             allocated_capital=float(capital) if capital is not None else None,
             state_path=Path(state_path) if state_path else None,
             journal_path=Path(journal_path) if journal_path else None,
-            delisting_return_default=returns,
         )
 
     @classmethod
@@ -225,12 +217,9 @@ class Engine:
         config: EngineConfig | None = None,
         event_sources: Sequence[EventSource] = (),
         other_readers: Sequence[GuardedReader] = (),
-<<<<<<< HEAD
         delistings: DelistingSource | None = None,
-=======
         corporate_actions: CorporateActionSource | None = None,
         sessions: SessionCalendar | None = None,
->>>>>>> origin/main
     ) -> None:
         """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
         dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
@@ -267,12 +256,9 @@ class Engine:
         self.mode = mode
         self.event_sources = tuple(event_sources)
         self.other_readers = tuple(other_readers)
-<<<<<<< HEAD
         self.delistings = delistings
-=======
         self.corporate_actions = corporate_actions
         self.sessions = sessions
->>>>>>> origin/main
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
@@ -425,37 +411,33 @@ class Engine:
         """S13: cierra las posiciones de los valores deslistados conocidos en ``now`` (una sola vez por valor).
 
         Con un broker que sabe liquidarlos (``settle_delisting``, el simulador) se cierra al precio de
-        ``engine.delisting``; con uno real (IBKR liquida él mismo) solo se anota y la reconciliación lo recoge.
+        ``engine.delisting.settlement_price``; con uno real (IBKR liquida él mismo) solo se anota y la
+        reconciliación lo recoge.
         Desde ese momento el activo no recibe más decisiones.
         """
         if self.delistings is None:
             return []
         fills: list[Fill] = []
         universe = set(self.universe)
-        defaults = self.config.delisting_return_default
-        for item in sorted(self.delistings.delistings(as_of=now), key=lambda d: (d.available_at, d.instrument.symbol)):
-            check_known(item, now)
+        for item in sorted(self.delistings.delistings(as_of=now), key=lambda d: (d.delisted_on, d.listing_id)):
+            if not is_known(item, now):
+                raise LookAheadError(f"deslistado de {item.instrument.symbol} aún no conocido en {now.isoformat()}")
             instrument = item.instrument
             if instrument not in universe or instrument in self._state.delisted:
                 continue
-            self._state.delisted[instrument] = item.delisted_at
+            self._state.delisted[instrument] = now
             self._state.pending.pop(instrument, None)
             self._state.released.pop(instrument, None)
             self._state.stops.pop(instrument, None)
             settle = getattr(self.broker, "settle_delisting", None)
-            ret = default_return(item, defaults)
             if not callable(settle):
                 self.journal.record_note(
                     Note(now, f"deslistado ({item.reason}): el broker liquida la posición; se reconcilia", instrument),
                     self.mode,
                 )
                 continue
-            fill = settle(instrument, partial(_settle_price, item, defaults), now)
-            how = (
-                f"precio final {item.final_price:g}"
-                if item.final_price is not None
-                else f"último precio con retorno {ret:+.0%}"
-            )
+            fill = settle(instrument, partial(settlement_price, item), now)
+            how = describe(item)
             if fill is None:
                 self.journal.record_note(
                     Note(now, f"deslistado ({item.reason}) sin posición abierta", instrument), self.mode
@@ -772,13 +754,10 @@ class Engine:
         alive: frozenset[Instrument] = frozenset(),
     ) -> DecisionRecord | None:
         """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
-<<<<<<< HEAD
         if instrument in self._state.delisted:
             return None  # deslistado (S13): ya no cotiza
-=======
         if self._is_blocked_by_actions(instrument, now):
             return None  # split que no cuadra con el broker: hoy no se opera (ni stops) en este activo
->>>>>>> origin/main
         bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
         if not bars:
             return None
@@ -997,10 +976,6 @@ class Engine:
             save_state(self._state, self.config.state_path)
 
 
-<<<<<<< HEAD
-def _settle_price(item: Delisting, defaults: Mapping[str, float], last: float) -> float:
-    return settlement_price(item, last, defaults)
-=======
 def _non_finite_fields(state: PortfolioState) -> list[str]:
     """Campos numéricos del estado que son NaN o infinitos (vacío si todo es finito)."""
     bad = [
@@ -1014,7 +989,6 @@ def _non_finite_fields(state: PortfolioState) -> list[str]:
         if not (math.isfinite(p.quantity) and math.isfinite(p.last_price))
     ]
     return bad
->>>>>>> origin/main
 
 
 def _notes(verdict: RiskVerdict, price: float) -> str:
