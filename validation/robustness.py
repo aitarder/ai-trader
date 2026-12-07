@@ -54,6 +54,8 @@ class PlateauResult:
     median_score: float
     passed: bool
     reason: str
+    max_drop: float = math.nan  # umbrales con los que se calculó (para comprobarlos contra la config)
+    min_fraction_ok: float = math.nan
 
 
 def parameter_plateau(
@@ -160,6 +162,8 @@ def parameter_plateau(
         median_score=median(scores) if scores else math.nan,
         passed=passed,
         reason=reason,
+        max_drop=max_drop,
+        min_fraction_ok=min_fraction_ok,
     )
 
 

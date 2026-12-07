@@ -266,6 +266,8 @@ def test_unknown_sections_are_ignored_for_c6() -> None:
         ("thresholds", "min_sharpee", 1.0, "sobran"),
         ("thresholds", "min_trades", True, "número"),
         ("thresholds", "min_trades", 2.5, "entero"),
+        ("thresholds", "min_folds", math.inf, "finito"),
+        ("thresholds", "min_trades", math.nan, "finito"),
         ("thresholds", "require_walk_forward", "yes", "true o false"),
         ("thresholds", "max_drawdown", 25, "entre 0 y 1"),
         ("periods_per_year", "crypto", 0, "crypto"),

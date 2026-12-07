@@ -6,6 +6,8 @@ import math
 import random
 from datetime import UTC, datetime, timedelta
 from itertools import combinations
+from statistics import fmean
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,6 +21,7 @@ from validation.cpcv import (
     probability_of_backtest_overfitting,
     run_cpcv,
 )
+from validation.metrics import sharpe_ratio
 
 T0 = datetime(2020, 1, 1, tzinfo=UTC)
 DAY = timedelta(days=1)
@@ -291,3 +294,43 @@ def test_pbo_invalid_inputs() -> None:
         probability_of_backtest_overfitting([[0.1] * 9, [0.2] * 9], n_groups=3)
     with pytest.raises(ValueError, match="no finitos"):
         probability_of_backtest_overfitting([[0.1, math.inf, 0.0, 0.1], [0.0] * 4], n_groups=2)
+
+
+# --- revisión: purga y embargo de punta a punta y horario de verano ---
+
+
+def test_pbo_selects_on_purged_and_embargoed_training() -> None:
+    """La PBO elige la mejor prueba sobre el entrenamiento YA purgado y embargado (no sobre todo el resto)."""
+    rng = random.Random(1)
+    trials = [[rng.gauss(0, 0.01) for _ in range(60)] for _ in range(5)]
+    spans = daily_spans(60, 4)
+    result = probability_of_backtest_overfitting(trials, n_groups=4, spans=spans, embargo=3 * DAY)
+    expected = []
+    for split in cpcv_splits(60, 4, 2, spans=spans, embargo=3 * DAY):
+        assert split.purged > 0
+        expected.append(max(sharpe_ratio([r[i] for i in split.train_indices]) for r in trials))
+    assert result.mean_is_sharpe == pytest.approx(fmean(expected))
+    assert probability_of_backtest_overfitting(trials, n_groups=4).mean_is_sharpe != result.mean_is_sharpe
+
+
+def test_run_cpcv_passes_purged_splits_to_evaluate() -> None:
+    spans = daily_spans(30, 3)
+    seen: list[CpcvSplit] = []
+
+    def evaluate(split: CpcvSplit) -> list[float]:
+        seen.append(split)
+        return [0.0] * len(split.test_indices)
+
+    run_cpcv(30, 6, 2, evaluate, spans=spans, embargo=DAY)
+    assert seen == list(cpcv_splits(30, 6, 2, spans=spans, embargo=DAY))
+    assert all(s.purged > 0 for s in seen)
+
+
+def test_embargo_counts_real_time_across_dst() -> None:
+    """Con Europe/Madrid y el cambio de hora del 31-mar-2024, el embargo de 24 h son 24 h reales, no 23."""
+    madrid = ZoneInfo("Europe/Madrid")
+    t0 = datetime(2024, 3, 30, tzinfo=UTC)
+    utc = [(t0 + timedelta(hours=i),) * 2 for i in range(60)]
+    local = [(a.astimezone(madrid), b.astimezone(madrid)) for a, b in utc]
+    e = timedelta(hours=24)
+    assert cpcv_splits(60, 3, 1, spans=local, embargo=e) == cpcv_splits(60, 3, 1, spans=utc, embargo=e)

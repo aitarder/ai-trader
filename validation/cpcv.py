@@ -33,7 +33,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import combinations
 from statistics import fmean, median
 
@@ -328,7 +328,8 @@ def _contiguous_blocks(test_groups: Sequence[int], bounds: Sequence[tuple[int, i
 
 def _block_times(spans: Sequence[Span], blocks: Sequence[tuple[int, int]]) -> list[Span]:
     """Inicio y fin en el tiempo de cada bloque de prueba: del primer inicio al último fin de sus etiquetas."""
-    return [(spans[lo][0], max(spans[j][1] for j in range(lo, hi))) for lo, hi in blocks]
+    # En UTC: ``block_end + embargo`` con una zona con horario de verano sumaría hora de reloj, no tiempo real.
+    return [(spans[lo][0], max(spans[j][1] for j in range(lo, hi)).astimezone(UTC)) for lo, hi in blocks]
 
 
 def _leak_status(spans: Sequence[Span], i: int, blocks: Sequence[Span], embargo: timedelta) -> str:
