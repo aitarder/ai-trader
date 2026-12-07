@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Análisis · maqueta</title>
+<style>
+:root{--page:#0f0f10;--surface:#17171a;--ink:#ececec;--muted:#8d8d93;--hair:#26262a;--border:rgba(255,255,255,.08);--accent:#3b8ff0;--good:#22c55e;--bad:#ef4444;--warn:#f2a600;--violet:#8b5cf6;--font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:13px/1.45 var(--font);display:flex;height:900px;overflow:hidden}
+aside{width:232px;border-right:1px solid var(--hair);padding:20px 12px}
+.logo{font-weight:600;font-size:15px;display:flex;gap:10px;align-items:center;padding:0 10px 22px}.logo i{width:26px;height:26px;border-radius:6px;background:#fff;display:inline-block}
+.nav div{padding:7px 10px;border-radius:8px;color:#cfcfd3;font-size:14px;margin-bottom:2px}.nav .sec{color:var(--muted);font-size:11px;letter-spacing:.06em;margin-top:12px}
+.nav .on{background:#1f1f23;border:1px solid var(--border);color:#fff}
+.new{font-size:10px;background:rgba(59,143,240,.18);color:var(--accent);padding:1px 6px;border-radius:6px;margin-left:6px}
+main{flex:1;padding:22px 32px;overflow:hidden}
+h1{margin:0;font-size:19px;font-weight:600}.sub{color:var(--muted);margin-top:4px}
+.bar{display:flex;gap:10px;align-items:center;margin:18px 0 12px}
+select,.sel{background:#1b1b1f;border:1px solid var(--border);color:var(--ink);border-radius:8px;padding:7px 12px;font:13px var(--font)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}.chip{border:1px solid var(--border);border-radius:999px;padding:4px 11px;color:var(--muted)}
+.chip.on{border-color:rgba(59,143,240,.6);color:#9cc6f7;background:rgba(59,143,240,.1)}
+.grid{display:grid;grid-template-columns:1fr 400px;gap:16px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.card h3{margin:0 0 2px;font-size:13px;font-weight:600}.card .d{color:var(--muted);font-size:12px;margin-bottom:10px}
+.step{display:flex;gap:10px;margin-bottom:10px}.n{width:20px;height:20px;border-radius:50%;background:#222227;color:var(--muted);font-size:11px;display:flex;align-items:center;justify-content:center;flex:none}
+.row{display:flex;justify-content:space-between;align-items:center;font-size:12px;margin:3px 0}
+.vb{height:6px;border-radius:3px;background:#26262b;position:relative;width:110px}.vb span{position:absolute;top:0;height:6px;border-radius:3px}
+.tag{font-size:11px;padding:1px 7px;border-radius:6px}.g{background:rgba(34,197,94,.14);color:#5ee08a}.r{background:rgba(239,68,68,.14);color:#f38080}.y{background:rgba(242,166,0,.14);color:#f5c04a}.b{background:rgba(59,143,240,.14);color:#8fc0f6}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}.kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 14px}.kpi b{display:block;font-size:18px;margin-top:2px}.kpi small{color:var(--muted)}
+.ai{border-left:2px solid var(--violet);padding-left:10px;color:#d6d6da;font-size:12.5px}
+</style></head><body>
+<aside><div class="logo"><i></i>AI Trader</div><div class="nav">
+<div>Panel</div><div>Posiciones</div><div>Estadísticas</div><div>Diario</div>
+<div class="sec">ANÁLISIS</div><div class="on">Análisis<span class="new">nuevo</span></div><div>Estrategias</div><div>Backtests</div>
+<div class="sec">AGENTE</div><div>Preguntar al agente</div><div class="sec">SISTEMA</div><div>Ajustes</div></div></aside>
+<main>
+<h1>Análisis</h1><div class="sub">Cómo ha usado la IA cada herramienta de análisis en una operación concreta</div>
+<div class="bar">
+<select><option>SPY · Compra · 14 oct → 2 nov · +146,82 US$</option></select>
+<select><option>Operaciones del motor (paper)</option></select>
+<span class="sel">◀ anterior</span><span class="sel">siguiente ▶</span>
+<span style="color:var(--muted);margin-left:6px">Operación 41 de 64 · ganadora</span></div>
+<div class="chips"><span style="color:var(--muted);padding:4px 4px 0 0">Ver en:</span>
+<span class="chip on">✓ Gráfico e indicadores</span><span class="chip on">✓ Votos</span><span class="chip on">✓ Director y Monte Carlo</span><span class="chip on">✓ Riesgo</span><span class="chip">Eventos y miedo</span><span class="chip">Costes</span><span class="chip on">✓ Explicación del agente</span></div>
+<div class="grid">
+<div>
+<div class="card" style="padding:12px 12px 6px"><div class="row" style="margin:0 4px 6px"><b>SPY · velas diarias</b><span style="color:var(--muted)">Medias 20/50 · Donchian · RSI · stop · entrada y salida</span></div>
+<svg id="ch" width="100%" height="390" viewBox="0 0 760 390"></svg></div>
+<div class="kpis"><div class="kpi"><small>Resultado neto</small><b style="color:var(--good)">+146,82 US$</b><small>tras 4,10 US$ de costes</small></div>
+<div class="kpi"><small>Duración</small><b>19 días</b><small>horizonte MEDIUM (20)</small></div>
+<div class="kpi"><small>Salida</small><b>Stop trailing</b><small>elegido por volatilidad baja</small></div>
+<div class="kpi"><small>Riesgo usado</small><b>0,82 %</b><small>del capital asignado</small></div></div>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px">
+<div class="card"><h3>Cadena de la decisión</h3><div class="d">14 oct, 21:05 · se ejecuta en la apertura del 15 oct</div>
+<div class="step"><div class="n">1</div><div style="flex:1"><b>Votos de las estrategias</b>
+<div class="row">trend_v2 <span class="vb"><span style="left:55px;width:42px;background:var(--good)"></span></span><span>+0,76 · peso 1,3</span></div>
+<div class="row">momentum_v2 <span class="vb"><span style="left:55px;width:30px;background:var(--good)"></span></span><span>+0,55 · peso 1,1</span></div>
+<div class="row">breakout_v1 <span class="vb"><span style="left:55px;width:24px;background:var(--good)"></span></span><span>+0,44 · peso 0,9</span></div>
+<div class="row">mean_reversion_v2 <span class="vb"><span style="left:40px;width:15px;background:var(--bad)"></span></span><span>−0,28 · peso 0,8</span></div>
+<div class="row" style="color:var(--muted)">tsmom, seasonality, panic… <span>se abstienen</span></div></div></div>
+<div class="step"><div class="n">2</div><div style="flex:1"><b>Director (ML v4)</b><div class="row">Puntuación ponderada <span>+0,42</span></div><div class="row">Probabilidad por votos <span>71 %</span></div></div></div>
+<div class="step"><div class="n">3</div><div style="flex:1"><b>Monte Carlo</b><div class="row">Prob. de beneficio con stop y costes <span>63 %</span></div><div class="row">Se queda la menor <span class="tag b">63 % ≥ 55 % mínimo</span></div></div></div>
+<div class="step"><div class="n">4</div><div style="flex:1"><b>Eventos</b><div class="row">VIX 16,2 · régimen risk-on <span class="tag g">×1,00</span></div></div></div>
+<div class="step" style="margin:0"><div class="n">5</div><div style="flex:1"><b>Riesgo</b> <span class="tag y">REDUCIDA</span><div class="row">Exposición máx. por activo <span>✓</span></div><div class="row">Volatilidad objetivo cartera <span style="color:#f5c04a">recorta 12 → 9 acciones</span></div><div class="row">Kill-switch <span>✓ inactivo</span></div></div></div>
+</div>
+<div class="card"><h3>Explicación del agente</h3><div class="d">Claude · solo explica, no decide</div>
+<div class="ai">Tres estrategias de tendencia coincidían y el ML les da más peso porque han acertado más en los últimos meses. Mean reversion votaba en contra (RSI 68), pero pesa poco. Riesgo recortó el tamaño porque la cartera ya estaba cerca de su volatilidad objetivo. Salió por el stop trailing tras ganar un 5,4 %.</div></div>
+</div></div>
+</main>
+<script>
+const s=document.getElementById('ch');let p=500,html='';const N=70,W=760,T0=10,h=250;const c=[];
+let seed=7;const r=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+for(let i=0;i<N;i++){const t=i>18&&i<45?1.3:(i>=45?-.3:.1);const o=p,cl=p+t+(r()-.5)*7;c.push([o,Math.max(o,cl)+r()*3,Math.min(o,cl)-r()*3,cl]);p=cl}
+const mx=Math.max(...c.map(x=>x[1]))+5,mn=Math.min(...c.map(x=>x[2]))-5;const y=v=>T0+(mx-v)/(mx-mn)*h;const x=i=>20+i*10.2;
+html+=`<rect x="${x(19)-4}" y="${T0}" width="${x(38)-x(19)+8}" height="${h}" fill="rgba(59,143,240,.07)"/>`;
+for(let k=0;k<5;k++)html+=`<line x1="0" x2="${W}" y1="${T0+k*h/4}" y2="${T0+k*h/4}" stroke="#222226"/>`;
+const ma=(n)=>c.map((_,i)=>i<n-1?null:c.slice(i-n+1,i+1).reduce((a,b)=>a+b[3],0)/n);
+[[20,'#3b8ff0'],[50,'#f08a3b']].forEach(([n,col])=>{const m=ma(n);html+=`<polyline fill="none" stroke="${col}" stroke-width="1.6" points="${m.map((v,i)=>v?x(i)+','+y(v):'').join(' ')}"/>`});
+const dh=c.map((_,i)=>Math.max(...c.slice(Math.max(0,i-19),i+1).map(z=>z[1])));html+=`<polyline fill="none" stroke="#666" stroke-dasharray="2 3" points="${dh.map((v,i)=>x(i)+','+y(v)).join(' ')}"/>`;
+c.forEach((k,i)=>{const up=k[3]>=k[0],col=up?'#22c55e':'#ef4444';html+=`<line x1="${x(i)}" x2="${x(i)}" y1="${y(k[1])}" y2="${y(k[2])}" stroke="${col}"/><rect x="${x(i)-3}" y="${y(Math.max(k[0],k[3]))}" width="6" height="${Math.max(1,Math.abs(y(k[0])-y(k[3])))}" fill="${col}"/>`});
+// stop trailing
+let st=[];for(let i=19;i<=38;i++){st.push(x(i)+','+y(Math.max(...c.slice(19,i+1).map(z=>z[3]))*0.975))}
+html+=`<polyline fill="none" stroke="#ef4444" stroke-width="1.4" stroke-dasharray="5 3" points="${st.join(' ')}"/>`;
+html+=`<path d="M${x(19)} ${y(c[19][2])+16} l-6 9 h12z" fill="#22c55e"/><text x="${x(19)-22}" y="${y(c[19][2])+40}" fill="#5ee08a" font-size="11">Entrada</text>`;
+html+=`<path d="M${x(38)} ${y(c[38][1])-16} l-6 -9 h12z" fill="#ef4444"/><text x="${x(38)-26}" y="${y(c[38][1])-30}" fill="#f38080" font-size="11">Salida (stop)</text>`;
+html+=`<text x="${x(38)+10}" y="${y(c[38][3])+30}" fill="#f38080" font-size="10">stop trailing</text>`;
+// RSI
+const rb=300,rh=70;html+=`<line x1="0" x2="${W}" y1="${rb}" y2="${rb}" stroke="#222226"/><line x1="0" x2="${W}" y1="${rb+rh*.3}" y2="${rb+rh*.3}" stroke="#333" stroke-dasharray="2 3"/><line x1="0" x2="${W}" y1="${rb+rh*.7}" y2="${rb+rh*.7}" stroke="#333" stroke-dasharray="2 3"/>`;
+let rs=[];c.forEach((k,i)=>{const v=50+(k[3]-(ma(14)[i]||k[3]))*3.2;rs.push(x(i)+','+(rb+rh-(Math.min(95,Math.max(5,v))/100)*rh))});html+=`<polyline fill="none" stroke="#8b5cf6" stroke-width="1.3" points="${rs.join(' ')}"/><text x="4" y="${rb+12}" fill="#8d8d93" font-size="10">RSI 14 · 68 al entrar</text>`;
+s.innerHTML=html;
+</script></body></html>
