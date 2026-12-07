@@ -1,0 +1,242 @@
+import { useEffect, useRef, useState } from "react";
+import { BrandMark, Icon, type IconName } from "./components/Icon";
+import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
+import { useResource } from "./lib/api";
+import { ago } from "./lib/format";
+import { notify } from "./lib/notify";
+import { useSettings } from "./lib/settings";
+import type { Status } from "./lib/types";
+import { Ajustes } from "./views/Ajustes";
+import { Backtests } from "./views/Backtests";
+import { Diario } from "./views/Diario";
+import { Estrategias } from "./views/Estrategias";
+import { Panel } from "./views/Panel";
+import { Posiciones } from "./views/Posiciones";
+
+type Section = "panel" | "posiciones" | "diario" | "estrategias" | "backtests" | "ajustes";
+
+const SECTIONS: { id: Section; label: string; icon: IconName; title: string; subtitle: string }[] = [
+  { id: "panel", label: "Panel", icon: "panel", title: "Panel", subtitle: "Cómo va la cuenta ahora mismo" },
+  { id: "posiciones", label: "Posiciones", icon: "posiciones", title: "Posiciones", subtitle: "Lo que hay abierto y sus stops" },
+  { id: "diario", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
+  { id: "estrategias", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
+  { id: "backtests", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
+  { id: "ajustes", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
+];
+
+const MODE_LABEL: Record<string, string> = {
+  simulacion: "Simulación",
+  semiautomatico: "Semiautomático",
+  automatico: "Automático",
+};
+
+export function App() {
+  const { settings } = useSettings();
+  const [section, setSection] = useState<Section>("panel");
+  const status = useResource<Status>("/estado", 5000);
+  const s = status.data;
+  const motor = s?.motor ?? null;
+  const online = status.data !== null && status.error === null;
+  useNotifications(status.data, status.error !== null, settings.notifications);
+
+  // Atajos: ⌘/Ctrl + 1…6 cambian de sección.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const i = Number(e.key) - 1;
+      const target = SECTIONS[i];
+      if (target) {
+        e.preventDefault();
+        setSection(target.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const current = SECTIONS.find((x) => x.id === section) ?? SECTIONS[0]!;
+  const openPositions = motor?.positions.length ?? 0;
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <BrandMark />
+          AI Trader
+        </div>
+        <nav aria-label="Secciones">
+          {SECTIONS.slice(0, 5).map((x) => (
+            <NavItem key={x.id} item={x} active={section === x.id} onSelect={setSection}
+              badge={x.id === "posiciones" && openPositions > 0 ? openPositions : undefined} />
+          ))}
+          <div className="nav-label">Sistema</div>
+          <NavItem item={SECTIONS[5]!} active={section === "ajustes"} onSelect={setSection} />
+        </nav>
+        <div className="sidebar-foot">
+          <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
+            hasMotor={motor !== null} errorKind={status.error?.kind ?? null} />
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <h1>{current.title}</h1>
+            <p>{current.subtitle}</p>
+          </div>
+          <div className="topbar-actions">
+            {s ? (
+              <span className={`pill ${s.modo_aplicado ? "accent" : "warn"}`} title={s.modo_aplicado ? "Modo activo" : "Guardado, aún no se aplica: el motor opera en simulación"}>
+                {MODE_LABEL[s.modo] ?? s.modo}
+                {motor?.mode === "paper" ? " · paper" : ""}
+              </span>
+            ) : null}
+            <KillSwitchControl status={s} onChanged={status.refresh} />
+          </div>
+        </header>
+
+        {settings.demo ? (
+          <div className="banner demo" role="status">
+            <Icon name="info" />
+            <span>
+              <strong>Modo demostración.</strong> Todos los datos son ficticios; nada llega al motor ni al broker.
+            </span>
+            <span className="spacer" />
+            <button className="btn small ghost" onClick={() => setSection("ajustes")}>Cambiar en Ajustes</button>
+          </div>
+        ) : null}
+        {motor?.kill_switch.active ? <KillBanner status={s!} onChanged={status.refresh} /> : null}
+        {!settings.demo && status.error && section !== "ajustes" ? (
+          <div className="banner offline" role="status">
+            <span className="dot bad" />
+            <span>
+              <strong>Sin conexión con el motor.</strong>{" "}
+              {status.error.kind === "token" ? "El token no coincide." : "Se reintenta solo cada 5 segundos."}
+            </span>
+            <span className="spacer" />
+            <button className="btn small ghost" onClick={() => setSection("ajustes")}>Revisar conexión</button>
+          </div>
+        ) : null}
+
+        <div className="content">
+          <div className="content-inner">
+            {section === "panel" && <Panel status={status} goTo={setSection} />}
+            {section === "posiciones" && <Posiciones status={status} />}
+            {section === "diario" && <Diario />}
+            {section === "estrategias" && <Estrategias />}
+            {section === "backtests" && <Backtests />}
+            {section === "ajustes" && <Ajustes status={status} />}
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function NavItem({
+  item,
+  active,
+  onSelect,
+  badge,
+}: {
+  item: (typeof SECTIONS)[number];
+  active: boolean;
+  onSelect: (s: Section) => void;
+  badge?: number;
+}) {
+  const index = SECTIONS.findIndex((x) => x.id === item.id) + 1;
+  const mac = navigator.platform.toLowerCase().includes("mac");
+  return (
+    <button
+      className="nav-item"
+      aria-current={active ? "page" : undefined}
+      onClick={() => onSelect(item.id)}
+      title={`${item.label} (${mac ? "⌘" : "Ctrl+"}${index})`}
+    >
+      <Icon name={item.icon} />
+      {item.label}
+      {badge !== undefined ? <span className="nav-badge">{badge}</span> : null}
+    </button>
+  );
+}
+
+function ConnectionStatus({
+  online,
+  demo,
+  asOf,
+  hasMotor,
+  errorKind,
+}: {
+  online: boolean;
+  demo: boolean;
+  asOf: string | null;
+  hasMotor: boolean;
+  errorKind: string | null;
+}) {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => force((x) => x + 1), 10_000);
+    return () => window.clearInterval(t);
+  }, []);
+  let dot = "bad";
+  let title = "Sin conexión";
+  let sub = errorKind === "token" ? "Token incorrecto" : "La API no responde";
+  if (online && demo) {
+    dot = "warn";
+    title = "Demostración";
+    sub = "Datos ficticios";
+  } else if (online && !hasMotor) {
+    dot = "warn";
+    title = "API conectada";
+    sub = "El motor aún no ha dado ningún paso";
+  } else if (online && asOf) {
+    // El motor solo da pasos con el mercado abierto: más de un día sin pasos merece mirarlo.
+    const stale = Date.now() - new Date(asOf).getTime() > 86_400_000;
+    dot = stale ? "warn" : "ok";
+    title = "Motor conectado";
+    sub = `Último paso ${ago(asOf)}`;
+  } else if (!online && errorKind === null) {
+    dot = "";
+    title = "Conectando…";
+    sub = "";
+  }
+  return (
+    <div className="conn" aria-live="polite">
+      <span className={`dot ${dot}`} />
+      <div>
+        {title}
+        {sub ? <small>{sub}</small> : null}
+      </div>
+    </div>
+  );
+}
+
+/** Avisos nativos: kill-switch, operaciones nuevas y pérdida de conexión (solo cambios, nunca al arrancar). */
+function useNotifications(status: Status | null, failing: boolean, enabled: boolean) {
+  const prev = useRef<{ kill: boolean; positions: string; failing: boolean; asOf: string } | null>(null);
+  useEffect(() => {
+    const motor = status?.motor;
+    const snap = {
+      kill: motor?.kill_switch.active ?? false,
+      positions: (motor?.positions ?? []).map((p) => `${p.symbol}:${p.quantity}`).sort().join("|"),
+      failing,
+      asOf: motor?.as_of ?? "",
+    };
+    const before = prev.current;
+    prev.current = failing && before ? { ...before, failing } : snap;
+    if (!enabled || !before) return;
+    if (failing && !before.failing) {
+      void notify("AI Trader · sin conexión", "La app ha perdido la conexión con el motor.");
+      return;
+    }
+    if (failing || !motor) return;
+    if (snap.kill && !before.kill) {
+      void notify("Kill-switch activado", motor.kill_switch.reason ?? "El motor ha parado las entradas.");
+    } else if (!snap.kill && before.kill) {
+      void notify("Kill-switch desactivado", "El motor vuelve a operar.");
+    }
+    if (snap.asOf !== before.asOf && snap.positions !== before.positions && motor.last_step.fills > 0) {
+      void notify("Operación ejecutada", `${motor.last_step.fills} ejecución(es) en el último paso. Detalle en el Diario.`);
+    }
+  }, [status, failing, enabled]);
+}

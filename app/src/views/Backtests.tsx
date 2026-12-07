@@ -1,0 +1,132 @@
+import { useEffect, useState } from "react";
+import { Icon } from "../components/Icon";
+import { Card, Empty, ErrorState } from "../components/ui";
+import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ago, dateTime } from "../lib/format";
+import type { BacktestJob, BacktestRequest } from "../lib/types";
+
+const STATE: Record<BacktestJob["estado"], { label: string; tone: string }> = {
+  en_marcha: { label: "En marcha", tone: "accent" },
+  terminado: { label: "Terminado", tone: "good" },
+  error: { label: "Error", tone: "bad" },
+};
+
+export function Backtests() {
+  const [running, setRunning] = useState(false);
+  const jobs = useResource<{ backtests: BacktestJob[] }>("/backtests", running ? 2000 : 15_000);
+  const list = [...(jobs.data?.backtests ?? [])].sort((a, b) => b.empezado.localeCompare(a.empezado));
+  const anyRunning = list.some((j) => j.estado === "en_marcha");
+  useEffect(() => setRunning(anyRunning), [anyRunning]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const current = list.find((j) => j.id === selected) ?? list[0] ?? null;
+
+  return (
+    <div className="grid-main-side" style={{ gridTemplateColumns: "340px minmax(0, 1fr)" }}>
+      <NewBacktest disabled={anyRunning} onStarted={(id) => { setSelected(id); jobs.refresh(); }} />
+      <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
+        <Card title="Resultado" subtitle={current ? `Lanzado ${ago(current.empezado)}` : undefined}
+          actions={current ? <span className={`pill ${STATE[current.estado].tone}`}>{STATE[current.estado].label}</span> : null}>
+          {jobs.error && !jobs.data ? (
+            <ErrorState error={jobs.error} onRetry={jobs.refresh} />
+          ) : !current ? (
+            <Empty icon="backtests" title="Aún no has lanzado ninguno">
+              Elige un periodo a la izquierda. El backtest usa el mismo motor que en real, con costes y sin mirar el
+              futuro; tarda de segundos a unos minutos.
+            </Empty>
+          ) : current.estado === "en_marcha" ? (
+            <Empty icon="refresh" title="Calculando…">El informe aparecerá aquí al terminar.</Empty>
+          ) : current.estado === "error" ? (
+            <pre className="code-block" style={{ color: "var(--bad-ink)" }}>{current.error || "Error sin detalle."}</pre>
+          ) : (
+            <>
+              <pre className="code-block">{current.informe.trim() || "Sin informe."}</pre>
+              <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+                Archivos completos en <span className="mono">{current.carpeta}</span> (en el ordenador del motor).
+              </p>
+            </>
+          )}
+        </Card>
+
+        {list.length > 1 ? (
+          <Card title="Historial de esta sesión" subtitle="La API recuerda los backtests hasta que se reinicia" flush>
+            <div className="list">
+              {list.map((j) => (
+                <button key={j.id} className="list-item nav-item" style={{ borderRadius: 0, padding: "11px 20px", color: "var(--ink)" }}
+                  aria-current={j.id === current?.id ? "true" : undefined} onClick={() => setSelected(j.id)}>
+                  <span className={`pill ${STATE[j.estado].tone}`}>{STATE[j.estado].label}</span>
+                  <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{j.argumentos.filter((a) => a !== "--salida" && !a.startsWith("runs")).join(" ")}</span>
+                  <span className="muted" style={{ marginLeft: "auto", fontSize: 12 }}>{dateTime(j.empezado)}</span>
+                </button>
+              ))}
+            </div>
+          </Card>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (id: string) => void }) {
+  const api = useApiClient();
+  const [desde, setDesde] = useState("2018-01-01");
+  const [hasta, setHasta] = useState("");
+  const [simbolos, setSimbolos] = useState("");
+  const [capital, setCapital] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    const body: BacktestRequest = {
+      desde,
+      hasta: hasta || null,
+      simbolos: simbolos.trim() ? simbolos.split(/[\s,;]+/).filter(Boolean).map((s) => s.toUpperCase()) : null,
+      capital: capital ? Number(capital) : null,
+    };
+    try {
+      const job = await api<BacktestJob>("/backtests", { method: "POST", body });
+      onStarted(job.id);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Nuevo backtest" subtitle="Con los datos y la configuración del motor">
+      <form
+        style={{ display: "flex", flexDirection: "column", gap: 14 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="grid-2" style={{ gap: 12 }}>
+          <div className="field">
+            <label htmlFor="bt-desde">Desde</label>
+            <input id="bt-desde" type="date" className="input" value={desde} onChange={(e) => setDesde(e.target.value)} required />
+          </div>
+          <div className="field">
+            <label htmlFor="bt-hasta">Hasta</label>
+            <input id="bt-hasta" type="date" className="input" value={hasta} onChange={(e) => setHasta(e.target.value)} />
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="bt-simbolos">Activos</label>
+          <input id="bt-simbolos" className="input" value={simbolos} onChange={(e) => setSimbolos(e.target.value)} placeholder="Todos los del universo" />
+          <span className="hint">Separados por comas, p. ej. SPY, QQQ, BTC</span>
+        </div>
+        <div className="field">
+          <label htmlFor="bt-capital">Capital (USD)</label>
+          <input id="bt-capital" type="number" min={1} step="any" className="input" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="El de la configuración" />
+        </div>
+        {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5 }}>{error}</div> : null}
+        <button type="submit" className="btn primary" disabled={busy || disabled || !desde}>
+          <Icon name="play" size={13} /> {disabled ? "Hay uno en marcha…" : busy ? "Lanzando…" : "Lanzar backtest"}
+        </button>
+      </form>
+    </Card>
+  );
+}

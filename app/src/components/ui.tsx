@@ -1,0 +1,183 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { ApiError } from "../lib/api";
+import { Icon, type IconName } from "./Icon";
+
+// Piezas comunes de la interfaz. Todo el texto con colores de texto; el color de estado va siempre con icono o
+// palabra (nunca solo el color).
+
+export function Card({
+  title,
+  subtitle,
+  actions,
+  children,
+  flush = false,
+  className = "",
+}: {
+  title?: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  flush?: boolean;
+  className?: string;
+}) {
+  return (
+    <section className={`card ${className}`}>
+      {title || actions ? (
+        <header className="card-head">
+          <div>
+            {title ? <h2>{title}</h2> : null}
+            {subtitle ? <p>{subtitle}</p> : null}
+          </div>
+          {actions ? <div className="actions">{actions}</div> : null}
+        </header>
+      ) : null}
+      <div className={flush ? "card-body flush" : "card-body"}>{children}</div>
+    </section>
+  );
+}
+
+export function Empty({ icon = "info", title, children }: { icon?: IconName; title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <div className="empty-icon">
+        <Icon name={icon} size={18} />
+      </div>
+      <strong>{title}</strong>
+      {children ? <p>{children}</p> : null}
+    </div>
+  );
+}
+
+/** Mensaje claro cuando una sección no puede cargar. */
+export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () => void }) {
+  const title =
+    error.kind === "sin_conexion"
+      ? "El motor no responde"
+      : error.kind === "token"
+        ? "Falta el token correcto"
+        : "No se ha podido cargar";
+  const text =
+    error.kind === "sin_conexion"
+      ? "Arranca la API en el ordenador del motor con «python -m product_api» o revisa la dirección en Ajustes."
+      : error.kind === "token"
+        ? "Copia en Ajustes el mismo API_TOKEN que tiene el archivo .env del motor."
+        : error.message;
+  return (
+    <Empty icon="plug" title={title}>
+      {text}
+      {onRetry ? (
+        <>
+          <br />
+          <button className="btn small" style={{ marginTop: 12 }} onClick={onRetry}>
+            <Icon name="refresh" size={13} /> Reintentar
+          </button>
+        </>
+      ) : null}
+    </Empty>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+    />
+  );
+}
+
+/** Variación con signo, flecha y color (verde sube, rojo baja). */
+export function Delta({ value, children }: { value: number; children: ReactNode }) {
+  const dir = value > 0 ? "up" : value < 0 ? "down" : "";
+  return (
+    <span className={`delta ${dir}`}>
+      {dir ? <Icon name={dir} size={12} /> : null}
+      {children}
+    </span>
+  );
+}
+
+export function Dialog({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const first = ref.current?.querySelector<HTMLElement>("input, textarea, button");
+    first?.focus();
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      prev?.focus();
+    };
+  }, [onClose]);
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// --- avisos breves -------------------------------------------------------------------------------------------
+
+const ToastContext = createContext<(msg: string) => void>(() => {});
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const show = useCallback((m: string) => {
+    setMsg(m);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setMsg(null), 3200);
+  }, []);
+  return (
+    <ToastContext.Provider value={show}>
+      {children}
+      {msg ? (
+        <div className="toast" role="status">
+          {msg}
+        </div>
+      ) : null}
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast() {
+  return useContext(ToastContext);
+}

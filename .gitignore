@@ -42,3 +42,4 @@ var/
 
 # Informes de la validación con datos reales (tools/validar_todo.py)
 reports/
+app/*.tsbuildinfo
