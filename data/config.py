@@ -69,7 +69,12 @@ def _utc_day(value: object, name: str) -> datetime:
 def _session(raw: object, name: str) -> SessionClose:
     if not isinstance(raw, Mapping) or "timezone" not in raw or "time" not in raw:
         raise ValueError(f"session_close.{name}: necesita 'timezone' y 'time'")
-    return SessionClose(str(raw["timezone"]), time.fromisoformat(str(raw["time"])))
+    opening = raw.get("open")
+    return SessionClose(
+        str(raw["timezone"]),
+        time.fromisoformat(str(raw["time"])),
+        None if opening is None else time.fromisoformat(str(opening)),
+    )
 
 
 def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> DataConfig:

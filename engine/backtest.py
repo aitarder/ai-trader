@@ -35,6 +35,7 @@ from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, Ris
 from core.interfaces import BarReader, CostEstimator
 from data.config import load_data_config
 from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions, load_actions_csv
+from data.sessions import SessionCalendar
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 from engine.clock import GuardedReader
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
@@ -145,12 +146,15 @@ def run_backtest(
     broker_reader: BarReader | None = None,
     actions: CorporateActionSource | None = None,
     director_params: PortfolioParams | None = None,
+    sessions: SessionCalendar | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
     ``base_reader``: velas SIN ajustar del almacén; es lo que ven estrategias y director (ajustado encima si hay
     ``actions``).
     ``director_params``: parámetros del director (por defecto, los de ``config/portfolio``).
+    ``sessions``: calendario de sesiones (decisión #32): una vela diaria solo se descarta por tardía si la siguiente
+    sesión de su mercado ya abrió. El CLI pasa el de ``config/data``; sin él, regla por periodos.
     ``broker_reader``: precios reales para ejecutar y valorar (sin ajustar); por defecto, ``base_reader``.
     ``actions`` (C3): splits y dividendos. Con ellos, ``base_reader`` debe ir SIN ajustar: estrategias y director
     leen precios ajustados point-in-time (cada paso, con lo conocido en ese paso) y el simulador ejecuta a precios
@@ -200,6 +204,7 @@ def run_backtest(
         mode="backtest",
         config=engine_cfg,
         other_readers=(exec_reader,) if exec_reader is not reader else (),
+        sessions=sessions,
     )
     times = step_times(broker_reader or base_reader, universe, start, end)
     if not times:
@@ -417,6 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             limits=limits,
             output_dir=out,
             actions=actions,
+            sessions=data_config.sessions,
         )
     except ValueError as exc:  # p. ej. ninguna vela entre --desde y --hasta
         print(f"No se pudo lanzar el backtest: {exc}", file=sys.stderr)
