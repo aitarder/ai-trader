@@ -164,7 +164,9 @@ class RiskEngine:
             decision=RiskDecision.APPROVE,
             approved_quantity=quantity,
             reasons=(f"cierre de toda la posición ({quantity:g} unidades); cerrar siempre está permitido",),
-            estimated_costs=self.costs.estimate(proposal.instrument, quantity, price),
+            estimated_costs=self.costs.estimate(
+                proposal.instrument, -position.quantity, price
+            ),  # cerrar un largo = venta
             checks=checks,
         )
 
@@ -231,7 +233,8 @@ class RiskEngine:
                 reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada", price, room)
             return self._block(proposal, [*limited_by, reason], checks)
 
-        costs = self.costs.estimate(proposal.instrument, approved, price)
+        signed = approved if proposal.direction is Direction.LONG else -approved  # positiva = compra
+        costs = self.costs.estimate(proposal.instrument, signed, price)
         if approved < requested - EPS:
             return RiskVerdict(
                 proposal=proposal,

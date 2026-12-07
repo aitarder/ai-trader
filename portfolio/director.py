@@ -170,7 +170,10 @@ class VotingDirector:
             quantity = self.quantity_rules.round_down(instrument, notional / price)
             if quantity > 0:
                 notional = quantity * price
-            cost_fraction = 2 * self.costs.estimate(instrument, notional / price, price) / notional
+            # Ida y vuelta = una compra (con impuesto de compra, si lo hay) + una venta, sea largo o corto (S8).
+            units = notional / price
+            round_trip = self.costs.estimate(instrument, units, price) + self.costs.estimate(instrument, -units, price)
+            cost_fraction = round_trip / notional
             mc = simulate(
                 returns,
                 direction=direction,

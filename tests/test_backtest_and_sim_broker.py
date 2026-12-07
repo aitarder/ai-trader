@@ -373,11 +373,12 @@ def test_costes_negativos_del_estimador_fallan() -> None:
         broker.fills(at(1))
 
 
-def test_estimador_recibe_cantidad_sin_signo() -> None:
+def test_estimador_recibe_cantidad_con_signo() -> None:
+    """S8: positiva = compra, negativa = venta (el impuesto de compra solo se cobra en compras)."""
     broker, _, costs = make()
     broker.submit(verdict(AAPL, Direction.SHORT, 3), at(0))
     broker.fills(at(1))
-    assert costs.calls == [(AAPL, 3, 103.0)]
+    assert costs.calls == [(AAPL, -3, 103.0)]
 
 
 def test_cripto_fraccionaria_cierra_sin_residuo() -> None:

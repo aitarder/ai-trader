@@ -12,17 +12,32 @@ allow_short: false              # decisión pendiente; mientras sea false, una p
 
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
-# commission_max_rate (opcional): tope de la comisión como fracción del valor de la orden. IBKR Pro Fixed en
-# acciones y ETF de EE. UU.: 0,005 USD/acción, mínimo 1 USD y máximo 1 % del valor de la orden; cripto: 0,18 %,
-# mínimo 1,75 USD y máximo 1 % del valor (si el 1 % es menor que el mínimo, IBKR cobra el 1 %).
-# Futuros: el multiplicador del contrato no se modela todavía.
+# commission_max_rate (opcional): tope de la comisión como fracción del valor de la orden (0 o ausente = sin tope).
+# IBKR Pro Fixed en acciones y ETF de EE. UU.: 0,005 USD/acción, mínimo 1 USD y máximo 1 % del valor de la orden;
+# cripto: 0,18 %, mínimo 1,75 USD y máximo 1 % del valor (si el 1 % es menor que el mínimo, IBKR cobra el 1 %).
+# buy_tax_rate (opcional): impuesto que se cobra SOLO en compras (fracción del valor).
+# Importes (commission_min…) en la moneda del activo. Futuros: el multiplicador del contrato no se modela todavía.
 costs:
-  stock:  {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0006, slippage: 0.0010}  # EE. UU.; Europa: ver S8
+  stock:  {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0006, slippage: 0.0010}  # EE. UU.
   etf:    {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0003, slippage: 0.0008}
   crypto: {commission_rate: 0.0018, commission_min: 1.75, commission_max_rate: 0.01, half_spread: 0.0010, slippage: 0.0010}
   future: {commission_per_unit: 2.25, commission_min: 2.25, half_spread: 0.0002, slippage: 0.0003}  # ES con tasas de CME
   forex:  {commission_rate: 0.00002, commission_min: 2.0, half_spread: 0.0001, slippage: 0.0001}
-  index:  {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0003, slippage: 0.0008}  # se opera vía ETF
+  index:  {commission_per_unit: 0.005, commission_min: 1.0, commission_max_rate: 0.01, half_spread: 0.0003, slippage: 0.0008}  # vía ETF
+
+  # Sobrescrituras por bolsa (clave = Instrument.exchange, sin distinguir mayúsculas; SBF, BVME e IBIS aún no tienen
+  # sesión de cierre en config/data.example.yaml). Sustituyen las claves indicadas de la clase de activo. Si ponen commission_rate o
+  # commission_per_unit, TODA la comisión sale de aquí (sin tope si no ponen commission_max_rate).
+  # Europa (IBKR Fixed, I1): 0,05 % con mínimo 3 (EUR o GBP). Impuestos de compra por país, aplicados a todo lo
+  # de esa bolsa (prudente: en la realidad solo pagan las grandes empresas en ES/FR y no los ETF en FR/IT/UK).
+  exchanges:
+    BME:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.002}   # España: ITF 0,2 %
+    SBF:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.004}   # Francia (Euronext París): FTT 0,4 %
+    BVME:  {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.001}   # Italia: FTT 0,1 %
+    LSE:   {commission_rate: 0.0005, commission_min: 3.0, buy_tax_rate: 0.005}   # Reino Unido: stamp duty 0,5 %
+    XETRA: {commission_rate: 0.0005, commission_min: 3.0}                        # Alemania: sin impuesto de compra
+    IBIS:  {commission_rate: 0.0005, commission_min: 3.0}                        # = XETRA (código que usa IBKR)
+  # Acciones, ETF e índices fuera de USD cuya bolsa no esté aquí dan error (no se usan los costes de EE. UU.).
 
 # Paso y mínimo de cantidad por clase de activo: lo que el broker acepta de verdad por API.
 # La cantidad se redondea HACIA ABAJO al paso (nunca se arriesga más que el límite) y, si no llega al mínimo,

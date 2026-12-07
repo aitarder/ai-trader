@@ -373,7 +373,7 @@ class SimBroker:
             return None  # FLAT sin posición en el momento de ejecutar
 
         price = bar.open
-        costs = float(self._costs.estimate(instrument, abs(quantity), price))
+        costs = float(self._costs.estimate(instrument, quantity, price))  # con signo: + compra, − venta (S8)
         if not (math.isfinite(costs) and costs >= 0):  # NaN dejaría cash y equity en NaN y el drawdown en 0
             raise ValueError(f"el estimador devolvió costes negativos o no finitos ({costs})")
         self._cash -= quantity * price + costs

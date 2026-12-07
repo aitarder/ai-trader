@@ -297,8 +297,9 @@ def test_long_consensus_in_uptrend_gives_full_size_proposal() -> None:
     assert proposal.proposed_fraction == pytest.approx(0.005)
     assert 0.005 <= proposal.stop_distance <= 0.3
     assert len(proposal.contributing_signals) == 3 and "Monte Carlo" in proposal.reason
-    # costes pedidos con la cantidad propuesta: capital × fracción / stop / precio
-    _, qty, price = costs.calls[-1]
+    # costes pedidos con la cantidad propuesta: capital × fracción / stop / precio (S8: compra + venta)
+    (_, qty, price), (_, sold, _) = costs.calls[-2:]
+    assert sold == pytest.approx(-qty)
     assert price == pytest.approx(uptrend()[-1])
     assert qty * price == pytest.approx(min(10_000 * 0.005 / proposal.stop_distance, 10_000))
 
@@ -361,7 +362,8 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     # con fracciones, para que el nominal sea exactamente el teórico (el redondeo tiene su propio test)
     director = VotingDirector(reader, costs, p, QuantityRules.from_dict({"stock": {"step": 1e-8}}))
     assert director.propose(AAA, [sig("a", AAA, L, 0.3, 1.0)], [], state(), NOW) is None
-    assert costs.notionals == pytest.approx([full_notional, full_notional / 2])
+    # S8: cada tamaño se pide dos veces (compra + venta de la ida y vuelta)
+    assert costs.notionals == pytest.approx([full_notional] * 2 + [full_notional / 2] * 2)
     # con votación unánime el tamaño es el máximo, la comisión es 1,5 % y sí compensa
     unanimous = director.propose(AAA, all_long(), [], state(), NOW)
     assert unanimous is not None and unanimous.proposed_fraction == pytest.approx(p.base_risk)
@@ -535,9 +537,10 @@ def test_costs_use_the_notional_risk_would_approve() -> None:
     director = VotingDirector(bars_for(geometric(100.0, 0.0005, 300)), costs, p)
     proposal = director.propose(AAA, all_long(), [], state(), NOW)
     assert proposal is not None and proposal.stop_distance < 0.05
-    _, qty, price = costs.calls[-1]
+    (_, qty, price), (_, sold, _) = costs.calls[-2:]  # S8: compra + venta de la ida y vuelta
     assert qty == math.floor(0.2 * 10_000 / price)  # acciones enteras, redondeo hacia abajo
     assert 0.2 * 10_000 - price < qty * price <= 0.2 * 10_000
+    assert sold == pytest.approx(-qty)
     with pytest.raises(ValueError):
         params_from_dict(load_config("portfolio"), max_exposure=1.5)
 
@@ -576,7 +579,7 @@ def test_costs_use_the_risk_per_trade_cap_of_risk() -> None:
     director = VotingDirector(bars_for(geometric(100.0, 0.0005, 300)), costs, p)
     proposal = director.propose(AAA, all_long(), [], state(), NOW)
     assert proposal is not None
-    _, qty, price = costs.calls[-1]
+    _, qty, price = costs.calls[-2]  # [-1] es la venta de la ida y vuelta (S8)
     assert qty == math.floor(10_000 * 0.005 / proposal.stop_distance / price)
     with pytest.raises(ValueError):
         params_from_dict(load_config("portfolio"), max_risk_per_trade=0.0)
