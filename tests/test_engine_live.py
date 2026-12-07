@@ -1,0 +1,245 @@
+"""S19: el motor operando en IBKR paper cada sesión (cliente IBKR y fuente de datos falsos, sin red)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from core.contracts import AssetClass, Instrument
+from data.config import DataConfig, load_data_config
+from data.models import RawBar
+from data.store import BarStore, MemoryBackend
+from engine.journal import MemoryJournal
+from engine.live import (
+    LiveAsset,
+    LiveConfig,
+    LockedError,
+    build_session,
+    market_open,
+    process_lock,
+    refresh_bars,
+    stale_assets,
+)
+from engine.runner import EngineConfig
+from execution.ibkr_client import UnsupportedInstrumentError
+from tests.helpers_engine import random_walk
+from tests.helpers_execution import FakeIbkrClient, make_settings
+
+SPY = Instrument("SPY", AssetClass.ETF)
+START = datetime(2023, 1, 2, 21, 0, tzinfo=UTC)  # cierre de NY en UTC (invierno)
+CLOSES = random_walk(420, seed=7, drift=0.002, vol=0.01)
+
+
+def day(i: int) -> datetime:
+    return START + timedelta(days=i)
+
+
+@dataclass
+class FakeSource:
+    """Proveedor de datos: velas diarias cuyo cierre está en ``[start, end]``."""
+
+    name: str = "falsa"
+    fail: bool = False
+    calls: list[tuple[datetime, datetime]] = field(default_factory=list)
+
+    def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+        self.calls.append((start, end))
+        if self.fail:
+            raise ConnectionError("proveedor caído")
+        out: list[RawBar] = []
+        for i, close in enumerate(CLOSES):
+            ts = day(i)
+            if start <= ts <= end:
+                prev = CLOSES[i - 1] if i else close
+                out.append(RawBar(ts, prev, max(prev, close) * 1.003, min(prev, close) * 0.997, close, 1e6))
+        return out
+
+
+def live_config(tmp: Path, **kw: object) -> LiveConfig:
+    base: dict[str, object] = {
+        "assets": (LiveAsset(SPY, "falsa"),),
+        "history_start": START - timedelta(days=1),
+        "lock_path": tmp / "live.lock",
+    }
+    base.update(kw)
+    return LiveConfig(**base)  # type: ignore[arg-type]
+
+
+def session(tmp: Path, source: FakeSource, **kw: object) -> tuple[object, FakeIbkrClient, MemoryJournal, BarStore]:
+    client = FakeIbkrClient()
+    client.prices["STK:SPY:USD:SMART"] = CLOSES[-1]
+    store = BarStore(MemoryBackend())
+    journal = MemoryJournal()
+    data_config = load_data_config()
+    s = build_session(
+        client=client,
+        config=live_config(tmp, **kw),
+        store=store,
+        data_config=data_config,
+        journal=journal,
+        settings=make_settings(tmp),
+        engine_config=EngineConfig(lookback_bars=300, state_path=tmp / "state.json"),
+        capital=10_000.0,
+        source_factory=lambda spec, cfg: source,
+    )
+    return s, client, journal, store
+
+
+def test_config_de_ejemplo_se_lee_y_es_operable() -> None:
+    cfg = LiveConfig.from_config()
+    assert cfg.universe and all(isinstance(i, Instrument) for i in cfg.universe)
+    assert cfg.interval_minutes > 0
+
+
+def test_config_rechaza_universo_vacio_y_repetidos() -> None:
+    with pytest.raises(ValueError, match="vacío"):
+        LiveConfig.from_dict({"universe": []})
+    entry = {"symbol": "SPY", "asset_class": "etf"}
+    with pytest.raises(ValueError, match="repetidos"):
+        LiveConfig.from_dict({"universe": [entry, entry]})
+
+
+def test_activo_no_operable_en_ibkr_falla_al_arrancar(tmp_path: Path) -> None:
+    eur = Instrument("SAN", AssetClass.STOCK, "EUR")
+    with pytest.raises(UnsupportedInstrumentError):
+        session(tmp_path, FakeSource(), assets=(LiveAsset(eur, "falsa"),))
+
+
+def test_mercado_abierto_segun_horario_de_cada_bolsa() -> None:
+    cfg = load_data_config()
+    grace = timedelta(minutes=10)
+    lunes = datetime(2024, 3, 4, tzinfo=UTC)  # NY en horario de invierno: 14:30-21:00 UTC
+    assert not market_open(lunes.replace(hour=12), [SPY], cfg, grace=grace)
+    assert market_open(lunes.replace(hour=15), [SPY], cfg, grace=grace)
+    assert market_open(lunes.replace(hour=22, minute=5), [SPY], cfg, grace=grace)  # recoge la vela de cierre
+    assert not market_open(lunes.replace(hour=23), [SPY], cfg, grace=grace)
+    sabado = datetime(2024, 3, 9, 15, tzinfo=UTC)
+    assert not market_open(sabado, [SPY], cfg, grace=grace)
+    btc = Instrument("BTC/USD", AssetClass.CRYPTO)
+    assert market_open(sabado, [SPY, btc], cfg, grace=grace)  # cripto: siempre
+
+
+def test_candado_impide_dos_procesos(tmp_path: Path) -> None:
+    lock = tmp_path / "x" / "live.lock"
+    now = datetime(2024, 1, 1, tzinfo=UTC)
+    with process_lock(lock, now), pytest.raises(LockedError, match="ya hay un motor"), process_lock(lock, now):
+        pass
+    assert not lock.exists()  # se libera al terminar
+
+
+def test_refresh_descarga_historia_la_primera_vez_y_luego_solo_lo_reciente(tmp_path: Path) -> None:
+    source = FakeSource()
+    store = BarStore(MemoryBackend())
+    cfg: DataConfig = load_data_config()
+    now = day(400) + timedelta(hours=3)
+    assets = [LiveAsset(SPY, "falsa")]
+    notes = refresh_bars(
+        assets, store, cfg, now, refresh_days=10, history_start=START, source_factory=lambda s, c: source
+    )
+    assert notes == []
+    assert source.calls[-1][0] == START
+    refresh_bars(assets, store, cfg, now, refresh_days=10, history_start=START, source_factory=lambda s, c: source)
+    assert source.calls[-1][0] == now - timedelta(days=10)
+
+
+def test_fallo_de_datos_se_apunta_y_no_para(tmp_path: Path) -> None:
+    notes = refresh_bars(
+        [LiveAsset(SPY, "falsa")],
+        BarStore(MemoryBackend()),
+        load_data_config(),
+        day(5),
+        refresh_days=10,
+        history_start=START,
+        source_factory=lambda s, c: FakeSource(fail=True),
+    )
+    assert len(notes) == 1 and "no se pudo actualizar SPY" in notes[0]
+
+
+def test_paso_completo_en_paper_actualiza_datos_decide_y_envia_a_ibkr(tmp_path: Path) -> None:
+    source = FakeSource()
+    s, client, journal, store = session(tmp_path, source)
+    assert s.engine.mode == "paper"  # type: ignore[attr-defined]
+    for i in range(380, 420):
+        now = day(i) + timedelta(hours=3)  # después del cierre + retraso de data/
+        result = s.run_once(now)  # type: ignore[attr-defined]
+        assert result.now == now
+    assert store.instruments() == [SPY]
+    assert journal.equity, "cada paso deja la equity en el diario"
+    assert journal.decisions, "con velas nuevas el motor decide"
+    assert client.placed, "en una tendencia alcista clara el motor envía alguna orden a IBKR"
+    assert not (tmp_path / "live.lock").exists()
+    assert (tmp_path / "state.json").exists(), "estado y kill-switch quedan en disco"
+
+
+def test_datos_viejos_se_avisan_y_no_se_decide(tmp_path: Path) -> None:
+    source = FakeSource()
+    s, client, journal, _ = session(tmp_path, source)
+    s.run_once(day(400) + timedelta(hours=3))  # type: ignore[attr-defined]
+    before = len(journal.decisions)
+    source.fail = True  # el proveedor se cae: la última vela se queda vieja
+    s.run_once(day(410) + timedelta(hours=3))  # type: ignore[attr-defined]
+    texts = [n.message for n in journal.notes]
+    assert any("no se pudo actualizar SPY" in t for t in texts)
+    assert any("datos viejos" in t and "SPY" in t for t in texts)
+    assert len(journal.decisions) == before
+
+
+def test_stale_assets_sin_velas() -> None:
+    from data.store import PointInTimeReader
+
+    reader = PointInTimeReader(BarStore(MemoryBackend()))
+    assert stale_assets(reader, [SPY], day(1), timedelta(hours=96)) == ["SPY (sin velas)"]
+
+
+def test_kill_switch_persiste_entre_procesos(tmp_path: Path) -> None:
+    s, _, _, _ = session(tmp_path, FakeSource())
+    s.engine.activate_kill_switch("prueba", day(400))  # type: ignore[attr-defined]
+    s2, _, _, _ = session(tmp_path, FakeSource())
+    assert s2.engine.kill_switch.active  # type: ignore[attr-defined]
+
+
+def test_puerto_real_sigue_bloqueado() -> None:
+    with pytest.raises(ValueError, match="REAL"):
+        make_settings(None, port=7496)
+
+
+def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import engine.live as live
+
+    @dataclass
+    class StubBroker:
+        def disconnect(self) -> None:
+            pass
+
+    @dataclass
+    class StubSession:
+        broker: StubBroker = field(default_factory=StubBroker)
+        steps: list[datetime] = field(default_factory=list)
+
+        def run_once(self, now: datetime) -> object:
+            self.steps.append(now)
+            raise RuntimeError("sin IBKR en el test")  # en bucle un error no para el proceso
+
+    stub = StubSession()
+    clock_now = [datetime(2024, 3, 4, 12, 0, tzinfo=UTC)]  # lunes, antes de la apertura de NY
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock_now[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(live, "build_session", lambda **kw: stub)
+    monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(
+        EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
+    )
+    monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: live_config(tmp_path)))
+    code = live.main(["--bucle", "--pasos", "3"], clock=lambda: clock_now[0], sleep=sleep, client_factory=object)
+    assert code == 0
+    assert len(stub.steps) == 3
+    assert all(t >= datetime(2024, 3, 4, 14, 30, tzinfo=UTC) for t in stub.steps), "nada antes de la apertura"
+    assert all(s == 300.0 for s in slept)
