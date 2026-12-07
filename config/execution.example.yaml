@@ -24,4 +24,8 @@ ibkr:
   # exacta aprobada por risk/ y un límite = último precio ± crypto_limit_slippage (tope de deslizamiento).
   stock_tif: DAY
   crypto_limit_slippage: 0.01
+  # Stop en el broker (decisión #29): tras cada entrada se deja viva en IBKR una orden de stop GTC por toda la
+  # posición (STP si el stop es fijo, TRAIL si es trailing; en cripto STP LMT, siempre fijo) y se repone si la
+  # posición cambia. Déjalo en true: protege la posición aunque el sistema se caiga.
+  protective_stops: true
   ledger_path: var/ibkr_paper_ledger.json   # libro propio del sistema (cash, posiciones, órdenes); no se sube

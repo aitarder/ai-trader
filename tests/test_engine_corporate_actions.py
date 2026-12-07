@@ -76,6 +76,7 @@ def backtest(bars: list[Bar], source: MemoryCorporateActions | None = None) -> B
         end=END,
         capital=CAPITAL,
         costs=ZeroCosts(),
+        broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
         actions=source,
         # Sin salida por tiempo (S9): este escenario mide los splits con posiciones abiertas; cerrar antes por tiempo
         # deja DDD fuera antes de su contrasplit y la compra posterior se redondea distinto (no es lo que se prueba).
@@ -130,18 +131,24 @@ def test_equity_matches_unsplit_market(plain: BacktestResult, adjusted: Backtest
     assert worst < 2e-3, f"diferencia máxima de equity {worst:.4%} (solo debería ser redondeo)"
 
 
-def test_split_never_triggers_a_stop_or_kill_switch(adjusted: BacktestResult) -> None:
+def test_split_never_triggers_a_stop_or_kill_switch(plain: BacktestResult, adjusted: BacktestResult) -> None:
+    """Cualquier stop del motor junto a un split también ocurre en el mercado sin split: el split no lo provoca."""
     assert not adjusted.kill_switch_active
-    for inst, (i, _) in SPLITS.items():
-        around = T0 + timedelta(days=i)
-        stops = [
-            d
-            for d in adjusted.decisions
-            if d.verdict.proposal.instrument == inst
-            and d.verdict.proposal.reason.startswith("stop:")
-            and abs(d.decided_at - around) < timedelta(days=3)
-        ]
-        assert stops == []
+
+    def stops_near_splits(result: BacktestResult) -> list[tuple[datetime, str]]:
+        found = []
+        for inst, (i, _) in SPLITS.items():
+            around = T0 + timedelta(days=i)
+            found += [
+                (d.decided_at, inst.symbol)
+                for d in result.decisions
+                if d.verdict.proposal.instrument == inst
+                and d.verdict.proposal.reason.startswith("stop:")
+                and abs(d.decided_at - around) < timedelta(days=3)
+            ]
+        return found
+
+    assert stops_near_splits(adjusted) == stops_near_splits(plain)
 
 
 def test_fills_are_at_real_prices(adjusted: BacktestResult) -> None:
@@ -204,6 +211,7 @@ def test_adjusted_broker_reader_is_refused() -> None:
             end=END,
             capital=CAPITAL,
             costs=ZeroCosts(),
+            broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
             broker_reader=PointInTimeReader(store, adjusted=True, actions=actions()),
         )
 
@@ -244,6 +252,7 @@ def test_other_market_publishing_between_ex_date_and_next_bar() -> None:
             end=END,
             capital=CAPITAL,
             costs=ZeroCosts(),
+            broker_stops=False,  # estos escenarios miden los splits; el stop del broker con splits va en test_backtest_and_sim_stops
             actions=source,
         )
 

@@ -229,7 +229,14 @@ class FakeIbkrClient:
 
 def make_settings(tmp: Path | None = None, **overrides: object) -> IbkrSettings:
     ledger = None if tmp is None else tmp / "ledger.json"
-    base = IbkrSettings(reconnect_attempts=3, reconnect_backoff_s=2.0, commission_timeout_s=60.0, ledger_path=ledger)
+    # Los tests de las demás piezas cuentan las órdenes que salen: sin el stop del broker (los de stop lo encienden).
+    base = IbkrSettings(
+        reconnect_attempts=3,
+        reconnect_backoff_s=2.0,
+        commission_timeout_s=60.0,
+        ledger_path=ledger,
+        protective_stops=False,
+    )
     return replace(base, **overrides)  # type: ignore[arg-type]
 
 

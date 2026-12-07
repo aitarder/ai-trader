@@ -145,12 +145,15 @@ def run_backtest(
     broker_reader: BarReader | None = None,
     actions: CorporateActionSource | None = None,
     director_params: PortfolioParams | None = None,
+    broker_stops: bool = True,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
     ``base_reader``: velas SIN ajustar del almacén; es lo que ven estrategias y director (ajustado encima si hay
     ``actions``).
     ``director_params``: parámetros del director (por defecto, los de ``config/portfolio``).
+    ``broker_stops``: el simulador deja un stop vivo por entrada, como el broker real (decisión #29); ``False`` para
+    que ``validation/`` compare con y sin él.
     ``broker_reader``: precios reales para ejecutar y valorar (sin ajustar); por defecto, ``base_reader``.
     ``actions`` (C3): splits y dividendos. Con ellos, ``base_reader`` debe ir SIN ajustar: estrategias y director
     leen precios ajustados point-in-time (cada paso, con lo conocido en ese paso) y el simulador ejecuta a precios
@@ -186,7 +189,7 @@ def run_backtest(
     if disk is not None and disk.path.exists():
         raise FileExistsError(f"{disk.path} ya existe: usa otra carpeta de salida")
     journal = _Tee(memory, disk)
-    broker = SimBroker(exec_reader, costs, initial_cash=capital, actions=actions)
+    broker = SimBroker(exec_reader, costs, initial_cash=capital, actions=actions, broker_stops=broker_stops)
     engine = Engine(
         reader=reader,
         universe=universe,

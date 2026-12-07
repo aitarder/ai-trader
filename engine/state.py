@@ -2,7 +2,7 @@
 
 - Kill-switch (``KillSwitch.to_dict``): si estaba activo, sigue activo al arrancar.
 - Capital asignado vigente.
-- Stops de las posiciones abiertas (dirección y ``stop_distance`` de la propuesta que las abrió).
+- Stops de las posiciones abiertas (dirección, tipo y ``stop_distance`` de la propuesta que las abrió).
 - Órdenes enviadas aún sin ejecutar (para no duplicarlas) y entradas soltadas sin ejecución (canceladas o
   anuladas por el kill-switch: si su ejecución llega tarde, recupera su stop aunque el motor se haya reiniciado).
 - Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
@@ -16,32 +16,53 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Fill, Instrument
+from core.contracts import Direction, Fill, Instrument, StopKind
 from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
 
 
 @dataclass(frozen=True, slots=True)
 class StopInfo:
-    """Stop de una posición abierta: el nivel se calcula sobre el precio medio de la posición."""
+    """Stop de una posición abierta (respaldo del que vive en el broker, decisión #29).
+
+    Fijo: el nivel sale del precio medio de la posición. Trailing: sale del mejor cierre visto desde la entrada,
+    guardado como ``best_ratio`` = mejor cierre / precio medio (el máximo en largos, el mínimo en cortos; ``None`` =
+    aún ninguno). Es una razón y no un precio para que un split no lo descuadre: el broker reajusta el precio medio
+    y el cociente sigue valiendo.
+    """
 
     direction: Direction  # LONG o SHORT
     stop_distance: float  # fracción del precio (de la propuesta que abrió la posición)
+    kind: StopKind = StopKind.FIXED
+    best_ratio: float | None = None
 
     def level(self, avg_price: float) -> float:
         """Precio que dispara el stop."""
+        base = avg_price
+        if self.kind is StopKind.TRAILING and self.best_ratio is not None:
+            ratio = max(1.0, self.best_ratio) if self.direction is Direction.LONG else min(1.0, self.best_ratio)
+            base = avg_price * ratio
         if self.direction is Direction.LONG:
-            return avg_price * (1 - self.stop_distance)
-        return avg_price * (1 + self.stop_distance)
+            return base * (1 - self.stop_distance)
+        return base * (1 + self.stop_distance)
 
     def hit(self, avg_price: float, close: float) -> bool:
         """True si el cierre ha cruzado el stop."""
         level = self.level(avg_price)
         return close <= level if self.direction is Direction.LONG else close >= level
+
+    def advanced(self, avg_price: float, close: float) -> StopInfo:
+        """Stop trailing con el mejor cierre actualizado (un stop fijo no cambia)."""
+        if self.kind is not StopKind.TRAILING:
+            return self
+        ratio = close / avg_price
+        best = ratio if self.best_ratio is None else self.best_ratio
+        best = max(best, ratio) if self.direction is Direction.LONG else min(best, ratio)
+        return self if best == self.best_ratio else replace(self, best_ratio=best)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +74,7 @@ class PendingOrder:
     quantity: float  # sin signo, como ``RiskVerdict.approved_quantity``
     price: float  # último cierre al enviarla (para proyectar la exposición)
     stop_distance: float
+    stop_kind: StopKind = StopKind.FIXED
     costs: float = 0.0  # costes estimados por risk/ (el estado proyectado los descuenta del cash)
     # Posición (con signo) que había al enviarla: lo que ya se haya ejecutado (posición − base) no se vuelve a
     # proyectar. None = desconocida (estado guardado por una versión anterior): se proyecta la orden entera.
@@ -87,7 +109,13 @@ class EngineState:
             "allocated_capital": self.allocated_capital,
             "kill_switch": self.kill_switch,
             "stops": [
-                {"instrument": instrument_to_dict(i), "direction": s.direction.value, "stop_distance": s.stop_distance}
+                {
+                    "instrument": instrument_to_dict(i),
+                    "direction": s.direction.value,
+                    "stop_distance": s.stop_distance,
+                    "kind": s.kind.value,
+                    "best_ratio": s.best_ratio,
+                }
                 for i, s in self.stops.items()
             ],
             "pending": [_pending_out(i, p) for i, p in self.pending.items()],
@@ -108,7 +136,12 @@ class EngineState:
             allocated_capital=float(data["allocated_capital"]),
             kill_switch=dict(data["kill_switch"]),
             stops={
-                instrument_from_dict(e["instrument"]): StopInfo(Direction(e["direction"]), float(e["stop_distance"]))
+                instrument_from_dict(e["instrument"]): StopInfo(
+                    Direction(e["direction"]),
+                    float(e["stop_distance"]),
+                    StopKind(e.get("kind", StopKind.FIXED.value)),
+                    None if e.get("best_ratio") is None else float(e["best_ratio"]),
+                )
                 for e in data["stops"]
             },
             pending=dict(_pending_in(e) for e in data["pending"]),
@@ -128,6 +161,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "quantity": p.quantity,
         "price": p.price,
         "stop_distance": p.stop_distance,
+        "stop_kind": p.stop_kind.value,
         "costs": p.costs,
         "base_quantity": p.base_quantity,
     }
@@ -141,6 +175,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         quantity=float(e["quantity"]),
         price=float(e["price"]),
         stop_distance=float(e["stop_distance"]),
+        stop_kind=StopKind(e.get("stop_kind", StopKind.FIXED.value)),
         costs=float(e.get("costs", 0.0)),
         base_quantity=None if base is None else float(base),
     )

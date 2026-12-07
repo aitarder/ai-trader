@@ -33,11 +33,12 @@ AAPL_BARS = series(AAPL, [(100.0, 100.0), (103.0, 104.0), (105.0, 106.0), (106.0
 
 
 def make(
-    bars: dict[Instrument, list[Bar]] | None = None, costs: FakeCosts | None = None
+    bars: dict[Instrument, list[Bar]] | None = None, costs: FakeCosts | None = None, *, broker_stops: bool = False
 ) -> tuple[SimBroker, SpyReader, FakeCosts]:
+    """``broker_stops=False``: estos tests miden órdenes y contabilidad; los stops del broker tienen su archivo."""
     reader = SpyReader(bars if bars is not None else {AAPL: AAPL_BARS})
     fake_costs = costs if costs is not None else FakeCosts()
-    return SimBroker(reader, fake_costs, initial_cash=CASH), reader, fake_costs
+    return SimBroker(reader, fake_costs, initial_cash=CASH, broker_stops=broker_stops), reader, fake_costs
 
 
 def cost(qty: float, price: float, *, rate: float = 0.001, fixed: float = 1.0) -> float:
@@ -291,7 +292,7 @@ def _broker_con_entrada_pendiente() -> SimBroker:
         bar(AAPL, 2, open_=100.0, close=90.0, delay=DAY),
         bar(AAPL, 3, open_=80.0, close=70.0),
     ]
-    broker = SimBroker(SpyReader({AAPL: bars}), FakeCosts(rate=0.0, fixed=0.0), initial_cash=CASH)
+    broker = SimBroker(SpyReader({AAPL: bars}), FakeCosts(rate=0.0, fixed=0.0), initial_cash=CASH, broker_stops=False)
     broker.submit(verdict(AAPL, Direction.LONG, 10), at(0))
     broker.fills(at(1))
     broker.submit(verdict(AAPL, Direction.LONG, 5), at(1))
