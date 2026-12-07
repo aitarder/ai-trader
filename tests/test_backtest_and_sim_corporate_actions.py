@@ -333,3 +333,28 @@ def test_split_rounds_to_the_configured_lot_step() -> None:
     (pos,) = state.positions
     assert pos.quantity == 40 + 40  # 30 × 1,5 = 45 → 40 (5 en efectivo) + la orden convertida
     assert state.cash == pytest.approx(before.cash + 5 * 20.0 - 40 * 20.0)
+
+
+def test_cash_in_lieu_al_ultimo_cierre_antes_del_ex_date_aunque_no_hubo_state() -> None:
+    """Revisión: la fracción se paga al último cierre anterior al ex-date, no a la apertura de la compra (que es
+    el ``last_price`` si no hubo ningún ``state`` entre la compra y el split)."""
+    bars = series(AAPL, [(2.0, 2.0), (2.0, 2.0), (3.0, 3.0), (30.0, 30.0)])
+    broker = make(bars, [split(3, 0.1)])
+    broker.submit(verdict(AAPL, Direction.LONG, 15), at(0))
+    broker.fills(at(1))  # compra 15 a 2
+    broker.fills(at(3))  # sin state(2): el último cierre antes del ex-date (3) solo está en el lector
+    state = broker.state(at(3))
+    assert state.positions[0].quantity == 1.0
+    assert state.cash == pytest.approx(CASH - 15 * 2.0 + 0.5 * 30.0)  # 0,5 acciones nuevas × (3 × 10)
+
+
+def test_contra_split_por_debajo_del_minimo_de_orden_conserva_la_posicion() -> None:
+    """Revisión: el mínimo es de órdenes, no de posiciones; tras el split solo se redondea al paso."""
+    bars = series(AAPL, [(2.0, 2.0), (2.0, 2.0), (2.0, 2.0), (20.0, 20.0)])
+    rules = QuantityRules(by_symbol={(AssetClass.STOCK, "AAPL"): QuantityRule(step=1.0, min_quantity=10.0)})
+    broker = make(bars, [split(3, 0.1)], rules)
+    broker.submit(verdict(AAPL, Direction.LONG, 35), at(0))
+    broker.fills(at(1))
+    state = broker.state(at(3))
+    assert [p.quantity for p in state.positions] == [3.0]
+    assert state.cash == pytest.approx(CASH - 35 * 2.0 + 0.5 * 20.0)

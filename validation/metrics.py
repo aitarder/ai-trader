@@ -34,6 +34,7 @@ EquityCurve = Sequence[tuple[datetime, float]]
 _DAYS_PER_YEAR = 365.25
 _ZERO_STD = 1e-12  # por debajo, la varianza es ruido de coma flotante (p. ej. retornos todos iguales)
 _QTY_EPS = 1e-9  # posición "cero" relativa al tamaño de la operación
+_MAX_EXP = math.log(1.7e308)  # por encima de este exponente, exp() desborda
 
 
 def _check_curve(curve: EquityCurve) -> None:
@@ -136,7 +137,10 @@ def cagr(equity_curve: EquityCurve) -> float:
         return math.nan
     if _ruined(equity_curve):
         return -1.0
-    return float((last / first) ** (1.0 / years) - 1.0)
+    exponent = math.log(last / first) / years
+    if exponent > _MAX_EXP:  # tramo muy corto con ganancia: el crecimiento anualizado no cabe en un float
+        return math.inf
+    return math.expm1(exponent)
 
 
 def _ruined(equity_curve: EquityCurve) -> bool:
@@ -227,6 +231,10 @@ def _sorted_fills(fills: Sequence[Fill]) -> list[Fill]:
     for fill in fills:
         if fill.quantity == 0 or not math.isfinite(fill.quantity):
             raise ValueError(f"ejecución con cantidad no válida ({fill.quantity}) en {fill.instrument.symbol}")
+        if not (math.isfinite(fill.price) and math.isfinite(fill.costs)):
+            raise ValueError(
+                f"ejecución con precio o costes no finitos ({fill.price}, {fill.costs}) en {fill.instrument.symbol}"
+            )
     return sorted(fills, key=lambda f: f.filled_at)  # estable: con la misma fecha se respeta el orden de llegada
 
 

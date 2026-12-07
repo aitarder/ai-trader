@@ -233,3 +233,29 @@ def test_variance_needs_two_defined_sharpes_when_several_trials(tmp_path: Path) 
         reg.stats("trend_v1")
     with pytest.raises(ValueError, match="varianza"):
         reg.deflated_sharpe(best)
+
+
+@pytest.mark.parametrize("line", ["[]", "null", "1", '"x"'])
+def test_non_object_line_is_a_clear_corruption_error(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "t.jsonl"
+    path.write_text(line + "\n")
+    with pytest.raises(ValueError, match="corrupta"):
+        TrialRegistry(path)
+
+
+def test_nan_in_file_is_corruption(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    trial = record(TrialRegistry(path), "trend_v1", {"a": 1.0}, noise(1))
+    path.write_text(path.read_text().replace(f'"sharpe":{json.dumps(trial.sharpe)}', '"sharpe":NaN'))
+    with pytest.raises(ValueError, match="corrupta"):
+        TrialRegistry(path)
+
+
+def test_params_not_object_is_corruption(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    record(TrialRegistry(path), "trend_v1", {"a": 1.0}, noise(1))
+    raw = json.loads(path.read_text())
+    raw["params"] = [1]
+    path.write_text(json.dumps(raw) + "\n")
+    with pytest.raises(ValueError, match="corrupta"):
+        TrialRegistry(path)

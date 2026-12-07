@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -701,3 +702,42 @@ def test_estado_antiguo_sin_soltadas_ni_lote_ni_base_se_carga() -> None:
     old = EngineState.from_dict(data)
     assert old.released == {} and old.last_fills == [] and old.pending[AAA].base_quantity is None
     assert old.pending[AAA].remaining(15.0) == 10  # sin base conocida se proyecta la orden entera
+
+
+def test_reintentar_un_paso_que_fallo_vuelve_a_decidir_la_misma_vela() -> None:
+    """Revisión: si el director falla, la vela no queda como vista y el reintento con el mismo ``now`` decide."""
+    w = World({AAA: [100.0] * 6}, {day(3): Direction.LONG})
+    for i in range(3):
+        w.engine.step(avail(i))
+    real = w.director.propose
+    calls = {"n": 0}
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("fallo transitorio")
+        return real(*args, **kwargs)
+
+    w.director.propose = flaky  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        w.engine.step(avail(3))
+    w.engine.step(avail(3))
+    assert len(w.journal.decisions) == 1
+    w.engine.step(avail(3))  # la vela ya está decidida: no se repite
+    assert len(w.journal.decisions) == 1
+
+
+def test_el_punto_de_equity_del_paso_en_que_salta_el_kill_switch_lo_marca() -> None:
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0]
+    w = World({AAA: closes}, {day(2): Direction.LONG}, config=EngineConfig(lookback_bars=50, enforce_stops=False))
+    w.risk = _RiskWithStateCheck(w.kill)
+    w.engine.risk = w.risk
+    w.director.fraction = 0.05
+    w.run()
+    activated = next(n.at for n in w.journal.notes if "kill-switch activado" in n.message)
+    assert all(p.kill_switch_active for p in w.journal.equity if p.at >= activated)
+
+
+def test_engine_config_rechaza_capital_infinito() -> None:
+    with pytest.raises(ValueError, match="finito"):
+        EngineConfig(allocated_capital=float("inf"))

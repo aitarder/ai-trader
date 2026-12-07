@@ -263,3 +263,23 @@ def test_lote_de_fills_no_se_pierde_ni_se_duplica_tras_un_reinicio(tmp_path: Pat
     engine2.step(avail(5))
     assert len(journal2.fills) == 1  # se recupera
     assert SPY in engine2.stops
+
+
+def test_ejecucion_parcial_de_un_cierre_conserva_la_pendiente_y_el_stop() -> None:
+    """Revisión: un FLAT de 10 se ejecuta en parte (1) y sigue vivo en IBKR. El motor no debe soltar la pendiente
+    (no avisa de una posición "sin stop" ni decide otro FLAT que el broker ignoraría)."""
+    script = {T0 + timedelta(days=3): Direction.LONG}
+    script.update({T0 + timedelta(days=i): Direction.SHORT for i in range(5, 30)})
+    engine, client, journal = world(script)
+    engine.step(avail(3))
+    client.execute(client.last_ref(), price=100.0, at=avail(3) + timedelta(hours=16))
+    engine.step(avail(4))
+    engine.step(avail(5))
+    flat_ref = client.last_ref()
+    assert engine.pending[SPY].direction is Direction.FLAT
+    client.execute(flat_ref, quantity=1, price=100.0, at=avail(5) + timedelta(hours=16))  # parcial
+    engine.step(avail(6))
+    assert engine.pending[SPY].direction is Direction.FLAT and SPY in engine.stops
+    engine.step(avail(7))
+    assert len(client.placed) == 2  # ningún FLAT de más
+    assert not any("sin stop" in n.message for n in journal.notes)

@@ -176,7 +176,7 @@ def test_missing_required_check_fails_and_optional_passes() -> None:
     for check in (
         cpcv_check(None, adv.cpcv),
         pbo_check(None, adv.pbo),
-        plateau_check(None),
+        plateau_check(None, adv.robustness),
         mc_drawdown_check(None, adv.monte_carlo),
     ):
         assert not check.passed and "no se ha hecho" in check.detail and math.isnan(check.value)
@@ -190,8 +190,10 @@ def test_check_thresholds() -> None:
     assert check.value == result.fraction_positive and check.threshold == 0.6
     assert check.passed == (result.fraction_positive >= 0.6)
     plateau = plateau_with_settings({"fast_ma": 20.0}, smooth, adv.robustness, integer_params=("fast_ma",))
-    assert plateau_check(plateau).passed
-    assert not plateau_check(plateau_with_settings({"fast_ma": 20.0}, lambda p: -1.0, adv.robustness)).passed
+    assert plateau_check(plateau, adv.robustness).passed
+    assert not plateau_check(
+        plateau_with_settings({"fast_ma": 20.0}, lambda p: -1.0, adv.robustness), adv.robustness
+    ).passed
 
 
 def test_pbo_from_registry(tmp_path: Path) -> None:
@@ -335,3 +337,16 @@ def test_initial_equity_override_changes_drawdown_scale(tmp_path: Path) -> None:
     small = build_advanced_report(wf, **common)
     big_dd, small_dd = (next(c for c in r.checks if c.name == "mc_drawdown").value for r in (big, small))
     assert 0 < big_dd < small_dd
+
+
+def test_plateau_with_laxer_thresholds_than_config_fails() -> None:
+    """Una meseta calculada con umbrales más laxos que la config no puede aprobar el informe."""
+    from validation.robustness import parameter_plateau
+
+    adv = settings()
+    spiky = lambda p: 1.0 if p["a"] == 10 else 0.1  # noqa: E731
+    lax = parameter_plateau({"a": 10.0}, spiky, min_fraction_ok=0.01, max_drop=0.95)
+    assert lax.passed
+    check = plateau_check(lax, adv.robustness)
+    assert not check.passed and "laxos" in check.detail
+    assert check.threshold == adv.robustness.min_fraction_ok

@@ -47,6 +47,7 @@ store = BarStore(ParquetBackend(config.store_path))
 reader = PointInTimeReader(store)
 bars = reader.latest(instrument, as_of=ahora, count=200)  # precios reales (para el broker)
 
+# corporate_actions_path puede ser None y el CSV no viene de serie: créalo (columnas en load_actions_csv)
 acciones = load_actions_csv(config.corporate_actions_path, store.instruments(), sessions=config.sessions)
 ajustado = PointInTimeReader(store, adjusted=True, actions=acciones)
 bars = ajustado.latest(instrument, as_of=ahora, count=200)  # listo para BaseStrategy.on_bars

@@ -7,8 +7,9 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   cuando el motor vuelve a decidir antes de que se conozca la vela de ejecución; mismo criterio que ``IbkrBroker``).
   Excepción: un FLAT nunca se descarta; anula las entradas pendientes de ese activo y queda él solo (cerrar manda,
   p. ej. con el kill-switch).
-- ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes: con el kill-switch activo no
-  entra nada nuevo, tampoco lo enviado antes de activarlo. Los FLAT pendientes se mantienen.
+- ``configure(kill_switch_active=True)`` anula las entradas (LONG/SHORT) pendientes y, mientras siga activo,
+  ``submit`` ignora las entradas nuevas (con aviso, como ``IbkrBroker``): no entra nada nuevo, tampoco lo enviado
+  antes de activarlo. Los FLAT (pendientes o nuevos) se mantienen.
 - Cantidades: una entrada (LONG/SHORT) cuya ``approved_quantity`` no es múltiplo del paso de cantidad del activo
   o no llega a su mínimo (``risk.quantity``, las mismas reglas que usa ``risk/``) lanza ``ValueError`` y no se
   guarda, igual que ``IbkrBroker``: así el backtest no compra fracciones que luego no se podrían ejecutar.
@@ -16,6 +17,8 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
   ``timestamp > enviado_en`` y ``available_at <= now``. Si esa vela aún no se conoce, la orden sigue pendiente.
   Así la orden nunca se ejecuta con un precio conocido antes de decidir, y el hueco entre el cierre anterior y la
   apertura (gap) se paga entero.
+  Si una ejecución lanza un error a mitad (p. ej. el estimador de costes), no se pierde nada: lo ya ejecutado se
+  devuelve en el siguiente ``fills`` y lo que faltaba sigue pendiente.
 - ``Fill.price`` = apertura bruta; ``Fill.costs`` = ``CostEstimator.estimate`` (aparte, se cuenta una sola vez).
 - Sentido: LONG compra ``approved_quantity``, SHORT vende ``approved_quantity``, FLAT cierra TODA la posición que
   haya en el momento de la ejecución (si ya no hay posición, no hay ``Fill``).
@@ -36,14 +39,15 @@ Reglas (las del docstring de ``Broker`` en ``core/interfaces.py``, más las deci
 - Acciones corporativas (C3, opcional con ``actions``): el lector del simulador da precios REALES (sin ajustar),
   así que un split cambia el precio de golpe y hay que cambiar también la posición, como hace un broker real:
   - Split de ratio ``r``: cantidad × ``r``, precio medio / ``r`` (el valor no cambia). La cantidad se redondea
-    hacia cero al paso del activo (``quantity_rules``; por defecto unidades enteras en acciones y ETF) y la
-    fracción se cobra en efectivo ("cash in lieu") al último precio conocido ya convertido (sin costes).
+    hacia cero al paso del activo (``quantity_rules``; por defecto unidades enteras en acciones y ETF; el mínimo
+    de orden no cuenta: es de órdenes, no de posiciones) y la fracción se cobra en efectivo ("cash in lieu") al
+    último cierre anterior al ex-date ya convertido (sin costes).
   - Dividendo ``D``: ``cash += cantidad × D`` (una posición corta lo paga). Sin retenciones fiscales.
   - Se aplican en su ``effective_at`` (el ex-date), aunque nuestra fuente de datos se entere más tarde: el
     simulador hace de mundo real y un broker real convierte la posición ese mismo día. No es mirar al futuro: es la
     cuenta tal como se vería en el broker. Las estrategias sí esperan a ``available_at`` (lector ajustado).
-    Van en orden cronológico con las ejecuciones (la acción con ``effective_at`` anterior a la vela de ejecución
-    va antes).
+    Van en orden cronológico con las ejecuciones (la acción con ``effective_at`` anterior o igual al
+    ``timestamp`` de la vela de ejecución va antes).
   - Valoración: entre el ex-date y la primera vela posterior, el último cierre conocido aún es el de antes; se pasa
     a las unidades nuevas (÷ ratio, − dividendo) para que la equity no salte ni falsee el pico y el kill-switch.
   - Una orden pendiente que cruza un split se ejecuta con la cantidad convertida (``approved_quantity`` × ``r``,
@@ -81,7 +85,7 @@ from data.corporate_actions import (
     CorporateActionSource,
     adjust_bars,
 )
-from risk.quantity import QuantityRules
+from risk.quantity import QuantityRule, QuantityRules
 
 _LOG = logging.getLogger(__name__)
 _INITIAL_LOOKBACK = 8  # velas pedidas al lector en el primer intento al buscar la vela de ejecución
@@ -155,20 +159,25 @@ class SimBroker:
         self._actions = actions
         self._seen_actions: set[CorporateAction] = set()
         self._applied_actions: list[CorporateAction] = []
+        self._unreported: list[Fill] = []
 
     # ------------------------------------------------------------------ interfaz Broker
 
     def submit(self, verdict: RiskVerdict, now: datetime) -> None:
         """Deja la orden pendiente; se ejecutará en la apertura de la vela siguiente.
 
-        BLOCK no hace nada; una orden para un activo que ya tiene otra pendiente se ignora (con aviso), salvo un
-        FLAT, que anula las entradas pendientes de ese activo.
+        BLOCK no hace nada; con el kill-switch activo una entrada (LONG/SHORT) se ignora (con aviso); una orden
+        para un activo que ya tiene otra pendiente se ignora (con aviso), salvo un FLAT, que anula las entradas
+        pendientes de ese activo.
         """
         self._advance_clock(now)
         if verdict.decision is RiskDecision.BLOCK:
             return
         if verdict.proposal.direction is not Direction.FLAT and verdict.approved_quantity <= 0:
             return  # nada que comprar o vender
+        if self._kill_switch_active and verdict.proposal.direction is not Direction.FLAT:
+            _LOG.warning("orden ignorada (%s): kill-switch activo", verdict.proposal.instrument.symbol)
+            return  # segunda barrera tras risk/: con el kill-switch activo no entra nada nuevo (como IbkrBroker)
         instrument = verdict.proposal.instrument
         same = [order for order in self._pending if order.verdict.proposal.instrument == instrument]
         if verdict.proposal.direction is Direction.FLAT and same:
@@ -193,6 +202,8 @@ class SimBroker:
     def fills(self, now: datetime) -> list[Fill]:
         """Ejecuta las órdenes cuya vela de ejecución ya se conoce en ``now`` y devuelve sus ``Fill``."""
         self._advance_clock(now)
+        executed: list[Fill] = self._unreported  # ejecutadas en un fills() anterior que se cortó con un error
+        self._unreported = []
         ready: list[tuple[datetime, int, _PendingOrder, Bar]] = []
         still_pending: list[_PendingOrder] = []
         for order in self._pending:
@@ -205,23 +216,34 @@ class SimBroker:
         ready.sort(key=lambda item: (item[0], item[1]))
 
         actions = self._new_actions(now, extra={item[2].verdict.proposal.instrument for item in ready})
-        executed: list[Fill] = []
-        for _, _, order, bar in ready:
-            while actions and actions[0].effective_at <= bar.timestamp:
-                self._apply_action(actions.pop(0))
-            fill = self._execute(order, bar, now)
-            if fill is not None:
-                executed.append(fill)
-                self._fill_history.append(fill)
-        for action in actions:
-            self._apply_action(action)
+        done = 0
+        try:
+            for _, _, order, bar in ready:
+                while actions and actions[0].effective_at <= bar.timestamp:
+                    self._apply_action(actions[0], now)
+                    actions.pop(0)
+                fill = self._execute(order, bar, now)
+                done += 1
+                if fill is not None:
+                    executed.append(fill)
+                    self._fill_history.append(fill)
+            while actions:
+                self._apply_action(actions[0], now)
+                actions.pop(0)
+        except Exception:
+            # Un error a mitad (p. ej. un estimador de costes que falla) no puede perder nada: lo ya ejecutado se
+            # entrega en el siguiente fills(), lo que faltaba sigue pendiente y las acciones sin aplicar, también.
+            self._unreported = executed
+            self._pending = [item[2] for item in ready[done:]] + self._pending
+            self._seen_actions.difference_update(actions)
+            raise
         return executed
 
     def state(self, now: datetime) -> PortfolioState:
         """Foto de la cuenta en ``now`` (posiciones valoradas al último cierre conocido)."""
         self._advance_clock(now)
         for action in self._new_actions(now, extra=set()):
-            self._apply_action(action)
+            self._apply_action(action, now)
         positions: list[Position] = []
         market_value = 0.0
         for instrument, holding in self._holdings.items():
@@ -352,8 +374,8 @@ class SimBroker:
 
         price = bar.open
         costs = float(self._costs.estimate(instrument, abs(quantity), price))
-        if costs < 0:
-            raise ValueError(f"el estimador devolvió costes negativos ({costs})")
+        if not (math.isfinite(costs) and costs >= 0):  # NaN dejaría cash y equity en NaN y el drawdown en 0
+            raise ValueError(f"el estimador devolvió costes negativos o no finitos ({costs})")
         self._cash -= quantity * price + costs
         self._apply_to_holding(instrument, holding, current, quantity, price)
         return Fill(instrument=instrument, filled_at=bar.timestamp, quantity=quantity, price=price, costs=costs)
@@ -410,7 +432,20 @@ class SimBroker:
         later = [a for a in self._world_actions(last.instrument, now) if a.effective_at > last.timestamp]
         return adjust_bars([last], later)[0].close if later else last.close
 
-    def _apply_action(self, action: CorporateAction) -> None:
+    def _price_before(self, action: CorporateAction, now: datetime, fallback: float) -> float:
+        """Último cierre real anterior al ``effective_at`` de ``action``, pasado a las unidades de justo antes de
+        ella (si entre esa vela y la acción hubo otras). ``fallback`` si no se conoce ninguna vela anterior."""
+        instrument = action.instrument
+        before = [b for b in self._read(instrument, now, _INITIAL_LOOKBACK) if b.timestamp < action.effective_at]
+        if not before:
+            return fallback
+        last = before[-1]
+        between = [
+            a for a in self._world_actions(instrument, now) if last.timestamp < a.effective_at < action.effective_at
+        ]
+        return adjust_bars([last], between)[0].close if between else last.close
+
+    def _apply_action(self, action: CorporateAction, now: datetime) -> None:
         instrument = action.instrument
         holding = self._holdings.get(instrument)
         after_ex = sum(
@@ -434,12 +469,14 @@ class SimBroker:
             )
         ratio = action.value
         quantity = holding.quantity * ratio
-        price = holding.last_price / ratio
-        whole = (
-            self._quantity_rules.round_down(instrument, quantity)
-            if quantity > 0
-            else -self._quantity_rules.round_down(instrument, -quantity)
-        )
+        # Precio de la fracción: el último cierre antes del ex-date (``last_price`` puede ser la apertura de una
+        # compra ejecutada en este mismo fills() o un cierre más antiguo si no hubo ``state`` entre medias).
+        price = self._price_before(action, now, holding.last_price) / ratio
+        # La posición se redondea solo al PASO: el mínimo es de órdenes, no de posiciones (un broker real conserva
+        # 3 acciones aunque el mínimo de orden sea 10).
+        step = self._quantity_rules.rule_for(instrument).step
+        lot = QuantityRule(step=step, min_quantity=step)
+        whole = lot.round_down(quantity) if quantity > 0 else -lot.round_down(-quantity)
         self._cash += (quantity - whole) * price  # fracción por debajo del paso, en efectivo (cash in lieu)
         quantity = whole
         self._applied_actions.append(action)

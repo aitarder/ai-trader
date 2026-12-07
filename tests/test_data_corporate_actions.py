@@ -441,7 +441,15 @@ def _reference_closes(raw: list[Bar], actions: list[CorporateAction], as_of: dat
                 factor /= a.value
             else:
                 ref = [b for b in visible if b.timestamp < a.effective_at][-1]
-                factor *= 1 - a.value / ref.close
+                ref_close = ref.close
+                for other in actions:  # splits ya aplicables entre la vela de referencia y el dividendo
+                    if (
+                        other.kind is ActionKind.SPLIT
+                        and other.available_at <= as_of
+                        and ref.timestamp < other.effective_at < a.effective_at
+                    ):
+                        ref_close /= other.value
+                factor *= 1 - a.value / ref_close
         out.append(bar.close * factor)
     return out
 
@@ -558,3 +566,16 @@ def test_load_actions_csv_saved_by_excel_with_bom(tmp_path: Path) -> None:
     path.write_bytes("symbol,ex_date,kind,value\r\nAAPL,2024-06-10,split,10\r\n".encode("utf-8-sig"))
     source = load_actions_csv(path, [AAPL], sessions=CAL)
     assert len(source.actions(AAPL, as_of=datetime(2030, 1, 1, tzinfo=UTC))) == 1
+
+
+def test_dividendo_tras_un_split_sin_velas_en_medio_usa_el_cierre_en_acciones_nuevas() -> None:
+    """Revisión: velas con hueco; el split 2×1 (ex 2) y el dividendo de 1 (ex 3) caen tras la última vela conocida.
+    El dividendo va en acciones nuevas: la referencia es 100 / 2 = 50, no 100."""
+    bars = [Bar(AAPL, day(i), known(i), 100.0, 100.0, 100.0, 100.0, 1.0) for i in range(2)]
+    factors = adjustment_factors(bars, [split(2, 2.0), dividend(3, 1.0)])
+    assert factors[-1].price == pytest.approx(0.5 * (1 - 1 / 50))
+
+
+def test_kind_que_no_es_actionkind_se_rechaza() -> None:
+    with pytest.raises(TypeError, match="ActionKind"):
+        CorporateAction(AAPL, "split", ex(1), ex(1), 2.0)  # type: ignore[arg-type]

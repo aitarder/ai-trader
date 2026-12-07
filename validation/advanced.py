@@ -218,17 +218,18 @@ def pbo_check(result: PboResult | None, settings: PboSettings, *, required: bool
     )
 
 
-def plateau_check(result: PlateauResult | None, *, required: bool = True) -> ValidationCheck:
-    """Meseta de parámetros (el umbral ya se aplicó al calcular ``result``)."""
+def plateau_check(
+    result: PlateauResult | None, settings: RobustnessSettings, *, required: bool = True
+) -> ValidationCheck:
+    """Meseta de parámetros. Suspende si ``result`` se calculó con umbrales más laxos que los de la config."""
+    threshold = settings.min_fraction_ok
     if result is None:
-        return _missing("robustness_plateau", "Robustez de parámetros (±20 %)", math.nan, required)
-    return ValidationCheck(
-        "robustness_plateau",
-        result.passed,
-        result.fraction_ok,
-        math.nan,
-        f"Robustez de parámetros: {result.reason}",
-    )
+        return _missing("robustness_plateau", "Robustez de parámetros (±20 %)", threshold, required)
+    lax = not (result.max_drop <= settings.max_drop and result.min_fraction_ok >= settings.min_fraction_ok)
+    detail = f"Robustez de parámetros: {result.reason}"
+    if lax:
+        detail += " (calculada con umbrales más laxos que la config: usa plateau_with_settings)"
+    return ValidationCheck("robustness_plateau", result.passed and not lax, result.fraction_ok, threshold, detail)
 
 
 def mc_drawdown_check(
@@ -364,7 +365,7 @@ def build_advanced_report(
     checks = [
         cpcv_check(cpcv, settings.cpcv, required=req["cpcv_paths"]),
         pbo_check(pbo, settings.pbo, required=req["pbo"]),
-        plateau_check(plateau, required=req["robustness_plateau"]),
+        plateau_check(plateau, settings.robustness, required=req["robustness_plateau"]),
         mc_drawdown_check(mc, settings.monte_carlo, required=req["mc_drawdown"]),
     ]
     return build_walk_forward_report(

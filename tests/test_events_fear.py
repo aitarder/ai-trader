@@ -88,6 +88,9 @@ def test_instrumento_vix_coincide_con_la_ingesta_por_defecto() -> None:
         ({"enter_level": True}, "número"),
         ({"enter_level": "25"}, "número"),
         ({"official_close": {"timezone": "America/New_York"}}, "official_close"),
+        ({"max_staleness_days": float("inf")}, "finito"),  # antes pasaba y rompía timedelta en events()
+        ({"max_staleness_days": float("nan")}, "finito"),
+        ({"full_rise": float("inf")}, "finito"),  # antes pasaba: urgencia siempre 0
     ],
 )
 def test_parametros_invalidos_fallan_con_mensaje(override: dict[str, Any], message: str) -> None:
@@ -376,3 +379,10 @@ def test_tuberia_completa_de_ingesta_con_la_config_real() -> None:
     ingest(FakeYahoo(raw), VIX, raw[0].timestamp, raw[-1].timestamp, store, config, retrieved_at=during + timedelta(1))
     event = only(source.events(as_of=datetime.combine(days[-1], time(23, 0), tzinfo=UTC)))
     assert event.detected_at == datetime.combine(days[-1], time(21, 0), tzinfo=UTC)  # 16:00 EDT + 60 min
+
+
+def test_parametros_no_finitos_tambien_al_crear_fearparams_a_mano() -> None:
+    params = FearParams.from_mapping(PARAMS)
+    fields = {f: getattr(params, f) for f in params.__slots__}
+    with pytest.raises(ValueError, match="finito"):
+        FearParams(**{**fields, "max_staleness_days": float("inf")})

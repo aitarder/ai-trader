@@ -4,8 +4,8 @@ Lógica:
 - Dirección = signo de (media rápida − media lenta). Si la separación es menor que ``min_gap`` → FLAT.
 - ``strength`` = separación / ``full_gap`` (recortada a 0..1).
 - El canal Donchian de las N velas ANTERIORES a la actual confirma o rebaja la confianza: si el cierre lo rompe a
-  favor (por encima del máximo en LONG, por debajo del mínimo en SHORT) la confianza sube a 0,75; con el cierre en
-  la mitad contraria del canal baja a 0,25; si no, 0,5.
+  favor (alcanza o supera el máximo en LONG, alcanza o baja del mínimo en SHORT) la confianza sube a 0,75; con el
+  cierre en la mitad contraria del canal baja a 0,25; si no, 0,5.
 """
 
 from __future__ import annotations

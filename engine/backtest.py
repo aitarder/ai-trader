@@ -1,7 +1,7 @@
 """Backtest completo con el mismo motor que opera en paper/real.
 
 Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simbolos SPY QQQ ...]
-[--capital 10000] [--salida runs/mi_prueba]``
+[--capital 10000] [--acciones acciones.csv] [--salida runs/mi_prueba]``
 
 - Datos: almacén Parquet de ``data/`` (``config/data``: ``store_path``). Velas anteriores a ``--desde`` se usan
   solo como historia (calentamiento de indicadores); las decisiones empiezan en ``--desde``.
@@ -9,7 +9,8 @@ Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simb
 - Acciones corporativas (C3): CSV de ``--acciones`` o ``corporate_actions_path`` de ``config/data``. Estrategias y
   director ven precios ajustados point-in-time; el simulador ejecuta a precios reales y ajusta posiciones.
 - Piezas reales: estrategias ★ (C2), ``VotingDirector`` (S2), ``RiskEngine`` + ``CostModel`` + ``KillSwitch`` (S1)
-  y ``SimBroker`` (S3), todas leyendo del mismo ``GuardedReader``.
+  y ``SimBroker`` (S3). Estrategias y director leen del mismo ``GuardedReader`` (ajustado si hay acciones
+  corporativas); el ``SimBroker``, de otro también vigilado pero sin ajustar (precios reales).
 - Salida (``--salida``, por defecto ``runs/backtest-<fecha>``): ``journal.jsonl`` (diario completo),
   ``equity.csv`` (curva diaria), ``engine_state.json`` (estado final; nunca el del modo paper/live).
 
@@ -47,6 +48,8 @@ from strategies.base_strategy import BaseStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
 from strategies.trend import TrendStrategy
+from validation.config import load_validation_settings
+from validation.report import build_report
 
 
 def default_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
@@ -248,15 +251,19 @@ class _Tee:
 
 
 def summary(result: BacktestResult) -> str:
-    """Resumen legible. PROVISIONAL: el informe oficial (Sharpe, Sortino, walk-forward, aprobado/rechazado) es
-    el ``ValidationReport`` de ``validation/`` (bloque C4) y se mostrará aquí en cuanto esté en ``main``."""
+    """Resumen legible del backtest (equity, drawdown, ejecuciones, costes). No es una validación: el informe
+    oficial (aprobado/rechazado) es el de ``validation_summary``."""
     final = result.daily_equity[-1][1] if result.daily_equity else result.initial_equity
     peak, max_dd = result.initial_equity, 0.0
     for _, eq in result.daily_equity:
         peak = max(peak, eq)
         max_dd = max(max_dd, 1 - eq / peak)
-    years = max((result.end - result.start).days / 365.25, 1e-9)
-    cagr = (final / result.initial_equity) ** (1 / years) - 1 if final > 0 else -1.0
+    # En segundos, no en días: un periodo de menos de 24 h daba 0 días y la potencia desbordaba (OverflowError).
+    years = max((result.end - result.start).total_seconds() / (365.25 * 86_400), 1e-9)
+    try:
+        cagr = (final / result.initial_equity) ** (1 / years) - 1 if final > 0 else -1.0
+    except OverflowError:
+        cagr = math.inf  # periodo demasiado corto para anualizar: se muestra solo la equity final
     costs = sum(f.costs for f in result.fills)
     counts: dict[str, int] = {}
     for d in result.decisions:
@@ -279,11 +286,26 @@ def summary(result: BacktestResult) -> str:
         f"Costes pagados: {costs:,.2f}",
         "Decisiones: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
         f"Kill-switch al final: {'ACTIVO' if result.kill_switch_active else 'inactivo'}",
-        "Informe de validation/ (C4): pendiente de que esté en main; este resumen no es una validación.",
     ]
     if result.output_dir is not None:
         lines.append(f"Diario y curva en: {result.output_dir}")
     return "\n".join(lines)
+
+
+def validation_summary(result: BacktestResult, universe: Sequence[Instrument]) -> str:
+    """Informe de ``validation/`` (C4) sobre la curva diaria y las ejecuciones del backtest. Un solo backtest no
+    es un walk-forward, así que suspende si la configuración de ``validation/`` lo exige (es lo correcto)."""
+    settings = load_validation_settings()
+    try:
+        report = build_report(
+            result.daily_equity,
+            result.fills,
+            periods_per_year=settings.periods_per_year_for(i.asset_class for i in universe),
+            thresholds=settings.thresholds,
+        )
+    except ValueError as exc:  # p. ej. curva demasiado corta para calcular métricas
+        return f"Informe de validation/: no se puede calcular ({exc})"
+    return report.summary()
 
 
 def suspicious_jumps(
@@ -322,6 +344,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="CSV de splits y dividendos (por defecto, corporate_actions_path de config/data si existe)",
     )
     args = parser.parse_args(argv)
+    # Errores del usuario: mensaje claro (sin traceback) y antes de crear la carpeta de salida.
+    if args.hasta is not None and args.hasta < args.desde:
+        print("--hasta no puede ser anterior a --desde", file=sys.stderr)
+        return 2
+    if args.capital is not None and not (math.isfinite(args.capital) and args.capital > 0):
+        print("--capital debe ser un número positivo", file=sys.stderr)
+        return 2
 
     data_config = load_data_config()
     store_path = args.store or data_config.store_path
@@ -362,7 +391,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     reader = PointInTimeReader(store)
     end = args.hasta.replace(hour=23, minute=59, second=59) if args.hasta else datetime.now(UTC)
     limits = load_risk_limits()
-    capital = args.capital if args.capital is not None else limits.allocated_capital
+    engine_capital = EngineConfig.from_config().allocated_capital  # config/engine; None = el de risk_limits
+    capital = args.capital or engine_capital or limits.allocated_capital
     # Solo para avisar (no decide nada): saltos que siguen ahí con todo lo conocido al final.
     jumps = suspicious_jumps(AdjustedReader(reader, actions), instruments, end, data_config.max_abs_return)
     if jumps:
@@ -373,17 +403,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     out = args.salida or Path("runs") / f"backtest-{datetime.now(UTC):%Y%m%d-%H%M%S}"
     out.mkdir(parents=True, exist_ok=True)
-    result = run_backtest(
-        base_reader=reader,
-        universe=instruments,
-        start=args.desde,
-        end=end,
-        capital=capital,
-        limits=limits,
-        output_dir=out,
-        actions=actions,
-    )
+    try:
+        result = run_backtest(
+            base_reader=reader,
+            universe=instruments,
+            start=args.desde,
+            end=end,
+            capital=capital,
+            limits=limits,
+            output_dir=out,
+            actions=actions,
+        )
+    except ValueError as exc:  # p. ej. ninguna vela entre --desde y --hasta
+        print(f"No se pudo lanzar el backtest: {exc}", file=sys.stderr)
+        return 2
     print(summary(result))
+    print(validation_summary(result, instruments))
     return 0
 
 
