@@ -54,6 +54,19 @@ def _position_of(state: PortfolioState, instrument: Instrument) -> Position | No
     return None
 
 
+def _non_finite_fields(state: PortfolioState) -> list[str]:
+    """Nombres de los campos numéricos del estado que son NaN o infinitos (vacío si todo es finito)."""
+    bad = [
+        name
+        for name in ("allocated_capital", "cash", "equity", "peak_equity", "day_start_equity")
+        if not math.isfinite(getattr(state, name))
+    ]
+    for p in state.positions:
+        if not (math.isfinite(p.quantity) and math.isfinite(p.last_price)):
+            bad.append(f"posición {p.instrument.symbol}")
+    return bad
+
+
 class RiskEngine:
     """Implementación de ``RiskGate``.
 
@@ -113,6 +126,13 @@ class RiskEngine:
             return self._close(proposal, position, price, checks)
 
         # --- Entrada nueva (LONG o SHORT) ---
+        # Un NaN en el estado lo desactiva todo en silencio (``max(0.0, nan)`` = 0 → drawdown y pérdida diaria 0;
+        # ``x > nan`` es falso → el tope de efectivo no recorta): mejor no abrir nada. Cerrar sigue permitido.
+        bad = _non_finite_fields(state)
+        if bad:
+            reasons.append(
+                f"estado de la cuenta no válido (NaN o infinito en {', '.join(bad)}): no se abren posiciones"
+            )
         if checks["kill_switch"]:
             reason = self.kill_switch.reason or "activado en el estado de la cuenta"
             reasons.append(f"kill-switch activo ({reason}): no se abren posiciones")

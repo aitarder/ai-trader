@@ -10,7 +10,8 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
 4.   Monte Carlo (``portfolio.monte_carlo``) con los retornos recientes del activo, el horizonte de las señales
      (SHORT 5, MEDIUM 20, LONG 60 velas), ese stop y los costes de ida y vuelta.
 8.   Costes con un ``CostEstimator`` sobre la cantidad que se propone = capital asignado × fracción / stop /
-     precio, recortada al tope de exposición por activo de ``risk/`` y redondeada hacia abajo al paso de
+     precio (fracción recortada al ``risk_per_trade`` de ``risk/``), recortada al tope de exposición por activo
+     de ``risk/`` y redondeada hacia abajo al paso de
      cantidad del activo (``risk.quantity``): lo que risk aprobaría de verdad. Si el redondeo la deja en 0, los
      costes se estiman sobre la cantidad sin redondear y es ``risk/`` quien bloquea y explica por qué. Como
      la fracción depende de la probabilidad y esta de los costes, se recalcula hasta que la fracción no baja
@@ -164,7 +165,8 @@ class VotingDirector:
         # no cambia. El tamaño solo puede bajar en cada vuelta, así que converge (o acaba en None).
         fraction = p.base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
-            notional = min(fraction / stop, p.max_exposure) * state.allocated_capital
+            risked = min(fraction, p.max_risk_per_trade)  # risk/ recorta la fracción a su risk_per_trade
+            notional = min(risked / stop, p.max_exposure) * state.allocated_capital
             quantity = self.quantity_rules.round_down(instrument, notional / price)
             if quantity > 0:
                 notional = quantity * price

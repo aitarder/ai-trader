@@ -13,6 +13,7 @@ Diseño:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -196,6 +197,8 @@ class RiskVerdict:
     - Determinista = misma propuesta + mismo estado (incluido el del kill-switch) → mismo veredicto.
       ``KillSwitch`` tiene ``to_dict``/``from_dict`` para que el motor (S5) lo guarde entre reinicios.
     - En un FLAT, ``checks`` solo informa; nunca bloquea salvo "nothing_to_close".
+    - Un estado con NaN o infinito (cash, equity, pico, inicio de día o una posición) bloquea toda entrada nueva
+      con su motivo (sin clave propia en ``checks``); los FLAT se siguen aprobando.
     - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
       ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento). Además una entrada nunca deja
       Σ|posiciones| + costes por encima de la equity: valor nuevo + costes <= cash − 2 × valor de los cortos. Tras
@@ -260,8 +263,8 @@ class PortfolioState:
 
     def __post_init__(self) -> None:
         _require_utc("as_of", self.as_of)
-        if self.allocated_capital <= 0:
-            raise ValueError("allocated_capital debe ser positivo")
+        if not (math.isfinite(self.allocated_capital) and self.allocated_capital > 0):
+            raise ValueError(f"allocated_capital debe ser positivo y finito, recibido {self.allocated_capital}")
 
     @property
     def drawdown(self) -> float:

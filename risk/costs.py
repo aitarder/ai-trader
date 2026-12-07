@@ -100,8 +100,10 @@ class CostModel:
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
         """Coste total (comisión + spread + slippage) para ``|quantity|`` unidades a ``price``."""
-        if price <= 0:
-            raise ValueError("el precio debe ser positivo")
+        if not (math.isfinite(price) and price > 0):
+            raise ValueError(f"el precio debe ser positivo y finito, recibido {price}")
+        if not math.isfinite(quantity):
+            raise ValueError(f"la cantidad debe ser finita, recibido {quantity}")
         units = abs(quantity)
         if units == 0:
             return 0.0

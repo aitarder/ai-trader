@@ -279,3 +279,41 @@ def test_un_corto_no_apalanca_la_cuenta() -> None:
     st = PortfolioState(NOW, 10_000, 1_000, 1_000, 1_000, 1_000)
     verdict = risk.evaluate(proposal(AAPL, Direction.SHORT, fraction=0.05, stop=0.01), st, 100.0, NOW)
     assert verdict.approved_quantity == 10  # 1 000 de corto con 1 000 de equity: gross = equity
+
+
+# ------------------------------------------------------------------ revisión de la auditoría
+
+
+@pytest.mark.parametrize("field", ["cash", "equity", "peak_equity", "day_start_equity"])
+def test_non_finite_state_blocks_entries_but_not_closes(field: str) -> None:
+    """Con equity NaN, ``max(0.0, nan)`` daba drawdown y pérdida diaria 0 y el tope de efectivo no recortaba nada."""
+    gate = engine()
+    values = {"cash": 10_000.0, "equity": 10_000.0, "peak_equity": 10_000.0, "day_start_equity": 10_000.0}
+    values[field] = float("nan")
+    held = Position(SPY, 5, 100.0, 100.0)
+    st = PortfolioState(
+        NOW,
+        10_000,
+        values["cash"],
+        values["equity"],
+        values["peak_equity"],
+        values["day_start_equity"],
+        (held,),
+    )
+    entry = gate.evaluate(proposal(AAPL), st, 100.0, NOW)
+    assert entry.decision is RiskDecision.BLOCK and "no válido" in entry.reasons[0] and field in entry.reasons[0]
+    close = gate.evaluate(proposal(SPY, Direction.FLAT), st, 100.0, NOW)
+    assert close.decision is RiskDecision.APPROVE and close.approved_quantity == 5
+
+
+def test_non_finite_position_price_blocks_entries() -> None:
+    st = state(Position(SPY, 5, 100.0, float("inf")))
+    verdict = engine().evaluate(proposal(AAPL), st, 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK and "posición SPY" in verdict.reasons[0]
+
+
+@pytest.mark.parametrize("capital", [float("nan"), float("inf")])
+def test_portfolio_state_rejects_non_finite_allocated_capital(capital: float) -> None:
+    """``nan <= 0`` es falso: el capital NaN pasaba la validación de ``PortfolioState``."""
+    with pytest.raises(ValueError):
+        PortfolioState(NOW, capital, 10_000, 10_000, 10_000, 10_000)

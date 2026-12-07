@@ -64,7 +64,10 @@ class KillSwitch:
     def from_dict(cls, data: Mapping[str, Any]) -> KillSwitch:
         """Reconstruye el estado guardado con ``to_dict``."""
         switch = cls()
-        if data.get("active"):
+        active = data.get("active", False)
+        if not isinstance(active, bool):
+            raise ValueError(f"'active' debe ser true o false, recibido {active!r}")
+        if active:
             raw = data.get("activated_at")
             if not isinstance(raw, str):
                 raise ValueError("un kill-switch activo necesita 'activated_at'")
