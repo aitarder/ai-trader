@@ -110,6 +110,10 @@ class MemoryUniverse:
         """Todos los valores que han usado ese ticker, por fecha de inicio (para ver reutilizaciones)."""
         return sorted((x for x in self._listings if x.instrument.symbol == symbol), key=lambda x: x.listed_from)
 
+    def all_listings(self) -> list[Listing]:
+        """Todos los valores (activos y dados de baja), ordenados por id."""
+        return sorted(self._listings, key=lambda x: x.id)
+
     def get(self, listing_id: str) -> Listing | None:
         return next((x for x in self._listings if x.id == listing_id), None)
 
