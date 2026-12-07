@@ -18,3 +18,13 @@ fear_v1:
   # El cierre oficial del VIX es a las 16:15 de Nueva York. Aunque data/ marque la vela antes, nunca se da por
   # conocida antes de esta hora (protección extra contra leer el futuro).
   official_close: {timezone: America/New_York, time: "16:15"}
+
+# Resultados empresariales a partir del calendario de Finnhub (bloque C10, events/earnings.py). Solo acciones.
+# PROVISIONAL: los decide Carlos con Sebastián (y el walk-forward). La clave de API NO va aquí: se lee de la
+# variable de entorno indicada en api_key_env (plan gratis de Finnhub).
+earnings_v1:
+  known_days_before: 5       # PROVISIONAL: la fecha de presentación se da por conocida solo 5 sesiones antes (backtest y vivo)
+  window_sessions_after: 1   # el evento sigue activo hasta 1 sesión después de la presentación (reacción del mercado)
+  impact: 0.6                # impacto fijo (0..1): no se usa la sorpresa del BPA, que no se conoce antes de publicar
+  confidence: 0.5            # fiabilidad del evento (0,5 = normal, sin calibrar)
+  api_key_env: FINNHUB_API_KEY   # nombre de la variable de entorno con la clave
