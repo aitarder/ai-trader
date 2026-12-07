@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,8 @@ class DataConfig:
     max_abs_return: float
     split: DateSplit
     corporate_actions_path: Path | None = None  # CSV de splits/dividendos (C3); None = no configurado
+    delisting_return_default: Mapping[str, float] = field(default_factory=dict)  # C17: por bolsa + "default"
+    warn_if_universe_is_current: bool = True  # C17
 
     def delay_for(self, asset_class: AssetClass) -> timedelta:
         return self.availability_delay[asset_class]
@@ -121,6 +123,28 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
         if not actions_path.is_absolute():
             actions_path = base_dir / actions_path
 
+    delisting_default: dict[str, float] = {}
+    surv_raw = raw.get("survivorship")
+    warn_current = True
+    if surv_raw is not None:
+        if not isinstance(surv_raw, Mapping):
+            raise ValueError("survivorship: debe ser una sección")
+        defaults_raw = surv_raw.get("delisting_return_default", {})
+        if not isinstance(defaults_raw, Mapping):
+            raise ValueError("survivorship.delisting_return_default: debe ser un diccionario por bolsa")
+        for exchange, value in defaults_raw.items():
+            name = f"survivorship.delisting_return_default.{exchange}"
+            number = _finite_number(value, name)
+            if not -1 <= number <= 0:
+                raise ValueError(f"{name}: debe estar entre -1 y 0, recibido {number}")
+            delisting_default[str(exchange)] = number
+        if delisting_default and "default" not in delisting_default:
+            raise ValueError("survivorship.delisting_return_default: falta 'default'")
+        warn_value = surv_raw.get("warn_if_universe_is_current", True)
+        if not isinstance(warn_value, bool):
+            raise ValueError("survivorship.warn_if_universe_is_current debe ser true o false")
+        warn_current = warn_value
+
     return DataConfig(
         store_path=store_path,
         availability_delay=delays,
@@ -128,6 +152,8 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
         max_abs_return=max_abs_return,
         split=split,
         corporate_actions_path=actions_path,
+        delisting_return_default=delisting_default,
+        warn_if_universe_is_current=warn_current,
     )
 
 

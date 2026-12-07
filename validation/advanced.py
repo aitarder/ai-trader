@@ -28,6 +28,7 @@ from validation.metrics import EquityCurve
 from validation.report import ValidationCheck, ValidationReport, build_walk_forward_report
 from validation.robustness import (
     DrawdownMonteCarloResult,
+    MirrorGrid,
     PlateauResult,
     ShuffleMethod,
     drawdown_monte_carlo,
@@ -297,8 +298,12 @@ def plateau_with_settings(
     *,
     vary: Collection[str] | None = None,
     integer_params: Collection[str] = (),
+    absolute_values: Mapping[str, Sequence[float]] | None = None,
+    mirror_grids: Sequence[MirrorGrid] = (),
+    exclude: Collection[str] = (),
+    count_trades: Callable[[Mapping[str, float]], int] | None = None,
 ) -> PlateauResult:
-    """``parameter_plateau`` con pasos, umbrales y semilla de la config."""
+    """``parameter_plateau`` con pasos, umbrales y semilla de la config (más la rejilla extra del bloque C7)."""
     return parameter_plateau(
         base_params,
         evaluate,
@@ -310,6 +315,10 @@ def plateau_with_settings(
         max_drop=settings.max_drop,
         min_fraction_ok=settings.min_fraction_ok,
         seed=settings.seed,
+        absolute_values=absolute_values,
+        mirror_grids=mirror_grids,
+        exclude=exclude,
+        count_trades=count_trades,
     )
 
 

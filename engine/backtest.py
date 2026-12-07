@@ -40,6 +40,7 @@ from engine.clock import GuardedReader
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
 from engine.runner import Engine, EngineConfig
 from portfolio.director import VotingDirector
+from portfolio.params import PortfolioParams
 from risk.costs import CostModel
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
@@ -143,11 +144,13 @@ def run_backtest(
     config: EngineConfig | None = None,
     broker_reader: BarReader | None = None,
     actions: CorporateActionSource | None = None,
+    director_params: PortfolioParams | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
     ``base_reader``: velas SIN ajustar del almacén; es lo que ven estrategias y director (ajustado encima si hay
     ``actions``).
+    ``director_params``: parámetros del director (por defecto, los de ``config/portfolio``).
     ``broker_reader``: precios reales para ejecutar y valorar (sin ajustar); por defecto, ``base_reader``.
     ``actions`` (C3): splits y dividendos. Con ellos, ``base_reader`` debe ir SIN ajustar: estrategias y director
     leen precios ajustados point-in-time (cada paso, con lo conocido en ese paso) y el simulador ejecuta a precios
@@ -188,7 +191,7 @@ def run_backtest(
         reader=reader,
         universe=universe,
         strategies=default_strategies(reader, universe),
-        director=VotingDirector(reader, costs, allow_short=limits.allow_short),
+        director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,
         journal=journal,

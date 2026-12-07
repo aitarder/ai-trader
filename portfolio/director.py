@@ -19,7 +19,19 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
 5.   Probabilidad final = mín(votación, Monte Carlo). Si < ``min_probability`` → ``None``.
 6.   ``proposed_fraction`` = ``base_risk`` × clip((p − min) / (full − min), 0, 1). Si sale 0 → ``None`` (riesgo
      bloquearía una cantidad nula).
-10.  ``events`` se ignoran en v1.
+10.  v1 ignoraba los ``events``. v2 (S9) solo usa los de categoría ``regimen`` (C13): el último conocido en ``now``
+     (más nuevo que ``regime.max_age_days``) multiplica el peso de cada estrategia y el ``base_risk``.
+     S11: además ``portfolio.event_overlay`` (R1–R6 de I5) multiplica el ``base_risk`` de las entradas (0 → ``None``).
+     Nunca afecta a la gestión de posiciones abiertas (FLAT).
+
+Director v2 (S9), parámetros en ``config/portfolio.example.yaml``:
+- Abstención (``abstain_zero_confidence``, DECISIÓN pendiente, por defecto desactivada): ver ``portfolio.voting``.
+- Salida por tiempo: el director recuerda cada entrada que propone (fecha, horizonte, sentido y estrategias a
+  favor). Con la posición abierta, si desde la entrada han pasado ``límite`` velas del activo o más y ninguna de
+  esas estrategias sigue votando a favor → FLAT. ``límite`` = ``horizon_multiple`` × velas del horizonte, o el
+  mayor ``max_holding_bars`` de las estrategias que abrieron. Si no conoce la entrada (p. ej. tras un reinicio sin
+  ``from_dict``), cuenta desde la primera vez que ve la posición y mira todas las señales (lado prudente: sale más
+  tarde, nunca antes). ``to_dict``/``from_dict`` guardan esa memoria.
 
 Point-in-time: una señal con ``generated_at`` posterior a ``now`` o una vela con ``available_at`` posterior a
 ``now`` lanzan ``LookAheadError``. Determinista: misma entrada → misma propuesta. La semilla del Monte Carlo se
@@ -32,10 +44,13 @@ días, no se propone nada (no se puede contrastar). La salida con posición abie
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from core.contracts import (
+    AssetClass,
     Direction,
     Horizon,
     Instrument,
@@ -46,6 +61,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import BarReader, CostEstimator
+from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_overlay
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import stop_distance
@@ -54,6 +70,33 @@ from risk.quantity import QuantityRules
 
 _MAX_SIZING_ROUNDS = 20
 _HORIZON_ORDER = {Horizon.SHORT: 0, Horizon.MEDIUM: 1, Horizon.LONG: 2}
+
+
+@dataclass(frozen=True, slots=True)
+class EntryMemory:
+    """Lo que el director recuerda de una entrada para la salida por tiempo."""
+
+    opened_at: datetime
+    direction: Direction
+    horizon: Horizon
+    strategies: tuple[str, ...]  # estrategias que votaban a favor; () = desconocidas (cuentan todas)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "opened_at": self.opened_at.isoformat(),
+            "direction": self.direction.value,
+            "horizon": self.horizon.value,
+            "strategies": list(self.strategies),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EntryMemory:
+        return cls(
+            datetime.fromisoformat(str(data["opened_at"])),
+            Direction(data["direction"]),
+            Horizon(data["horizon"]),
+            tuple(str(s) for s in data["strategies"]),
+        )
 
 
 def _path_seed(seed: int, instrument: Instrument, now: datetime) -> int:
@@ -73,6 +116,7 @@ class VotingDirector:
         quantity_rules: QuantityRules | None = None,
         *,
         allow_short: bool = True,
+        overlay: EventOverlay | None = None,
     ) -> None:
         """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
         se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
@@ -82,6 +126,25 @@ class VotingDirector:
         self.params = params if params is not None else load_params()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
         self.allow_short = allow_short
+        # Ajuste por eventos (S11): sin él, se lee de config/portfolio (sección event_overlay).
+        self.overlay = overlay if overlay is not None else load_event_overlay()
+        self.last_overlay = OverlayResult(1.0, ())  # el último aplicado (para explicar un None por eventos)
+        self._pending: dict[Instrument, EntryMemory] = {}  # entradas propuestas, aún sin posición
+        self._open: dict[Instrument, EntryMemory] = {}  # entradas con posición abierta
+
+    # --- memoria de entradas (salida por tiempo) ---------------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Memoria de entradas, para que el motor la guarde entre reinicios."""
+        return {
+            "open": [{"instrument": _instrument_dict(i), **m.to_dict()} for i, m in self._open.items()],
+            "pending": [{"instrument": _instrument_dict(i), **m.to_dict()} for i, m in self._pending.items()],
+        }
+
+    def load_dict(self, data: Mapping[str, Any]) -> None:
+        """Restaura lo guardado con ``to_dict``."""
+        self._open = {_instrument_from(e["instrument"]): EntryMemory.from_dict(e) for e in data.get("open", [])}
+        self._pending = {_instrument_from(e["instrument"]): EntryMemory.from_dict(e) for e in data.get("pending", [])}
 
     # --- interfaz Director -------------------------------------------------------------------------------------
 
@@ -93,13 +156,41 @@ class VotingDirector:
         state: PortfolioState,
         now: datetime,
     ) -> TradeProposal | None:
-        del events  # v1: los eventos se ignoran (paso 10)
         self._check_signals(instrument, signals, now)
-        votes = tally(signals, self.params.correlation_groups)
+        regime = self._regime(events, now)
+        votes = tally(
+            signals,
+            self.params.correlation_groups,
+            abstain_zero_confidence=self.params.abstain_zero_confidence,
+            multipliers=self.params.regime_multipliers.get(regime, {}),
+        )
         position = sum(p.quantity for p in state.positions if p.instrument == instrument)
         if position != 0:
             return self._manage_open(instrument, signals, votes, position, now)
-        return self._consider_entry(instrument, signals, votes, state, now)
+        self._open.pop(instrument, None)
+        self.last_overlay = self.overlay.evaluate(events, instrument, now)
+        if self.last_overlay.multiplier <= 0:
+            return None  # un evento bloquea las entradas nuevas en este activo (motivo en last_overlay)
+        proposal = self._consider_entry(instrument, signals, votes, state, now, regime, self.last_overlay)
+        if proposal is not None:
+            favor = tuple(sorted(s.strategy_id for s in signals if s.direction is proposal.direction))
+            horizon = self._horizon(signals, proposal.direction)
+            self._pending[instrument] = EntryMemory(now, proposal.direction, horizon, favor)
+        return proposal
+
+    def _regime(self, events: Sequence[MarketEvent], now: datetime) -> Direction:
+        """Régimen vigente: el evento ``regimen`` más reciente conocido en ``now`` (sin ninguno → FLAT, neutral)."""
+        latest: MarketEvent | None = None
+        for e in events:
+            if e.category != self.params.regime_category:
+                continue
+            if e.detected_at > now:
+                raise LookAheadError(f"evento de régimen fechado en el futuro ({e.detected_at.isoformat()})")
+            if latest is None or (e.detected_at, e.event_id) > (latest.detected_at, latest.event_id):
+                latest = e
+        if latest is None or now - latest.detected_at > timedelta(days=self.params.regime_max_age_days):
+            return Direction.FLAT
+        return latest.expected_direction
 
     # --- pasos -------------------------------------------------------------------------------------------------
 
@@ -114,10 +205,33 @@ class VotingDirector:
     def _manage_open(
         self, instrument: Instrument, signals: Sequence[Signal], votes: VoteTally, position: float, now: datetime
     ) -> TradeProposal | None:
+        side_dir = Direction.LONG if position > 0 else Direction.SHORT
+        entry = self._open.get(instrument)
+        if entry is None or entry.direction is not side_dir:
+            pending = self._pending.pop(instrument, None)
+            if pending is not None and pending.direction is side_dir:
+                entry = pending
+            else:  # entrada desconocida: se cuenta desde ahora y miran todas las señales (lado prudente)
+                entry = EntryMemory(now, side_dir, self._horizon(signals, side_dir), ())
+            self._open[instrument] = entry
+        else:
+            self._pending.pop(instrument, None)
+        side = "larga" if position > 0 else "corta"
         against = -votes.score if position > 0 else votes.score
         if against <= self.params.exit_threshold:
-            return None
-        side = "larga" if position > 0 else "corta"
+            reason = self._time_exit(instrument, signals, entry, now)
+            if reason is None:
+                return None
+            return TradeProposal(
+                instrument=instrument,
+                created_at=now,
+                direction=Direction.FLAT,
+                probability=votes.probability,
+                proposed_fraction=0.0,
+                stop_distance=0.0,
+                contributing_signals=tuple(signals),
+                reason=f"cerrar posición {side}: {reason}",
+            )
         return TradeProposal(
             instrument=instrument,
             created_at=now,
@@ -132,6 +246,31 @@ class VotingDirector:
             ),
         )
 
+    def _time_exit(
+        self, instrument: Instrument, signals: Sequence[Signal], entry: EntryMemory, now: datetime
+    ) -> str | None:
+        """Motivo de la salida por tiempo, o ``None`` si aún no toca."""
+        p = self.params
+        if not p.time_exit_enabled or entry.opened_at >= now:
+            return None
+        openers = set(entry.strategies)
+        relevant = [s for s in signals if not openers or s.strategy_id in openers]
+        if any(s.direction is entry.direction and s.strength * s.confidence > 0 for s in relevant):
+            return None  # las que abrieron siguen a favor
+        limits = [p.max_holding_bars[sid] for sid in entry.strategies if sid in p.max_holding_bars]
+        limit = max(limits) if limits else max(1, round(p.time_exit_multiple * p.mc_horizons[entry.horizon]))
+        bars = self.reader.latest(instrument, as_of=now, count=limit + 1)
+        if any(b.available_at > now for b in bars):
+            raise LookAheadError(f"el lector devolvió velas de {instrument.symbol} posteriores a {now.isoformat()}")
+        held = sum(1 for b in bars if b.timestamp > entry.opened_at)
+        if held < limit:
+            return None
+        who = "+".join(entry.strategies) if entry.strategies else "ninguna estrategia"
+        return (
+            f"salida por tiempo: {held} velas desde la entrada ({entry.opened_at.date().isoformat()}, "
+            f"horizonte {entry.horizon.value}, límite {limit}) y {who} ya no vota a favor"
+        )
+
     def _consider_entry(
         self,
         instrument: Instrument,
@@ -139,8 +278,14 @@ class VotingDirector:
         votes: VoteTally,
         state: PortfolioState,
         now: datetime,
+        regime: Direction = Direction.FLAT,
+        overlay: OverlayResult | None = None,
     ) -> TradeProposal | None:
         p = self.params
+        event_mult = overlay.multiplier if overlay is not None else 1.0
+        base_risk = p.base_risk * p.regime_base_risk.get(regime, 1.0) * event_mult
+        if base_risk <= 0:
+            return None
         direction = votes.direction
         # Atajo equivalente al paso 5: si la votación ya no llega, el mínimo tampoco llegará.
         if direction is Direction.FLAT or votes.probability < p.min_probability:
@@ -163,7 +308,7 @@ class VotingDirector:
         # Los costes dependen del tamaño (comisión mínima) y el tamaño depende de la probabilidad, que depende de
         # los costes: se empieza con el tamaño máximo (base_risk) y se repite con el tamaño resultante hasta que
         # no cambia. El tamaño solo puede bajar en cada vuelta, así que converge (o acaba en None).
-        fraction = p.base_risk
+        fraction = base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
             risked = min(fraction, p.max_risk_per_trade)  # risk/ recorta la fracción a su risk_per_trade
             notional = min(risked / stop, p.max_exposure) * state.allocated_capital
@@ -185,7 +330,7 @@ class VotingDirector:
             )
             probability = min(votes.probability, mc.probability)
             scale = (probability - p.min_probability) / (p.full_probability - p.min_probability)
-            new_fraction = p.base_risk * min(1.0, max(0.0, scale))
+            new_fraction = base_risk * min(1.0, max(0.0, scale))
             if probability < p.min_probability or new_fraction <= 0:
                 return None
             if new_fraction >= fraction * (1 - 1e-9):
@@ -201,7 +346,8 @@ class VotingDirector:
             proposed_fraction=min(fraction, new_fraction),
             stop_distance=stop,
             contributing_signals=tuple(signals),
-            reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction),
+            reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction)
+            + (f"; eventos: {'; '.join(overlay.reasons)}" if overlay is not None and overlay.reasons else ""),
         )
 
     @staticmethod
@@ -225,3 +371,16 @@ class VotingDirector:
             f"Monte Carlo {horizon.value} p={mc.probability:.3f} (media {mc.mean_return:+.2%}, "
             f"stop {mc.stop_rate:.0%} de caminos); stop {stop:.2%}; costes ida y vuelta {cost:.3%}"
         )
+
+
+def _instrument_dict(instrument: Instrument) -> dict[str, Any]:
+    return {
+        "symbol": instrument.symbol,
+        "asset_class": instrument.asset_class.value,
+        "currency": instrument.currency,
+        "exchange": instrument.exchange,
+    }
+
+
+def _instrument_from(data: Mapping[str, Any]) -> Instrument:
+    return Instrument(str(data["symbol"]), AssetClass(data["asset_class"]), str(data["currency"]), data["exchange"])
