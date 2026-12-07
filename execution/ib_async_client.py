@@ -111,6 +111,10 @@ class IbAsyncClient:
         )
         if request.limit_price is not None:
             order.lmtPrice = request.limit_price
+        if request.stop_price is not None:
+            order.auxPrice = request.stop_price  # precio de disparo de STP y STP LMT
+        if request.trailing_percent is not None:
+            order.trailingPercent = request.trailing_percent
         trade = self._ib.placeOrder(contract, order)
         self._ib.sleep(0)
         return int(trade.order.orderId)

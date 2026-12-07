@@ -28,8 +28,10 @@ Decisiones de diseño (ver el PR de S5):
   (el broker hace lo mismo en ``configure``) y los FLAT siguen.
 - Riesgo y director ven un estado **proyectado**: las órdenes aprobadas en este mismo paso (o aún pendientes)
   cuentan ya como posición. Sin esto, dos compras en el mismo paso podrían saltarse ``max_gross_exposure``.
-- Stop por cierre: el tamaño de ``risk/`` supone que el stop salta; el motor lo hace cumplir proponiendo FLAT
-  (que también pasa por ``risk/``) y se ejecuta en la apertura siguiente, con su gap.
+- Stop (decisión #29): el broker lleva el stop VIVO de cada posición (``stop_kind`` de la propuesta: fijo o trailing) y
+  lo ejecuta dentro de la vela; su ``Fill`` llega por ``fills`` y el motor solo lo anota. Además el motor lo
+  comprueba como respaldo (por cierre): si el cierre lo cruza, propone FLAT (que también pasa por ``risk/``) y se
+  ejecuta en la apertura siguiente, con su gap. Con la posición ya cerrada por el broker no propone nada.
 - Todo error de un módulo se propaga: un backtest con un fallo silencioso es peor que uno que se para.
 """
 
@@ -419,13 +421,30 @@ class Engine:
                 # Ejecución parcial: el broker aún tiene la orden viva (o un Fill suyo por entregar). La pendiente
                 # sigue (el resto no debe consumir otra orden) y una entrada guarda ya su stop.
                 if pending.direction is not Direction.FLAT:
-                    self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    self._state.stops[fill.instrument] = StopInfo(
+                        pending.direction, pending.stop_distance, pending.stop_kind
+                    )
                 continue
             self._state.pending.pop(fill.instrument, None)
             if pending is None:
+                held_stop = self._state.stops.get(fill.instrument)
+                if held_stop is not None and (fill.quantity > 0) != (held_stop.direction is Direction.LONG):
+                    # El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor.
+                    del self._state.stops[fill.instrument]
+                    self.journal.record_note(
+                        Note(
+                            now,
+                            f"stop {held_stop.kind.value} ejecutado en el broker: {fill.quantity:+g} a {fill.price:g}",
+                            fill.instrument,
+                        ),
+                        self.mode,
+                    )
+                    continue
                 released = self._state.released.pop(fill.instrument, None)
                 if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
-                    self._state.stops[fill.instrument] = StopInfo(released.direction, released.stop_distance)
+                    self._state.stops[fill.instrument] = StopInfo(
+                        released.direction, released.stop_distance, released.stop_kind
+                    )
                     self.journal.record_note(
                         Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
                         self.mode,
@@ -439,7 +458,9 @@ class Engine:
             if pending.direction is Direction.FLAT:
                 self._state.stops.pop(fill.instrument, None)
             else:
-                self._state.stops[fill.instrument] = StopInfo(pending.direction, pending.stop_distance)
+                self._state.stops[fill.instrument] = StopInfo(
+                    pending.direction, pending.stop_distance, pending.stop_kind
+                )
         if delivered:
             # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
             # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
@@ -610,7 +631,9 @@ class Engine:
             else:
                 same_side = position is not None and (position.quantity > 0) == (pending.direction is Direction.LONG)
                 if same_side:
-                    self._state.stops[instrument] = StopInfo(pending.direction, pending.stop_distance)
+                    self._state.stops[instrument] = StopInfo(
+                        pending.direction, pending.stop_distance, pending.stop_kind
+                    )
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
                 self._state.released[instrument] = pending
@@ -759,6 +782,7 @@ class Engine:
                 quantity=verdict.approved_quantity,
                 price=price,
                 stop_distance=proposal.stop_distance,
+                stop_kind=proposal.stop_kind,
                 costs=verdict.estimated_costs,
                 base_quantity=held.quantity if held is not None else 0.0,
             )
@@ -786,6 +810,9 @@ class Engine:
                 )
             return None
         if not stop.hit(position.avg_price, close):
+            advanced = stop.advanced(position.avg_price, close)  # trailing: el mejor cierre sube el nivel
+            if advanced is not stop:
+                self._state.stops[instrument] = advanced
             return None
         level = stop.level(position.avg_price)
         return TradeProposal(
@@ -797,7 +824,7 @@ class Engine:
             stop_distance=0.0,
             contributing_signals=(),
             reason=(
-                f"stop: cierre {close:g} cruza {level:g} (precio medio {position.avg_price:g}, "
+                f"stop: cierre {close:g} cruza {level:g} ({stop.kind.value}, precio medio {position.avg_price:g}, "
                 f"distancia {stop.stop_distance:.2%})"
             ),
         )

@@ -60,6 +60,15 @@ class Horizon(StrEnum):
     LONG = "long"  # semanas a meses
 
 
+class StopKind(StrEnum):
+    """Tipo de stop de una posición (decisión #29): lo elige el director (``portfolio/``) por operación."""
+
+    FIXED = "fixed"  # nivel fijo: precio de entrada × (1 ∓ stop_distance)
+    TRAILING = (
+        "trailing"  # sigue al mejor precio desde la entrada, siempre a ``stop_distance`` de él (solo sube en largos)
+    )
+
+
 class RiskDecision(StrEnum):
     """Veredicto del motor de riesgo sobre una orden propuesta."""
 
@@ -162,6 +171,8 @@ class TradeProposal:
     stop_distance: float  # distancia al stop como fracción del precio (p. ej. 0.05 = 5 %), calculada por portfolio/
     contributing_signals: tuple[Signal, ...]
     reason: str
+    # Tipo de stop (decisión #29). Opcional y con valor por defecto compatible: sin él, stop fijo como hasta ahora.
+    stop_kind: StopKind = StopKind.FIXED
 
     def __post_init__(self) -> None:
         _require_utc("created_at", self.created_at)

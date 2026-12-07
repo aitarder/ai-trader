@@ -32,6 +32,7 @@ from core.contracts import (
     RiskDecision,
     RiskVerdict,
     Signal,
+    StopKind,
     TradeProposal,
 )
 
@@ -101,6 +102,7 @@ def proposal_to_dict(proposal: TradeProposal) -> dict[str, Any]:
         "stop_distance": proposal.stop_distance,
         "contributing_signals": [signal_to_dict(s) for s in proposal.contributing_signals],
         "reason": proposal.reason,
+        "stop_kind": proposal.stop_kind.value,
     }
 
 
@@ -114,6 +116,7 @@ def proposal_from_dict(data: dict[str, Any]) -> TradeProposal:
         stop_distance=float(data["stop_distance"]),
         contributing_signals=tuple(signal_from_dict(s) for s in data["contributing_signals"]),
         reason=str(data["reason"]),
+        stop_kind=StopKind(data.get("stop_kind", StopKind.FIXED.value)),
     )
 
 

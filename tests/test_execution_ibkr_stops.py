@@ -1,0 +1,237 @@
+"""Stop vivo en IBKR (decisión #29, S15) con el cliente falso: se coloca tras la entrada, se mantiene y no estorba."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from core.contracts import Direction, StopKind
+from execution.ibkr_broker import IbkrBroker
+from execution.ibkr_client import BrokerError, ContractSpec, OrderAction, OrderStatus, SecType
+from tests.helpers_execution import AAPL, BTC, SPY, T0, FakeCosts, FakeIbkrClient, make_broker, make_settings, verdict
+
+T1 = T0 + timedelta(minutes=5)
+T2 = T0 + timedelta(minutes=10)
+T3 = T0 + timedelta(minutes=15)
+SPY_C = ContractSpec(SecType.STOCK, "SPY", "USD", "SMART")
+BTC_C = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
+
+
+def stop_world(client: FakeIbkrClient | None = None, *, tmp: Path | None = None) -> tuple[IbkrBroker, FakeIbkrClient]:
+    return make_broker(client, tmp=tmp, protective_stops=True)
+
+
+def enter(
+    broker: IbkrBroker,
+    client: FakeIbkrClient,
+    *,
+    direction: Direction = Direction.LONG,
+    quantity: float = 10,
+    price: float = 100.0,
+    kind: StopKind = StopKind.FIXED,
+    distance: float = 0.05,
+) -> None:
+    broker.submit(verdict(SPY, direction, quantity, stop_distance=distance, stop_kind=kind), T0)
+    client.execute(client.last_ref(), price=price)
+    broker.fills(T1)
+
+
+def live_stops(broker: IbkrBroker) -> list[str]:
+    return [o.order_ref for o in broker.protective_orders()]
+
+
+def test_the_entry_fill_leaves_a_fixed_stop_alive() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    stop = client.placed[-1]
+    assert (stop.order_type, stop.action, stop.quantity, stop.tif) == ("STP", OrderAction.SELL, 10, "GTC")
+    assert stop.stop_price == 95.0 and stop.contract == SPY_C
+    assert live_stops(broker) == [stop.order_ref]
+    assert broker.open_orders() == [] and broker.pending_instruments() == frozenset()
+
+
+def test_trailing_uses_a_native_trailing_order() -> None:
+    broker, client = stop_world()
+    enter(broker, client, kind=StopKind.TRAILING, distance=0.04)
+    stop = client.placed[-1]
+    assert (stop.order_type, stop.trailing_percent, stop.stop_price) == ("TRAIL", 4.0, None)
+
+
+def test_short_stop_buys_above_the_entry() -> None:
+    broker, client = stop_world()
+    enter(broker, client, direction=Direction.SHORT)
+    stop = client.placed[-1]
+    assert (stop.action, stop.order_type, stop.stop_price) == (OrderAction.BUY, "STP", 105.0)
+
+
+def test_stop_level_is_rounded_to_the_tick_never_looser() -> None:
+    broker, client = stop_world()
+    client.ticks[SPY_C.key] = 0.05
+    enter(broker, client, price=100.03, distance=0.05)  # 95,0285 → 95,05 (largo: hacia arriba)
+    assert client.placed[-1].stop_price == pytest.approx(95.05)
+
+
+def test_crypto_uses_a_stop_limit_and_falls_back_to_fixed_for_trailing(caplog: pytest.LogCaptureFixture) -> None:
+    client = FakeIbkrClient(prices={BTC_C.key: 50_000.0}, ticks={BTC_C.key: 0.25})
+    broker, _ = stop_world(client)
+    broker.submit(verdict(BTC, Direction.LONG, 0.01, stop_distance=0.05, stop_kind=StopKind.TRAILING), T0)
+    client.execute(client.last_ref(), price=50_000.0)
+    with caplog.at_level(logging.WARNING):
+        broker.fills(T1)
+    stop = client.placed[-1]
+    assert (stop.order_type, stop.tif, stop.stop_price) == ("STP LMT", "GTC", 47_500.0)
+    assert stop.limit_price == 47_025.0  # 47.500 − 1 % de tope de deslizamiento
+    assert "trailing" in caplog.text
+
+
+def test_partial_fill_is_covered_and_the_stop_is_replaced_when_the_position_grows() -> None:
+    broker, client = stop_world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    entry = client.last_ref()
+    client.execute(entry, quantity=4, price=100.0)
+    broker.fills(T1)
+    first = client.placed[-1]
+    assert (first.order_type, first.quantity) == ("STP", 4)
+    client.execute(entry, quantity=6, price=100.0)
+    broker.fills(T2)  # pide cancelar el stop de 4
+    assert client.cancel_requests == [first.order_ref]
+    broker.fills(T3)  # IBKR confirmó: repone por 10
+    assert client.placed[-1].quantity == 10 and client.placed[-1] is not first
+    assert live_stops(broker) == [client.placed[-1].order_ref]
+
+
+def test_an_executed_stop_comes_out_as_a_fill_and_clears_the_position() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    stop_ref = client.last_ref()
+    client.execute(stop_ref, price=94.0, at=T0 + timedelta(minutes=7))
+    (fill,) = broker.fills(T2)
+    assert (fill.quantity, fill.price) == (-10, 94.0)
+    assert broker.state(T2).positions == ()
+    broker.fills(T3)
+    assert live_stops(broker) == [] and len(client.placed) == 2  # no se repone un stop sin posición
+
+
+def test_flat_cancels_the_stop_first_and_closes_after_the_confirmation() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, _ = stop_world(client)
+    enter(broker, client)
+    stop_ref = client.last_ref()
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    assert client.cancel_requests == [stop_ref]
+    assert len(client.placed) == 2  # el cierre espera: con el stop vivo se podría abrir un corto
+    assert SPY in broker.pending_instruments()
+    client.finish(stop_ref, OrderStatus.CANCELLED)
+    broker.fills(T3)
+    close = client.placed[-1]
+    assert (close.order_type, close.action, close.quantity) == ("MKT", OrderAction.SELL, 10)
+    client.execute(close.order_ref, price=99.0)
+    broker.fills(T3)
+    broker.fills(T3)
+    assert live_stops(broker) == [] and len(client.placed) == 3  # ni se repone el stop ni queda la especificación
+
+
+def test_flat_with_instant_cancellation_closes_on_the_next_sync() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    broker.fills(T2)
+    assert client.placed[-1].order_type == "MKT"
+
+
+def test_a_stop_that_fires_while_the_flat_waits_leaves_nothing_to_close() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, _ = stop_world(client)
+    enter(broker, client)
+    stop_ref = client.last_ref()
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    client.execute(stop_ref, price=94.0, at=T0 + timedelta(minutes=6))  # se ejecutó antes de la cancelación
+    (fill,) = broker.fills(T3)
+    assert fill.quantity == -10
+    assert len(client.placed) == 2  # no hay segundo cierre: el libro ya está en 0
+
+
+def test_kill_switch_does_not_cancel_the_stop() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    broker.configure(allocated_capital=10_000.0, kill_switch_active=True)
+    broker.fills(T2)
+    assert client.cancel_requests == [] and len(live_stops(broker)) == 1
+
+
+def test_a_new_entry_is_allowed_with_a_live_stop_and_the_stop_follows() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    broker.submit(verdict(SPY, Direction.LONG, 5, stop_distance=0.1), T2)
+    add = client.last_ref()
+    client.execute(add, price=110.0)
+    broker.fills(T3)
+    broker.fills(T3 + timedelta(minutes=1))
+    stop = client.placed[-1]
+    # precio medio (10×100 + 5×110) / 15 = 103,33 y distancia nueva 10 % → 93,0
+    assert (stop.quantity, stop.stop_price) == (15, 93.0)
+
+
+def test_without_the_setting_no_stop_is_placed() -> None:
+    broker, client = make_broker()  # los tests de otras piezas lo apagan
+    enter(broker, client)
+    assert len(client.placed) == 1 and broker.protective_orders() == []
+
+
+def test_a_rejected_stop_is_retried_on_the_next_sync(caplog: pytest.LogCaptureFixture) -> None:
+    broker, client = stop_world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    client.place_error = BrokerError("precio fuera de rango")
+    with caplog.at_level(logging.ERROR):
+        broker.fills(T1)
+    assert "stop de STK:SPY:USD no enviado" in caplog.text and broker.protective_orders() == []
+    broker.fills(T2)
+    assert len(live_stops(broker)) == 1 and client.placed[-1].order_type == "STP"
+
+
+def test_a_stop_lost_after_reconnecting_is_replaced() -> None:
+    client = FakeIbkrClient(forget_orders_on_reconnect=True)
+    broker, _ = stop_world(client)
+    enter(broker, client)
+    first = client.last_ref()
+    client.connected = False  # se cae la conexión; IBKR olvida la orden
+    broker.fills(T2)  # reconecta: la marca perdida
+    broker.fills(T3)
+    assert broker.protective_orders() and broker.protective_orders()[0].order_ref != first
+
+
+def test_restart_keeps_the_stop_and_does_not_duplicate_it(tmp_path: Path) -> None:
+    broker, client = stop_world(tmp=tmp_path)
+    enter(broker, client)
+    broker.ack_fills()
+    broker.disconnect()
+    reborn = IbkrBroker(client, FakeCosts(), make_settings(tmp_path, protective_stops=True))
+    reborn.configure(allocated_capital=10_000, kill_switch_active=False)
+    reborn.fills(T2)
+    assert len(client.placed) == 2 and len(reborn.protective_orders()) == 1
+    reborn.submit(verdict(SPY, Direction.FLAT, 10), T3)  # y el FLAT sigue sabiendo cancelarlo
+    assert len(client.cancel_requests) == 1
+
+
+def test_two_instruments_have_their_own_stops() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    broker.submit(verdict(AAPL, Direction.LONG, 3, stop_distance=0.1), T1)
+    client.execute(client.last_ref(), price=200.0)
+    broker.fills(T2)
+    stops = {o.instrument.symbol: o for o in broker.protective_orders()}
+    assert set(stops) == {"SPY", "AAPL"}
+    assert {r.stop_price for r in client.placed if r.order_type == "STP"} == {95.0, 180.0}
+
+
+def test_the_stop_survives_a_blocked_entry_attempt_with_the_kill_switch() -> None:
+    broker, client = stop_world()
+    enter(broker, client)
+    broker.configure(allocated_capital=10_000.0, kill_switch_active=True)
+    broker.submit(verdict(SPY, Direction.LONG, 5), T2)  # ignorada
+    broker.fills(T3)
+    assert len(live_stops(broker)) == 1 and len(client.placed) == 2

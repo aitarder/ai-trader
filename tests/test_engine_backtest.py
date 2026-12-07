@@ -118,8 +118,12 @@ def test_cada_fill_es_la_apertura_de_una_vela_posterior_a_la_decision(result: Ba
         if d.verdict.decision is not RiskDecision.BLOCK
     )
     for f in result.fills:
-        assert f.price == by_key[(f.instrument, f.filled_at)].open
+        vela = by_key[(f.instrument, f.filled_at)]
         prior = [at for at, inst in sent if inst == f.instrument and at < f.filled_at]
+        if f.price != vela.open:
+            # Solo puede ser el stop que vive en el broker (decisión #29): vende dentro del rango de la vela,
+            # y la posición viene de una entrada anterior.
+            assert f.quantity < 0 and vela.low <= f.price <= vela.high
         assert prior, "toda ejecución viene de una decisión anterior al cierre de su vela"
 
 

@@ -52,6 +52,8 @@ class IbkrSettings:
     on_startup_mismatch: str = "halt"
     stock_tif: str = "DAY"
     crypto_limit_slippage: float = 0.01
+    # Decisión #29: cada posición lleva su stop VIVO en IBKR. Solo se apaga en los tests de otras piezas.
+    protective_stops: bool = True
     ledger_path: Path | None = None  # None = libro solo en memoria (tests)
 
     def __post_init__(self) -> None:
@@ -102,5 +104,6 @@ class IbkrSettings:
             on_startup_mismatch=str(cfg.get("on_startup_mismatch", "halt")),
             stock_tif=str(cfg.get("stock_tif", "DAY")),
             crypto_limit_slippage=float(cfg.get("crypto_limit_slippage", 0.01)),
+            protective_stops=bool(cfg.get("protective_stops", True)),
             ledger_path=ledger_path,
         )

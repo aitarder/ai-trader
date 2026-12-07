@@ -67,6 +67,14 @@ stop:
   atr_multiple: 2.0      # stop_distance = atr_multiple × ATR / precio
   min_distance: 0.005    # 0,5 %
   max_distance: 0.30     # 30 %
+  # Tipo de stop por operación (decisión #29). El director lo elige al abrir y lo anota en el motivo del diario.
+  #   mode: auto     → regla de abajo; fixed → todo stop fijo; trailing → todo trailing (para que validación compare).
+  # Regla auto: trailing si el horizonte de la entrada está en trailing_horizons Y más de la mitad del peso
+  # (fuerza × confianza) de los votos a favor viene de trend_strategies; fijo en el resto. PROVISIONAL.
+  kind:
+    mode: auto
+    trailing_horizons: [medium, long]
+    trend_strategies: [trend_v1, momentum_v1, tsmom_v1, breakout_v1, squeeze_v1]
 
 # Ajuste de riesgo por eventos (S11, reglas R1–R6 de I5): multiplicador 0..1 de base_risk SOLO para entradas nuevas;
 # el mínimo de las reglas activas, nunca > 1; los FLAT no se tocan. Todo PROVISIONAL (a fijar por walk-forward).
