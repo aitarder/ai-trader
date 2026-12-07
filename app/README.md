@@ -10,13 +10,15 @@ y parar todo con un botón. La app **nunca habla con el broker ni guarda claves*
 | --- | --- |
 | Panel | Valor de la cuenta, resultado de hoy, capital asignado, efectivo, caída desde el máximo, curva de equity y de drawdown (con tabla), actividad reciente |
 | Posiciones | Cada posición con precio medio, último, resultado, stop y distancia al stop; órdenes para la próxima vela |
+| Estadísticas | % de aciertos, resultado neto, profit factor, esperanza, ganancia y pérdida media, mejor y peor operación, rachas, duración, costes; rentabilidad, caída máxima, Sharpe y Sortino; decisiones aprobadas/reducidas/bloqueadas; resultado por mes; por estrategia (acierto de su voto), por activo y por sentido; lista de operaciones cerradas. Todo neto de costes y filtrable por periodo |
 | Diario | Decisiones (con los votos de cada estrategia, probabilidad, tamaño, costes y límites de riesgo), ejecuciones y avisos; filtros por tipo y activo |
 | Estrategias | Peso del voto de cada estrategia según el ML (S20) y sus parámetros (solo lectura) |
 | Backtests | Lanzar uno (periodo, activos, capital) y leer el informe |
+| Preguntar al agente | Chat para preguntarle cualquier cosa sobre la cuenta, las operaciones, el diario o las estrategias. Contesta Claude con los datos del motor y el límite de gasto mensual de `config/engine_ai`; solo explica, nunca opera |
 | Ajustes | Conexión y token, capital asignado, modo de operación, notificaciones, claro/oscuro, modo demostración |
 
 Siempre visibles: el modo (Simulación · paper) y **Parar todo** (kill-switch, pide un motivo). Si el kill-switch está
-activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl + 1…6 para cambiar de sección.
+activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl + 1…8 para cambiar de sección.
 
 ## Instalarla (para cualquier colega)
 
@@ -36,12 +38,13 @@ activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl 
 En el ordenador donde está el motor (carpeta del proyecto, con el `.venv` activado):
 
 ```bash
-pip install -e ".[api]"       # solo la primera vez
+pip install -e ".[api,ai]"    # solo la primera vez (ai = chat con el agente)
 python -m product_api          # deja la API escuchando en http://127.0.0.1:8765
 python -m engine.live --bucle  # el motor (en otra terminal)
 ```
 
-La app se conecta sola en unos segundos (el punto verde de abajo a la izquierda lo confirma). Si pusiste
+Para el chat, pon también `ANTHROPIC_API_KEY=...` en el `.env` del motor (el gasto mensual máximo está en
+`config/engine_ai.example.yaml`; la app lo enseña). La app se conecta sola en unos segundos (el punto verde de abajo a la izquierda lo confirma). Si pusiste
 `API_TOKEN=...` en el `.env` del motor, copia ese mismo valor en **Ajustes → Conexión**. La API solo escucha en
 `127.0.0.1`: la app tiene que estar en el mismo ordenador que el motor (cuando el motor vaya a la nube, se cambia la
 dirección en Ajustes y ya).

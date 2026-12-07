@@ -8,19 +8,23 @@ import { useSettings } from "./lib/settings";
 import type { Status } from "./lib/types";
 import { Ajustes } from "./views/Ajustes";
 import { Backtests } from "./views/Backtests";
+import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
+import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
 import { Panel } from "./views/Panel";
 import { Posiciones } from "./views/Posiciones";
 
-type Section = "panel" | "posiciones" | "diario" | "estrategias" | "backtests" | "ajustes";
+type Section = "panel" | "posiciones" | "estadisticas" | "diario" | "estrategias" | "backtests" | "agente" | "ajustes";
 
 const SECTIONS: { id: Section; label: string; icon: IconName; title: string; subtitle: string }[] = [
   { id: "panel", label: "Panel", icon: "panel", title: "Panel", subtitle: "Cómo va la cuenta ahora mismo" },
   { id: "posiciones", label: "Posiciones", icon: "posiciones", title: "Posiciones", subtitle: "Lo que hay abierto y sus stops" },
+  { id: "estadisticas", label: "Estadísticas", icon: "estadisticas", title: "Estadísticas", subtitle: "Aciertos, ganancias y pérdidas del agente, netos de costes" },
   { id: "diario", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
   { id: "estrategias", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
   { id: "backtests", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
+  { id: "agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
   { id: "ajustes", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
 ];
 
@@ -39,7 +43,7 @@ export function App() {
   const online = status.data !== null && status.error === null;
   useNotifications(status.data, status.error !== null, settings.notifications);
 
-  // Atajos: ⌘/Ctrl + 1…6 cambian de sección.
+  // Atajos: ⌘/Ctrl + 1…8 cambian de sección.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -65,12 +69,14 @@ export function App() {
           AI Trader
         </div>
         <nav aria-label="Secciones">
-          {SECTIONS.slice(0, 5).map((x) => (
+          {SECTIONS.slice(0, 6).map((x) => (
             <NavItem key={x.id} item={x} active={section === x.id} onSelect={setSection}
               badge={x.id === "posiciones" && openPositions > 0 ? openPositions : undefined} />
           ))}
+          <div className="nav-label">Agente</div>
+          <NavItem item={SECTIONS[6]!} active={section === "agente"} onSelect={setSection} />
           <div className="nav-label">Sistema</div>
-          <NavItem item={SECTIONS[5]!} active={section === "ajustes"} onSelect={setSection} />
+          <NavItem item={SECTIONS[7]!} active={section === "ajustes"} onSelect={setSection} />
         </nav>
         <div className="sidebar-foot">
           <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
@@ -122,9 +128,11 @@ export function App() {
           <div className="content-inner">
             {section === "panel" && <Panel status={status} goTo={setSection} />}
             {section === "posiciones" && <Posiciones status={status} />}
+            {section === "estadisticas" && <Estadisticas />}
             {section === "diario" && <Diario />}
             {section === "estrategias" && <Estrategias />}
             {section === "backtests" && <Backtests />}
+            {section === "agente" && <Chat />}
             {section === "ajustes" && <Ajustes status={status} />}
           </div>
         </div>
