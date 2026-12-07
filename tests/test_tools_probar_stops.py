@@ -63,3 +63,25 @@ def test_main_guarda_el_informe(tmp_path: Path) -> None:
     files = list(tmp_path.glob("S15b_*.md"))
     assert len(files) == 1 and "TODO BIEN" in files[0].read_text(encoding="utf-8")
     assert not c.connected
+
+
+def test_sin_precio_de_ibkr_usa_el_ultimo_cierre_guardado() -> None:
+    c = FakeIbkrClient()  # IBKR no da precio (p. ej. error 10197)
+    results = run_checks(c, make_settings(), sleep=lambda s: None, fallback=lambda inst: 50_000.0)
+    assert all(r.ok for r in results)
+    assert c.placed[1].stop_price == pytest.approx(75_000.0)
+
+
+def test_stp_lmt_en_una_accion_y_precio_a_mano() -> None:
+    c = FakeIbkrClient()
+    run_checks(c, make_settings(), sleep=lambda s: None, stplmt_stock="AAPL", manual_price=200.0)
+    stplmt = c.placed[1]
+    assert stplmt.contract.symbol == "AAPL" and stplmt.quantity == 1.0
+    assert stplmt.stop_price == pytest.approx(300.0)
+
+
+def test_sin_ningun_precio_lo_explica_y_no_envia_nada() -> None:
+    c = FakeIbkrClient()
+    with pytest.raises(RuntimeError, match="10197"):
+        run_checks(c, make_settings(), sleep=lambda s: None, fallback=lambda inst: None)
+    assert not c.placed

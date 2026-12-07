@@ -4,6 +4,12 @@ Uso (con TWS o IB Gateway abierto en modo paper y la API activada; ``.env`` como
 
     python -m tools.probar_stops_ibkr                       # SPY (TRAIL) y BTC (STP LMT)
     python -m tools.probar_stops_ibkr --accion QQQ --cripto ETH
+    python -m tools.probar_stops_ibkr --stplmt-accion AAPL           # sin datos de cripto: STP LMT en una acción
+    python -m tools.probar_stops_ibkr --precio 95000                 # precio de referencia a mano
+
+Precio de referencia del STP LMT: IBKR (en vivo, diferido o el último cierre del histórico), si no el último cierre
+de ``data_store`` y, si no, ``--precio``. Error 10197 = la misma usuaria tiene una sesión REAL abierta en otro sitio
+(TWS, web o móvil) y IBKR no da datos a la paper mientras tanto.
 
 Qué hace, sin riesgo de ejecutarse: envía órdenes de COMPRA con el disparo muy lejos del precio (``--lejania``, 50 %
 por defecto: un TRAIL de compra al 50 % y un STP LMT de compra a +50 %), espera a que IBKR diga si las acepta, y las
@@ -26,6 +32,7 @@ from pathlib import Path
 
 from core.contracts import AssetClass, Instrument
 from execution.ibkr_client import (
+    ContractSpec,
     IbkrClient,
     OrderAction,
     OrderRequest,
@@ -57,10 +64,72 @@ def _round_tick(value: float, tick: float) -> float:
     return round(round(value / tick) * tick, 10)
 
 
+PriceLookup = Callable[[Instrument], float | None]
+
+
+def stored_close(instrument: Instrument) -> float | None:
+    """Último cierre de ``instrument`` en el almacén de velas del proyecto (``data_store``), o None."""
+    try:
+        from data.config import load_data_config
+        from data.store import ParquetBackend
+
+        backend = ParquetBackend(load_data_config().store_path)
+        for inst in backend.instruments():
+            if inst.symbol == instrument.symbol:
+                bars = backend.load(inst)
+                return bars[-1].close if bars else None
+    except Exception:
+        return None
+    return None
+
+
+def _valid(price: float | None) -> bool:
+    return price is not None and math.isfinite(price) and price > 0
+
+
+def reference_price(
+    client: IbkrClient,
+    instrument: Instrument,
+    contract: ContractSpec,
+    *,
+    manual: float | None = None,
+    fallback: PriceLookup = stored_close,
+) -> tuple[float, str]:
+    """Precio para colocar el disparo lejos: el que se pase a mano, el de IBKR (en vivo, diferido o el último cierre
+    del histórico) o el último cierre del almacén del proyecto. El disparo va a un 50 % de distancia, así que un
+    precio de ayer sirve igual."""
+    if manual is not None:
+        if not _valid(manual):
+            raise RuntimeError("--precio debe ser un número positivo")
+        return manual, "precio a mano"
+    price = client.market_price(contract)
+    if price is not None and _valid(price):
+        return price, "IBKR"
+    price = fallback(instrument)
+    if price is not None and _valid(price):
+        return price, "último cierre guardado en data_store"
+    raise RuntimeError(
+        f"sin precio para {contract.key}: IBKR no da datos (¿error 10197? cierra la sesión real en otros "
+        "dispositivos) y no está en data_store. Prueba con --stplmt-accion AAPL o pasa --precio."
+    )
+
+
 def build_requests(
-    client: IbkrClient, settings: IbkrSettings, account: str, stock: str, crypto: str, crypto_qty: float, far: float
+    client: IbkrClient,
+    settings: IbkrSettings,
+    account: str,
+    stock: str,
+    crypto: str,
+    crypto_qty: float,
+    far: float,
+    *,
+    stplmt_stock: str | None = None,
+    manual_price: float | None = None,
+    fallback: PriceLookup = stored_close,
+    log: Callable[[str], None] = lambda _: None,
 ) -> list[OrderRequest]:
-    """Las dos órdenes de prueba: TRAIL (acción/ETF) y STP LMT (cripto), de compra y con el disparo lejos."""
+    """Las dos órdenes de prueba, de compra y con el disparo lejos: TRAIL (acción/ETF) y STP LMT (cripto, o una
+    acción si se pide ``stplmt_stock``: el motor usa STP LMT solo en cripto, pero así se prueba sin datos de cripto)."""
     requests: list[OrderRequest] = []
     stamp = datetime.now(UTC).strftime("%H%M%S")
     stk = instrument_to_contract(
@@ -80,24 +149,28 @@ def build_requests(
             trailing_percent=round(far * 100, 6),
         )
     )
-    cry = instrument_to_contract(
-        Instrument(crypto, AssetClass.CRYPTO, settings.base_currency),
-        base_currency=settings.base_currency,
-        crypto_exchange=settings.crypto_exchange,
+    if stplmt_stock:
+        target = Instrument(stplmt_stock, AssetClass.STOCK, settings.base_currency)
+        qty = 1.0
+    else:
+        target = Instrument(crypto, AssetClass.CRYPTO, settings.base_currency)
+        qty = crypto_qty
+    contract = instrument_to_contract(
+        target, base_currency=settings.base_currency, crypto_exchange=settings.crypto_exchange
     )
-    price = client.market_price(cry)
-    if price is None or not (math.isfinite(price) and price > 0):
-        raise RuntimeError(f"sin precio de mercado para {cry.key}: ¿tienes datos de cripto en la cuenta paper?")
-    tick = client.min_tick(cry)
+    log(f"Buscando precio de {contract.key}…")
+    price, source = reference_price(client, target, contract, manual=manual_price, fallback=fallback)
+    log(f"Precio de referencia {price:g} ({source}).")
+    tick = client.min_tick(contract)
     stop = _round_tick(price * (1 + far), tick)
     limit = _round_tick(stop * (1 + settings.crypto_limit_slippage), tick)
     requests.append(
         OrderRequest(
             f"{REF_PREFIX}-{stamp}-stplmt",
             account,
-            cry,
+            contract,
             OrderAction.BUY,
-            crypto_qty,
+            qty,
             "STP LMT",
             TIF,
             limit_price=limit,
@@ -141,8 +214,13 @@ def run_checks(
     far: float = 0.5,
     timeout_s: float = 15.0,
     sleep: Callable[[float], None] = time_module.sleep,
+    stplmt_stock: str | None = None,
+    manual_price: float | None = None,
+    fallback: PriceLookup = stored_close,
+    log: Callable[[str], None] = lambda _: None,
 ) -> list[StopCheck]:
     """Conecta, comprueba que la cuenta es paper, envía cada orden, espera la respuesta y la cancela."""
+    log(f"Conectando con IBKR en {settings.host}:{settings.port}…")
     client.connect(settings.host, settings.port, settings.client_id, settings.connect_timeout_s)
     accounts = client.managed_accounts()
     account = settings.account or (accounts[0] if len(accounts) == 1 else "")
@@ -150,8 +228,23 @@ def run_checks(
         raise RuntimeError(f"hay varias cuentas {accounts}: pon IBKR_ACCOUNT en .env")
     if not account.startswith(settings.paper_account_prefixes):
         raise RuntimeError(f"la cuenta {account} no es paper (debe empezar por {settings.paper_account_prefixes})")
+    log(f"Conectado a la cuenta paper {account}.")
     results: list[StopCheck] = []
-    for request in build_requests(client, settings, account, stock, crypto, crypto_qty, far):
+    requests = build_requests(
+        client,
+        settings,
+        account,
+        stock,
+        crypto,
+        crypto_qty,
+        far,
+        stplmt_stock=stplmt_stock,
+        manual_price=manual_price,
+        fallback=fallback,
+        log=log,
+    )
+    for request in requests:
+        log(f"Enviando {request.order_type} de prueba en {request.contract.symbol} y esperando a IBKR…")
         try:
             client.place_order(request)
         except Exception as exc:
@@ -203,6 +296,13 @@ def main(argv: Sequence[str] | None = None, *, client: IbkrClient | None = None)
     parser.add_argument("--accion", default="SPY", help="acción o ETF en USD para el TRAIL (por defecto SPY)")
     parser.add_argument("--cripto", default="BTC", help="cripto para el STP LMT (por defecto BTC)")
     parser.add_argument("--cantidad-cripto", type=float, default=0.0001)
+    parser.add_argument(
+        "--stplmt-accion",
+        metavar="SIMBOLO",
+        default=None,
+        help="probar el STP LMT en esta acción (p. ej. AAPL) en vez de en cripto",
+    )
+    parser.add_argument("--precio", type=float, default=None, help="precio de referencia a mano para el STP LMT")
     parser.add_argument("--lejania", type=float, default=0.5, help="distancia del disparo (0,5 = 50 %%)")
     parser.add_argument("--salida", type=Path, default=Path("docs/pruebas"))
     args = parser.parse_args(argv)
@@ -216,7 +316,15 @@ def main(argv: Sequence[str] | None = None, *, client: IbkrClient | None = None)
 
             client = IbAsyncClient()
         results = run_checks(
-            client, settings, stock=args.accion, crypto=args.cripto, crypto_qty=args.cantidad_cripto, far=args.lejania
+            client,
+            settings,
+            stock=args.accion,
+            crypto=args.cripto,
+            crypto_qty=args.cantidad_cripto,
+            far=args.lejania,
+            stplmt_stock=args.stplmt_accion,
+            manual_price=args.precio,
+            log=lambda text: print(text, flush=True),
         )
     except Exception as exc:
         print(f"No se pudo hacer la prueba: {type(exc).__name__}: {exc}", file=sys.stderr)
