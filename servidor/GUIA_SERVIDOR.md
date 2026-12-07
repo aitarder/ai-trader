@@ -21,6 +21,10 @@ asegurarte de que nunca te cobran).
 
 ## 0. Qué servidor usar: Oracle Cloud *Always Free* (gratis para siempre)
 
+> **Probado el 7 de diciembre de 2026: a Sebastián, Oracle no le dejó terminar el registro** (le mandó a atención
+> al cliente). Por eso la opción elegida es el ordenador de casa ([`GUIA_ORDENADOR_CASA.md`](GUIA_ORDENADOR_CASA.md)).
+> Esta guía queda como alternativa si Oracle acepta la cuenta más adelante, o con Hetzner (de pago, al final).
+
 Oracle regala de forma permanente, sin fecha de caducidad, un servidor **ARM (Ampere A1)** de hasta 2 procesadores
 y 12 GB de memoria. Al bot le basta con **1 procesador y 6 GB**: IB Gateway (con IBC) y el motor funcionan en ARM
 (la imagen de IB Gateway y todas las librerías de Python tienen versión ARM).
