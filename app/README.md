@@ -1,5 +1,64 @@
-# `app/`
+# `app/` · AI Trader para Mac y Windows
 
 **Dueño:** Sebastián · **Revisor:** Carlos · **Bloque:** S7 (ver `docs/TAREAS.md`)
 
-App de escritorio Tauri + React para Mac y Windows, con notificaciones nativas. Se conecta a `product_api/`.
+Panel de control del motor: ver la cuenta, las posiciones, el diario de decisiones, las estrategias y los backtests,
+y parar todo con un botón. La app **nunca habla con el broker ni guarda claves**: lee la API local del motor
+(`product_api/`) y le deja órdenes de control (kill-switch, capital, modo, backtests). Si la cierras, el motor sigue.
+
+| Sección | Qué tiene |
+| --- | --- |
+| Panel | Valor de la cuenta, resultado de hoy, capital asignado, efectivo, caída desde el máximo, curva de equity y de drawdown (con tabla), actividad reciente |
+| Posiciones | Cada posición con precio medio, último, resultado, stop y distancia al stop; órdenes para la próxima vela |
+| Diario | Decisiones (con los votos de cada estrategia, probabilidad, tamaño, costes y límites de riesgo), ejecuciones y avisos; filtros por tipo y activo |
+| Estrategias | Peso del voto de cada estrategia según el ML (S20) y sus parámetros (solo lectura) |
+| Backtests | Lanzar uno (periodo, activos, capital) y leer el informe |
+| Ajustes | Conexión y token, capital asignado, modo de operación, notificaciones, claro/oscuro, modo demostración |
+
+Siempre visibles: el modo (Simulación · paper) y **Parar todo** (kill-switch, pide un motivo). Si el kill-switch está
+activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl + 1…6 para cambiar de sección.
+
+## Instalarla (para cualquier colega)
+
+1. Descarga el instalador del último borrador de **Releases** del repositorio
+   (o pide a Sebastián que lo genere: pestaña **Actions → Instaladores de la app → Run workflow**, tarda ~15 min).
+   - **Mac:** `AI Trader_…_universal.dmg` → ábrelo y arrastra AI Trader a Aplicaciones.
+   - **Windows:** `AI Trader_…_x64-setup.exe` → doble clic (no pide permisos de administrador).
+2. Ábrela. La primera vez:
+   - **Mac:** como no está firmada con un certificado de Apple, macOS avisa. Ve a **Ajustes del Sistema →
+     Privacidad y seguridad → "Abrir igualmente"** (solo la primera vez).
+   - **Windows:** si sale "Windows protegió su PC", pulsa **Más información → Ejecutar de todas formas**.
+3. Sin motor en ese ordenador verás la bienvenida: pulsa **Ver la demostración** para recorrerla con datos
+   ficticios (lo dice una franja amarilla en todas las pantallas).
+
+## Conectarla con el motor
+
+En el ordenador donde está el motor (carpeta del proyecto, con el `.venv` activado):
+
+```bash
+pip install -e ".[api]"       # solo la primera vez
+python -m product_api          # deja la API escuchando en http://127.0.0.1:8765
+python -m engine.live --bucle  # el motor (en otra terminal)
+```
+
+La app se conecta sola en unos segundos (el punto verde de abajo a la izquierda lo confirma). Si pusiste
+`API_TOKEN=...` en el `.env` del motor, copia ese mismo valor en **Ajustes → Conexión**. La API solo escucha en
+`127.0.0.1`: la app tiene que estar en el mismo ordenador que el motor (cuando el motor vaya a la nube, se cambia la
+dirección en Ajustes y ya).
+
+## Desarrollo
+
+Requisitos: Node 20+ y, para la ventana de escritorio, Rust (`rustup`).
+
+```bash
+cd app
+npm install
+npm run dev        # la interfaz en el navegador: http://localhost:1420
+npm run app        # la app de escritorio (Tauri) con recarga en caliente
+npm run build      # comprobación de tipos + build (lo que mira la CI)
+npm run instalador # instalador para el sistema en el que estás
+```
+
+Estructura: `src/views/` una pantalla por sección · `src/components/` piezas comunes (gráfico SVG propio sin
+librerías, kill-switch, diálogos) · `src/lib/` cliente de la API, tipos, formato en español, notificaciones y datos de
+demostración · `src-tauri/` la ventana nativa (solo permisos básicos + notificaciones; nada de archivos ni comandos).

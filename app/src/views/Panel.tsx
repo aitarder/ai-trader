@@ -18,8 +18,8 @@ const RANGES: { value: Range; label: string; days: number | null }[] = [
   { value: "todo", label: "Todo", days: null },
 ];
 
-export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "diario" | "posiciones") => void }) {
-  const { settings } = useSettings();
+export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "diario" | "posiciones" | "ajustes") => void }) {
+  const { settings, update } = useSettings();
   const [range, setRange] = useState<Range>("3m");
   const [table, setTable] = useState(false);
 
@@ -32,7 +32,15 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
   const recent = useResource<Journal>("/diario?tipo=decision,fill,note&limite=7", 15_000);
 
   const motor = status.data?.motor ?? null;
-  if (status.error && !status.data) return <Card><ErrorState error={status.error} onRetry={status.refresh} /></Card>;
+  if (status.error && !status.data) {
+    return status.error.kind === "sin_conexion" ? (
+      <Welcome onDemo={() => update({ demo: true })} onSettings={() => goTo("ajustes")} />
+    ) : (
+      <Card>
+        <ErrorState error={status.error} onRetry={status.refresh} />
+      </Card>
+    );
+  }
   if (!status.data) return <Card><Empty title="Cargando…" /></Card>;
   if (!motor) {
     return (
@@ -106,8 +114,14 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
               {curve.error && !curve.data ? (
                 <ErrorState error={curve.error} onRetry={curve.refresh} />
               ) : pts.length < 2 ? (
-                <Empty icon="chart" title="Aún no hay curva">
-                  Aparece cuando el motor lleve al menos dos pasos en este periodo.
+                <Empty icon="chart" title={range === "todo" ? "Aún no hay curva" : "Sin datos en este periodo"}>
+                  {range === "todo" ? (
+                    "Aparece cuando el motor lleve al menos dos pasos."
+                  ) : (
+                    <button className="btn small" onClick={() => setRange("todo")}>
+                      Ver toda la curva
+                    </button>
+                  )}
                 </Empty>
               ) : table ? (
                 <CurveTable points={curve.data?.puntos ?? []} />
@@ -133,7 +147,7 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
                 height={150}
                 baseline="zero"
                 formatValue={(v) => pct(v, 2)}
-                formatTick={(v) => pct(v, 0)}
+                formatTick={(v) => pct(v, Number.isInteger(Math.round(v * 1e6) / 1e4) ? 0 : 1)}
               />
             </Card>
           ) : null}
@@ -215,5 +229,44 @@ function CurveTable({ points }: { points: Curve["puntos"] }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Primera vez (o motor apagado): qué hacer, en dos pasos. */
+function Welcome({ onDemo, onSettings }: { onDemo: () => void; onSettings: () => void }) {
+  return (
+    <Card>
+      <div style={{ maxWidth: 560, margin: "24px auto", display: "flex", flexDirection: "column", gap: 18 }}>
+        <div>
+          <h2 style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.015em" }}>Te damos la bienvenida a AI Trader</h2>
+          <p className="muted" style={{ marginTop: 6 }}>
+            Esta app es el panel de control del motor. No encuentra el motor en este ordenador; tienes dos opciones:
+          </p>
+        </div>
+        <div className="kv" style={{ gridTemplateColumns: "1fr", gap: 14 }}>
+          <div>
+            <dt>Opción 1 · Conectar con el motor</dt>
+            <dd style={{ fontWeight: 400, marginTop: 6 }}>
+              En el ordenador del motor, abre una terminal en la carpeta del proyecto y ejecuta{" "}
+              <span className="mono">python -m product_api</span>. La app se conecta sola en unos segundos.
+            </dd>
+          </div>
+          <div>
+            <dt>Opción 2 · Solo mirar</dt>
+            <dd style={{ fontWeight: 400, marginTop: 6 }}>
+              El modo demostración enseña todas las pantallas con datos ficticios. No se conecta a nada.
+            </dd>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <button className="btn primary" onClick={onDemo}>
+            Ver la demostración
+          </button>
+          <button className="btn" onClick={onSettings}>
+            Ajustes de conexión
+          </button>
+        </div>
+      </div>
+    </Card>
   );
 }

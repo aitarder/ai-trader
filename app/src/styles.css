@@ -17,6 +17,7 @@
   --accent: #257de0;
   --accent-ink: #1b64be;
   --accent-wash: rgba(37, 125, 224, 0.1);
+  --meter-track: #dcebfc;
   --series-1: #257de0;
   --series-2: #ec4647;
   --good-ink: #006c10;
@@ -53,6 +54,7 @@
     --accent: #338ced;
     --accent-ink: #6aabf1;
     --accent-wash: rgba(51, 140, 237, 0.14);
+    --meter-track: #1d324d;
     --series-1: #338ced;
     --series-2: #eb6263;
     --good-ink: #53c556;
@@ -85,6 +87,7 @@
   --accent: #338ced;
   --accent-ink: #6aabf1;
   --accent-wash: rgba(51, 140, 237, 0.14);
+  --meter-track: #1d324d;
   --series-1: #338ced;
   --series-2: #eb6263;
   --good-ink: #53c556;
@@ -979,7 +982,7 @@ textarea.input {
   position: relative;
   height: 6px;
   border-radius: 3px;
-  background: var(--accent-wash);
+  background: var(--meter-track);
   overflow: hidden;
   min-width: 120px;
 }

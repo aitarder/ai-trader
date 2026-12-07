@@ -190,7 +190,9 @@ function ConnectionStatus({
     title = "API conectada";
     sub = "El motor aún no ha dado ningún paso";
   } else if (online && asOf) {
-    dot = "ok";
+    // El motor solo da pasos con el mercado abierto: más de un día sin pasos merece mirarlo.
+    const stale = Date.now() - new Date(asOf).getTime() > 86_400_000;
+    dot = stale ? "warn" : "ok";
     title = "Motor conectado";
     sub = `Último paso ${ago(asOf)}`;
   } else if (!online && errorKind === null) {
