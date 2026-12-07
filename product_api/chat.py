@@ -17,12 +17,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from engine_ai.client import (
-    AnthropicClient,
     BudgetedClient,
     ClaudeClient,
     LabConfig,
     LabUnavailableError,
+    LocalClient,
     SpendLedger,
+    make_client,
 )
 from execution.settings import ROOT, read_dotenv
 
@@ -51,7 +52,7 @@ ClientFactory = Callable[[LabConfig], ClaudeClient]
 
 
 def _default_factory(config: LabConfig) -> ClaudeClient:
-    return AnthropicClient(config)
+    return make_client(config)
 
 
 def availability(config: LabConfig, root: Any = ROOT) -> dict[str, Any]:
@@ -61,6 +62,12 @@ def availability(config: LabConfig, root: Any = ROOT) -> dict[str, Any]:
     reason = None
     if not config.enabled:
         reason = "El laboratorio de Claude está apagado (config/engine_ai: enabled: false)."
+    elif config.provider == "local":
+        if not LocalClient(config, root).reachable():
+            reason = (
+                f"El modelo local no responde en {config.local_url}. ¿Está abierto Ollama "
+                f"(ollama run {config.local_model})?"
+            )
     elif importlib.util.find_spec("anthropic") is None:
         reason = 'Falta el SDK de Claude en el motor: pip install -e ".[ai]"'
     elif not (os.environ.get("ANTHROPIC_API_KEY") or read_dotenv(root / ".env").get("ANTHROPIC_API_KEY")):
@@ -70,7 +77,8 @@ def availability(config: LabConfig, root: Any = ROOT) -> dict[str, Any]:
     return {
         "disponible": reason is None,
         "motivo": reason,
-        "modelo": config.model,
+        "modelo": config.active_model,
+        "proveedor": config.provider,
         "gastado_mes": round(spent, 4),
         "presupuesto_mes": config.monthly_budget_usd,
     }

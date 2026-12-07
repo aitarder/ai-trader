@@ -418,7 +418,7 @@ def create_app(
     @app.get("/chat", dependencies=deps)
     def chat_estado() -> dict[str, Any]:
         if chat_factory is not None:  # tests: cliente falso, siempre disponible
-            return {"disponible": True, "motivo": None, "modelo": _lab().model}
+            return {"disponible": True, "motivo": None, "modelo": _lab().active_model}
         return availability(_lab())
 
     @app.post("/chat", dependencies=deps)

@@ -3,6 +3,15 @@
 # Claude solo investiga y explica: sus propuestas van a validación y nunca envía órdenes.
 
 enabled: true
+
+# Proveedor del modelo:
+#   anthropic → Claude por API (clave ANTHROPIC_API_KEY en .env). Es el que mejor razona.
+#   local     → un modelo en tu ordenador con API compatible con OpenAI, sin clave ni gasto. Ejemplo con Ollama:
+#               instalar https://ollama.com, `ollama pull llama3.1` y dejar Ollama abierto.
+#               (LM Studio: local_url http://localhost:1234/v1). Si el servidor pide clave: LOCAL_LLM_API_KEY en .env.
+provider: anthropic
+local_url: http://localhost:11434/v1
+local_model: llama3.1
 model: claude-opus-5-5     # cambiadlo si queréis gastar menos (p. ej. claude-sonnet-5-5); añadid su precio abajo
 effort: high               # low | medium | high | xhigh | max
 max_tokens: 16000
