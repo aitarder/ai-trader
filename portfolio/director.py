@@ -10,7 +10,10 @@ Sin ML: fórmulas fijas con parámetros en ``config/portfolio.example.yaml``. Pa
 4.   Monte Carlo (``portfolio.monte_carlo``) con los retornos recientes del activo, el horizonte de las señales
      (SHORT 5, MEDIUM 20, LONG 60 velas), ese stop y los costes de ida y vuelta.
 8.   Costes con un ``CostEstimator`` sobre la cantidad que se propone = capital asignado × fracción / stop /
-     precio, recortada al tope de exposición por activo de ``risk/`` (lo que risk aprobaría de verdad). Como
+     precio (fracción recortada al ``risk_per_trade`` de ``risk/``), recortada al tope de exposición por activo
+     de ``risk/`` y redondeada hacia abajo al paso de
+     cantidad del activo (``risk.quantity``): lo que risk aprobaría de verdad. Si el redondeo la deja en 0, los
+     costes se estiman sobre la cantidad sin redondear y es ``risk/`` quien bloquea y explica por qué. Como
      la fracción depende de la probabilidad y esta de los costes, se recalcula hasta que la fracción no baja
      más (máx. 20 vueltas; si no se estabiliza → ``None``).
 5.   Probabilidad final = mín(votación, Monte Carlo). Si < ``min_probability`` → ``None``.
@@ -47,6 +50,7 @@ from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import stop_distance
 from portfolio.voting import VoteTally, tally
+from risk.quantity import QuantityRules
 
 _MAX_SIZING_ROUNDS = 20
 _HORIZON_ORDER = {Horizon.SHORT: 0, Horizon.MEDIUM: 1, Horizon.LONG: 2}
@@ -61,10 +65,23 @@ def _path_seed(seed: int, instrument: Instrument, now: datetime) -> int:
 class VotingDirector:
     """Votación ponderada por correlación + contraste con Monte Carlo → ``TradeProposal`` o ``None``."""
 
-    def __init__(self, reader: BarReader, costs: CostEstimator, params: PortfolioParams | None = None) -> None:
+    def __init__(
+        self,
+        reader: BarReader,
+        costs: CostEstimator,
+        params: PortfolioParams | None = None,
+        quantity_rules: QuantityRules | None = None,
+        *,
+        allow_short: bool = True,
+    ) -> None:
+        """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
+        se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
+        (FLAT) no cambian."""
         self.reader = reader
         self.costs = costs
         self.params = params if params is not None else load_params()
+        self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
+        self.allow_short = allow_short
 
     # --- interfaz Director -------------------------------------------------------------------------------------
 
@@ -128,6 +145,8 @@ class VotingDirector:
         # Atajo equivalente al paso 5: si la votación ya no llega, el mínimo tampoco llegará.
         if direction is Direction.FLAT or votes.probability < p.min_probability:
             return None
+        if direction is Direction.SHORT and not self.allow_short:
+            return None  # risk/ la bloquearía: no se calcula el Monte Carlo
 
         bars = self.reader.latest(instrument, as_of=now, count=max(p.mc_lookback + 1, p.atr_period + 1))
         if any(b.available_at > now for b in bars):
@@ -146,8 +165,12 @@ class VotingDirector:
         # no cambia. El tamaño solo puede bajar en cada vuelta, así que converge (o acaba en None).
         fraction = p.base_risk
         for _ in range(_MAX_SIZING_ROUNDS):
-            notional = min(fraction / stop, p.max_exposure) * state.allocated_capital
-            # Ida y vuelta = una compra (con impuesto de compra, si lo hay) + una venta, sea largo o corto.
+            risked = min(fraction, p.max_risk_per_trade)  # risk/ recorta la fracción a su risk_per_trade
+            notional = min(risked / stop, p.max_exposure) * state.allocated_capital
+            quantity = self.quantity_rules.round_down(instrument, notional / price)
+            if quantity > 0:
+                notional = quantity * price
+            # Ida y vuelta = una compra (con impuesto de compra, si lo hay) + una venta, sea largo o corto (S8).
             units = notional / price
             round_trip = self.costs.estimate(instrument, units, price) + self.costs.estimate(instrument, -units, price)
             cost_fraction = round_trip / notional

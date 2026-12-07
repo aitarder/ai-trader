@@ -302,7 +302,7 @@ def _broker_con_entrada_pendiente() -> SimBroker:
 def test_flat_anula_la_entrada_pendiente_y_cierra() -> None:
     broker = _broker_con_entrada_pendiente()
     broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))
-    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
     broker.submit(verdict(AAPL, Direction.FLAT, 10), at(2))  # un segundo FLAT no se duplica
     assert len(broker.pending_orders) == 1
     (fill,) = broker.fills(at(3))
@@ -314,7 +314,7 @@ def test_kill_switch_anula_entradas_pendientes_pero_no_cierres() -> None:
     broker = _broker_con_entrada_pendiente()
     broker.submit(verdict(MSFT, Direction.FLAT, 1), at(2))  # sin velas: se queda pendiente
     broker.configure(allocated_capital=CASH, kill_switch_active=True)
-    assert [v.proposal.direction for v in broker.pending_orders] == [Direction.FLAT]
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
     assert broker.fills(at(3)) == []
     assert broker.state(at(3)).positions[0].quantity == 10
 
@@ -426,19 +426,75 @@ def test_pico_y_equity_de_inicio_de_dia_utc() -> None:
 
     s2 = broker.state(at(2))  # sube a 106
     assert s2.peak_equity == s2.equity > s1.equity
-    assert s2.day_start_equity == s2.equity
+    assert s2.day_start_equity == s1.equity  # base del día = último state del día anterior
 
     s3 = broker.state(at(3))  # cae a 102
     assert s3.peak_equity == s2.equity
     assert s3.drawdown == pytest.approx(1 - s3.equity / s2.equity)
 
+    assert s3.day_start_equity == s2.equity
+    assert s3.daily_loss == pytest.approx((s2.equity - s3.equity) / CASH)
+
     # un segundo state el mismo día UTC (más tarde) no cambia la equity de inicio de día
     later = broker.state(at(3) + timedelta(hours=2))
-    assert later.day_start_equity == s3.equity
+    assert later.day_start_equity == s2.equity
     # justo después de medianoche UTC empieza un día nuevo
     midnight = datetime(at(4).year, at(4).month, at(4).day, tzinfo=UTC) + timedelta(seconds=1)
     s4 = broker.state(midnight)
-    assert s4.day_start_equity == s4.equity == s3.equity  # la vela 4 aún no ha cerrado: mismo precio
+    assert s4.day_start_equity == later.equity == s4.equity  # la vela 4 aún no ha cerrado: mismo precio
+
+
+def test_perdida_diaria_con_un_solo_state_por_dia() -> None:
+    """Con velas diarias el motor pide un ``state`` al día: la pérdida del día (gap + sesión) debe verse."""
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (80.0, 79.0), (79.0, 79.0)])
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    s1 = broker.state(at(1))
+    broker.fills(at(2))
+    s2 = broker.state(at(2))  # el valor cae de 100 a 79 entre un state y el siguiente
+    assert s2.day_start_equity == s1.equity
+    assert s2.daily_loss == pytest.approx(50 * 21 / CASH)
+    assert s2.daily_loss > 0.02  # el límite por defecto (2 %) ya salta
+    s3 = broker.state(at(3))  # día sin cambios: la pérdida diaria vuelve a 0
+    assert s3.daily_loss == 0.0
+
+
+def test_la_perdida_diaria_bloquea_entradas_en_el_riesgo_real() -> None:
+    from risk.costs import CostModel
+    from risk.limits import load_risk_limits
+    from risk.risk_engine import RiskEngine
+
+    # 50 × (100 → 94) = −300 (−3 %): pasa del 2 % diario pero no llega al 10 % de drawdown
+    bars = series(AAPL, [(100.0, 100.0), (100.0, 100.0), (95.0, 94.0)])
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    broker.state(at(1))
+    broker.fills(at(2))
+    state = broker.state(at(2))
+    proposal = verdict(MSFT, Direction.LONG, 1, now=at(2)).proposal
+    risk = RiskEngine(load_risk_limits(), CostModel.from_config())
+    result = risk.evaluate(proposal, state, 100.0, at(2))
+    assert result.decision is RiskDecision.BLOCK
+    assert result.checks["daily_loss"]
+    assert not result.checks["drawdown"] and not result.checks["kill_switch"]
+
+
+def test_tras_una_parada_larga_la_perdida_no_cuenta_como_del_dia() -> None:
+    bars = series(AAPL, [(100.0, 100.0)] * 2 + [(90.0, 90.0)] * 9)
+    broker, _, _ = make({AAPL: bars})
+    broker.state(at(0))
+    broker.submit(verdict(AAPL, Direction.LONG, 50), at(0))
+    broker.fills(at(1))
+    broker.state(at(1))
+    broker.fills(at(10))
+    late = broker.state(at(10))  # 9 días sin state: la caída no es de hoy
+    assert late.day_start_equity == late.equity
+    weekend = broker.state(at(10) + 3 * DAY)  # hueco de 3 días (fin de semana): sí cuenta
+    assert weekend.day_start_equity == late.equity
 
 
 def test_dia_utc_aunque_now_llegue_en_otra_zona() -> None:
@@ -501,20 +557,29 @@ def test_invariante_contable_con_operaciones_aleatorias() -> None:
             price = close
         data[inst] = series(inst, rows)
     broker, _, _ = make(data, FakeCosts(rate=0.0007, fixed=0.3))
+    submitted: dict[Instrument, datetime] = {}
 
     for i in range(120):
         now = at(i)
-        broker.fills(now)
+        new_fills = broker.fills(now)
+        # nunca se ejecuta en una vela que no fuera estrictamente posterior al envío ni futura
+        assert all(submitted[f.instrument] < f.filled_at <= now for f in new_fills)
         state = broker.state(now)
         held = {p.instrument: p for p in state.positions}
         for inst in instruments:
             roll = rng.random()
             if inst in held and roll < 0.2:
+                before = broker.pending_orders
                 broker.submit(verdict(inst, Direction.FLAT, abs(held[inst].quantity)), now)
+                if broker.pending_orders != before:  # aceptada (no ignorada por duplicada)
+                    submitted[inst] = now
             elif inst not in held and roll < 0.3:
                 qty = round(rng.uniform(0.1, 5), 3) if inst is BTC else float(rng.randint(1, 20))
                 side = Direction.LONG if rng.random() < 0.6 else Direction.SHORT
+                before = broker.pending_orders
                 broker.submit(verdict(inst, side, qty), now)
+                if broker.pending_orders != before:  # aceptada (no ignorada por duplicada)
+                    submitted[inst] = now
 
         # comprobación independiente a partir del historial de ejecuciones
         last = {inst: [b for b in data[inst] if b.available_at <= now][-1].close for inst in instruments}
@@ -526,8 +591,6 @@ def test_invariante_contable_con_operaciones_aleatorias() -> None:
             assert q == pytest.approx(net[inst], abs=1e-9)
         assert state.peak_equity >= state.equity
         assert state.peak_equity >= CASH
-        # nunca se ejecuta en una vela que no fuera estrictamente posterior al envío ni futura
-        assert all(f.filled_at <= now for f in broker.fill_history)
 
     assert len(broker.fill_history) > 30  # el test ejercitó de verdad la contabilidad
 
@@ -560,3 +623,59 @@ def test_con_point_in_time_reader_real() -> None:
     assert (fill.filled_at, fill.price) == (at(1), 101.0)
     (pos,) = broker.state(at(1) + timedelta(hours=1)).positions
     assert pos.last_price == 101.5
+
+
+# ---------------------------------------------------------------------------------------------- revisión
+
+
+def test_con_kill_switch_activo_submit_ignora_entradas_nuevas_pero_no_los_flat() -> None:
+    """Segunda barrera tras risk/ (como ``IbkrBroker``): con el kill-switch activo no entra nada nuevo."""
+    broker, _, _ = make()
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    broker.fills(at(1))
+    broker.configure(allocated_capital=CASH, kill_switch_active=True)
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(1))
+    broker.submit(verdict(MSFT, Direction.SHORT, 5), at(1))
+    assert broker.pending_instruments() == frozenset()
+    broker.submit(verdict(AAPL, Direction.FLAT, 5), at(1))
+    assert [order.proposal.direction for order in broker.pending_orders] == [Direction.FLAT]
+    assert [f.quantity for f in broker.fills(at(2))] == [-5.0]
+
+
+def test_costes_no_finitos_lanzan_error_en_vez_de_envenenar_la_cuenta() -> None:
+    class NanCosts(FakeCosts):
+        def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+            return float("nan")
+
+    broker, _, _ = make(costs=NanCosts())
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    with pytest.raises(ValueError, match="no finitos"):
+        broker.fills(at(1))
+    assert broker.state(at(1)).cash == CASH
+
+
+def test_error_a_mitad_de_fills_no_pierde_ejecuciones_ni_ordenes() -> None:
+    """Si una ejecución falla, lo ya ejecutado se entrega en el siguiente ``fills`` y lo demás sigue pendiente."""
+
+    class FailOnce(FakeCosts):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = True
+
+        def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
+            if instrument == MSFT and self.fail:
+                self.fail = False
+                raise ConnectionError("estimador caído")
+            return super().estimate(instrument, quantity, price)
+
+    data = {AAPL: AAPL_BARS, MSFT: series(MSFT, [(50.0, 50.0), (51.0, 51.0), (52.0, 52.0)])}
+    broker, _, _ = make(data, FailOnce())
+    broker.submit(verdict(AAPL, Direction.LONG, 5), at(0))
+    broker.submit(verdict(MSFT, Direction.LONG, 2), at(0))
+    with pytest.raises(ConnectionError):
+        broker.fills(at(1))
+    assert [v.proposal.instrument for v in broker.pending_orders] == [MSFT]
+    fills = broker.fills(at(1))
+    assert [(f.instrument, f.quantity) for f in fills] == [(AAPL, 5.0), (MSFT, 2.0)]
+    assert broker.fills(at(1)) == []
+    assert len(broker.fill_history) == 2

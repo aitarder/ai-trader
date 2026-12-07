@@ -21,4 +21,11 @@ verdict = engine.evaluate(proposal, state, price, now)  # APPROVE / REDUCE / BLO
   tope `commission_max_rate` e impuesto `buy_tax_rate` que solo se cobra en compras. **Signo de la cantidad:**
   positiva = compra, negativa = venta; si no se sabe el lado, positiva (se cobra el impuesto, lado prudente).
 - `kill_switch.py`: `KillSwitch` con `to_dict`/`from_dict` para guardarlo entre reinicios.
-- `risk_engine.py`: `RiskEngine` (cumple `RiskGate`), reglas del docstring de `RiskVerdict`.
+- `risk_engine.py`: `RiskEngine` (cumple `RiskGate`), reglas del docstring de `RiskVerdict`. Si el estado de la
+  cuenta trae NaN o infinitos, bloquea las entradas (cerrar sigue permitido).
+- `quantity.py`: `QuantityRules`, paso y mínimo de cantidad por activo (sección `quantity` de la config).
+  Se redondea siempre hacia abajo, así que nunca se arriesga más que el límite. Acciones y ETF van en unidades
+  enteras porque IBKR no acepta fracciones de acción por su API; cripto, con 8 decimales. Lo leen igual
+  `RiskEngine`, `VotingDirector`, `SimBroker` e `IbkrBroker` (este último no arranca si acciones o ETF admiten
+  fracciones). Con poco capital, una propuesta que no llega a 1 acción entera se bloquea y el motivo dice cuánto
+  se arriesgaría con 1 acción frente al riesgo permitido.

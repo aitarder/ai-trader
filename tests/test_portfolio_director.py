@@ -14,6 +14,7 @@ from portfolio.monte_carlo import simple_returns, simulate
 from portfolio.params import CorrelationGroup, load_params
 from portfolio.stops import atr, stop_distance
 from portfolio.voting import group_weight, signal_vote, tally
+from risk.quantity import QuantityRules
 from tests.helpers_portfolio import NOW, FakeCosts, params, position, sig, state
 from tests.helpers_strategies import FakeReader, geometric, make_bars, stock
 
@@ -310,6 +311,21 @@ def test_short_consensus_in_downtrend_gives_short_proposal() -> None:
     assert proposal is not None and proposal.direction is S  # risk/ lo bloqueará si allow_short es false
 
 
+def test_sin_cortos_no_se_propone_short_ni_se_lee_el_monte_carlo() -> None:
+    director = VotingDirector(ExplodingReader(), FakeCosts(), params(), allow_short=False)  # type: ignore[arg-type]
+    signals = [sig("trend_v1", AAA, S), sig("momentum_v1", AAA, S), sig("mean_reversion_v1", AAA, S)]
+    assert director.propose(AAA, signals, [], state(), NOW) is None  # no llegó a leer velas
+
+
+def test_sin_cortos_los_largos_no_cambian() -> None:
+    signals = [sig("trend_v1", AAA, L), sig("momentum_v1", AAA, L), sig("mean_reversion_v1", AAA, L)]
+    on = VotingDirector(bars_for(uptrend()), FakeCosts(), params()).propose(AAA, signals, [], state(), NOW)
+    off = VotingDirector(bars_for(uptrend()), FakeCosts(), params(), allow_short=False).propose(
+        AAA, signals, [], state(), NOW
+    )
+    assert on is not None and on == off
+
+
 def test_final_probability_is_the_minimum_and_sizes_linearly() -> None:
     """Votación p = 0,65 (puntuación 0,3), MC = 1 → p final 0,65 → mitad del riesgo base."""
     director = VotingDirector(bars_for(uptrend()), FakeCosts(), params())
@@ -343,7 +359,8 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     stop = stop_distance(reader.latest(AAA, as_of=NOW, count=300), period=14, multiple=2.0, minimum=0.005, maximum=0.3)
     full_notional = min(10_000 * p.base_risk / stop, 10_000)
     costs = FixedFeeCosts(0.0075 * full_notional)
-    director = VotingDirector(reader, costs, p)
+    # con fracciones, para que el nominal sea exactamente el teórico (el redondeo tiene su propio test)
+    director = VotingDirector(reader, costs, p, QuantityRules.from_dict({"stock": {"step": 1e-8}}))
     assert director.propose(AAA, [sig("a", AAA, L, 0.3, 1.0)], [], state(), NOW) is None
     # S8: cada tamaño se pide dos veces (compra + venta de la ida y vuelta)
     assert costs.notionals == pytest.approx([full_notional] * 2 + [full_notional / 2] * 2)
@@ -521,7 +538,9 @@ def test_costs_use_the_notional_risk_would_approve() -> None:
     proposal = director.propose(AAA, all_long(), [], state(), NOW)
     assert proposal is not None and proposal.stop_distance < 0.05
     (_, qty, price), (_, sold, _) = costs.calls[-2:]  # S8: compra + venta de la ida y vuelta
-    assert qty * price == pytest.approx(0.2 * 10_000) and sold == pytest.approx(-qty)
+    assert qty == math.floor(0.2 * 10_000 / price)  # acciones enteras, redondeo hacia abajo
+    assert 0.2 * 10_000 - price < qty * price <= 0.2 * 10_000
+    assert sold == pytest.approx(-qty)
     with pytest.raises(ValueError):
         params_from_dict(load_config("portfolio"), max_exposure=1.5)
 
@@ -544,3 +563,29 @@ def test_monte_carlo_seed_depends_on_asset_and_time_but_is_reproducible() -> Non
     seeds = {_path_seed(42, AAA, NOW), _path_seed(42, BBB, NOW), _path_seed(42, AAA, NOW + timedelta(days=1))}
     assert len(seeds) == 3 and _path_seed(43, AAA, NOW) not in seeds
     assert _path_seed(42, AAA, NOW) == 4100733442597595019  # fijo entre ejecuciones (no usa hash())
+
+
+# --- revisión de la auditoría: tope de riesgo por operación de risk/ ---------------------------------------------
+
+
+def test_costs_use_the_risk_per_trade_cap_of_risk() -> None:
+    """base_risk 2 % y risk_per_trade 0,5 %: risk/ recorta la fracción, así que el coste se estima sobre ese tamaño
+    (con comisión mínima, estimarlo sobre uno 4 veces mayor daba un coste porcentual demasiado bajo)."""
+    from core.config import load_config
+    from portfolio.params import params_from_dict
+
+    p = params_from_dict({**load_config("portfolio"), "base_risk": 0.02}, max_risk_per_trade=0.005)
+    costs = FakeCosts(0.0)
+    director = VotingDirector(bars_for(geometric(100.0, 0.0005, 300)), costs, p)
+    proposal = director.propose(AAA, all_long(), [], state(), NOW)
+    assert proposal is not None
+    _, qty, price = costs.calls[-2]  # [-1] es la venta de la ida y vuelta (S8)
+    assert qty == math.floor(10_000 * 0.005 / proposal.stop_distance / price)
+    with pytest.raises(ValueError):
+        params_from_dict(load_config("portfolio"), max_risk_per_trade=0.0)
+
+
+def test_load_params_reads_risk_per_trade_from_risk_limits() -> None:
+    from core.config import load_config
+
+    assert load_params().max_risk_per_trade == load_config("risk_limits")["risk_per_trade"]

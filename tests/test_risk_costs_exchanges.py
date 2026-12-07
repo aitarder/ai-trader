@@ -46,7 +46,7 @@ def model() -> CostModel:
 def test_exchange_override_replaces_commission_and_keeps_spread() -> None:
     params = model().params_for(SAN)
     # La comisión entera sale de la bolsa: ni 0,005 por acción ni el tope del 1 % de EE. UU.
-    assert params.commission_per_unit == 0 and params.commission_max_rate is None
+    assert params.commission_per_unit == 0 and params.commission_max_rate == 0
     assert params.commission_rate == 0.0005 and params.commission_min == 3.0
     assert params.half_spread == 0.0006 and params.slippage == 0.001
     # Compra de 10.000 €: comisión 5 € (> mínimo) + impuesto 20 € + spread y slippage 16 €

@@ -43,7 +43,8 @@ class BaseStrategy(ABC):
     def on_bars(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> Signal:
         """Punto de entrada único: recibe el histórico hasta ``now`` y devuelve un voto.
 
-        Comprueba que ninguna vela esté disponible después de ``now`` (point-in-time). Si no hay
+        Comprueba que ninguna vela esté disponible después de ``now`` (point-in-time) y que vengan ordenadas por
+        cierre sin repetir (desordenadas, "la última" no sería la más reciente). Si no hay
         suficiente historia, vota FLAT en lugar de inventar una señal.
         """
         future = [b for b in bars if b.available_at > now]
@@ -53,6 +54,8 @@ class BaseStrategy(ABC):
             )
         if any(b.instrument != instrument for b in bars):
             raise ValueError(f"{self.strategy_id}: velas de otro instrumento mezcladas")
+        if any(cur.timestamp <= prev.timestamp for prev, cur in zip(bars, bars[1:], strict=False)):
+            raise ValueError(f"{self.strategy_id}: las velas deben venir ordenadas por cierre y sin repetir")
         if len(bars) < self.metadata.min_history:
             return self._flat(instrument, now, f"historia insuficiente ({len(bars)}/{self.metadata.min_history})")
 
@@ -65,7 +68,7 @@ class BaseStrategy(ABC):
 
     @abstractmethod
     def _generate(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> Signal:
-        """Lógica propia de cada estrategia. ``bars`` ya está filtrado y ordenado por el llamador."""
+        """Lógica propia de cada estrategia. ``bars`` ya está comprobado y ordenado por ``on_bars``."""
 
     def _flat(self, instrument: Instrument, now: datetime, reason: str) -> Signal:
         return Signal(

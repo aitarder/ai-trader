@@ -40,6 +40,7 @@ class PortfolioParams:
     max_exposure: float = (
         1.0  # tope del nominal por activo (fracción del capital): el de risk/ (max_exposure_per_asset)
     )
+    max_risk_per_trade: float = 1.0  # tope del riesgo por operación de risk/ (risk_per_trade), para estimar costes
 
     def __post_init__(self) -> None:
         if not 0.5 <= self.min_probability < self.full_probability <= 1:
@@ -70,6 +71,8 @@ class PortfolioParams:
             raise ValueError("stop: hace falta 0 < min_distance <= max_distance < 1")
         if not 0 < self.max_exposure <= 1:
             raise ValueError("max_exposure debe estar en (0, 1]")
+        if not 0 < self.max_risk_per_trade <= 1:
+            raise ValueError("max_risk_per_trade debe estar en (0, 1]")
 
 
 def _number(section: Mapping[str, Any], key: str, where: str) -> float:
@@ -93,11 +96,14 @@ def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return value
 
 
-def params_from_dict(data: Mapping[str, Any], *, max_exposure: float = 1.0) -> PortfolioParams:
+def params_from_dict(
+    data: Mapping[str, Any], *, max_exposure: float = 1.0, max_risk_per_trade: float = 1.0
+) -> PortfolioParams:
     """Convierte el diccionario del YAML en ``PortfolioParams`` validados.
 
-    ``max_exposure`` = ``max_exposure_per_asset`` de ``config/risk_limits``: con él se estima el coste sobre el
-    nominal que ``risk/`` aprobaría de verdad (si no, con comisión mínima, el coste porcentual sale demasiado bajo).
+    ``max_exposure`` = ``max_exposure_per_asset`` y ``max_risk_per_trade`` = ``risk_per_trade`` de
+    ``config/risk_limits``: con ellos se estima el coste sobre el nominal que ``risk/`` aprobaría de verdad (si no,
+    con comisión mínima, el coste porcentual sale demasiado bajo).
     """
     groups: list[CorrelationGroup] = []
     for raw in data.get("correlation_groups") or []:
@@ -124,10 +130,23 @@ def params_from_dict(data: Mapping[str, Any], *, max_exposure: float = 1.0) -> P
         stop_min=_number(stop, "min_distance", "stop."),
         stop_max=_number(stop, "max_distance", "stop."),
         max_exposure=max_exposure,
+        max_risk_per_trade=max_risk_per_trade,
     )
 
 
+def _risk_number(risk: Mapping[str, Any], key: str) -> float:
+    value = risk.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"config/risk_limits.{key} debe ser un número")
+    return float(value)
+
+
 def load_params() -> PortfolioParams:
-    """Parámetros de ``config/portfolio(.example).yaml`` + el tope de exposición de ``config/risk_limits``."""
+    """Parámetros de ``config/portfolio(.example).yaml`` + los topes de exposición y de riesgo por operación de
+    ``config/risk_limits``."""
     risk = load_config("risk_limits")
-    return params_from_dict(load_config("portfolio"), max_exposure=_number(risk, "max_exposure_per_asset", ""))
+    return params_from_dict(
+        load_config("portfolio"),
+        max_exposure=_risk_number(risk, "max_exposure_per_asset"),
+        max_risk_per_trade=_risk_number(risk, "risk_per_trade"),
+    )

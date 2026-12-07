@@ -4,6 +4,10 @@ Reglas (y su porqué):
 - **No se reparan datos.** Una vela defectuosa se descarta y se cuenta; "arreglarla" sería inventar precios.
 - **Velas sin cerrar fuera.** Si el cierre de la vela es posterior al momento de la descarga, la vela aún se
   estaba formando: guardarla metería en el histórico un precio que no fue el final.
+- **Velas sin cierre definitivo fuera.** Tampoco se guarda una vela descargada antes de ``cierre + settle``
+  (la ingesta usa el retraso de disponibilidad del tipo de activo): justo después del cierre el proveedor puede dar
+  un valor provisional (p. ej. el VIX se fija a las 16:15 de Nueva York, la subasta de cierre de acciones tarda unos
+  minutos) y, como el almacén es de solo añadir, ese valor ya no se corregiría. Se volverá a descargar más tarde.
 - **Duplicados:** se queda la primera versión y se cuenta el conflicto si la segunda difiere. Quedarse con la
   última sería aceptar revisiones posteriores del proveedor como si se hubieran conocido en su momento.
 - **Saltos sospechosos:** variaciones de cierre a cierre por encima del umbral se avisan (suelen ser splits o
@@ -41,10 +45,17 @@ def clean(
     *,
     retrieved_at: datetime,
     max_abs_return: float,
+    settle: timedelta = timedelta(0),
 ) -> tuple[list[RawBar], CleaningReport]:
-    """Valida, ordena y deduplica velas crudas. Devuelve las válidas y el informe."""
+    """Valida, ordena y deduplica velas crudas. Devuelve las válidas y el informe.
+
+    Una vela solo se acepta si ``timestamp + settle <= retrieved_at`` (cerrada y con cierre definitivo); si no,
+    cuenta en ``dropped_unclosed``.
+    """
     if retrieved_at.tzinfo is None:
         raise ValueError("retrieved_at debe llevar zona horaria")
+    if settle < timedelta(0):
+        raise ValueError("settle no puede ser negativo")
     if max_abs_return <= 0:
         raise ValueError("max_abs_return debe ser positivo")
 
@@ -61,7 +72,7 @@ def clean(
             if len(examples) < 5:
                 examples.append(f"{bar.timestamp.isoformat()}: {', '.join(problems)}")
             continue
-        if bar.timestamp > retrieved_at:
+        if bar.timestamp + settle > retrieved_at:
             unclosed += 1
             continue
         valid.append(RawBar(bar.timestamp.astimezone(UTC), bar.open, bar.high, bar.low, bar.close, bar.volume))

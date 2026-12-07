@@ -104,3 +104,18 @@ def test_csv_source_reads_range_and_rejects_naive_dates(tmp_path: Path) -> None:
     naive.write_text("timestamp,open,high,low,close,volume\n2024-01-02T21:00:00,1,2,1,2,10\n", encoding="utf-8")
     with pytest.raises(ValueError, match="zona horaria"):
         CsvSource(naive).fetch(SPY, T0, T0)
+
+
+def test_clean_settle_drops_bars_without_definitive_close() -> None:
+    # Descarga 5 min después del cierre del día 1: con settle de 60 min esa vela aún es provisional.
+    kept, report = clean(
+        [raw(0), raw(1)], retrieved_at=T0 + timedelta(days=1, minutes=5), max_abs_return=0.4, settle=timedelta(hours=1)
+    )
+    assert [b.timestamp for b in kept] == [T0]
+    assert report.dropped_unclosed == 1
+    kept, _ = clean(
+        [raw(0), raw(1)], retrieved_at=T0 + timedelta(days=1, hours=1), max_abs_return=0.4, settle=timedelta(hours=1)
+    )
+    assert len(kept) == 2  # justo en cierre + settle ya es definitiva
+    with pytest.raises(ValueError, match="settle"):
+        clean([raw(0)], retrieved_at=T0, max_abs_return=0.4, settle=timedelta(minutes=-1))

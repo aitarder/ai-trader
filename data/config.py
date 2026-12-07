@@ -5,6 +5,7 @@ Los parámetros viven en YAML, nunca dentro de la lógica (regla de ``CLAUDE.md`
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -31,9 +32,17 @@ class DataConfig:
     sessions: SessionCalendar
     max_abs_return: float
     split: DateSplit
+    corporate_actions_path: Path | None = None  # CSV de splits/dividendos (C3); None = no configurado
 
     def delay_for(self, asset_class: AssetClass) -> timedelta:
         return self.availability_delay[asset_class]
+
+
+def _finite_number(value: object, name: str) -> float:
+    """Número finito (no bool): ``nan <= 0`` es falso y un NaN pasaría el resto de comprobaciones sin avisar."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ValueError(f"{name}: debe ser un número finito, recibido {value!r}")
+    return float(value)
 
 
 def _section(raw: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -66,9 +75,12 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
     delays_raw = _section(raw, "availability_delay_minutes")
     delays: dict[AssetClass, timedelta] = {}
     for asset_class in AssetClass:
-        minutes = delays_raw.get(asset_class.value)
-        if not isinstance(minutes, int | float) or minutes < 0:
-            raise ValueError(f"availability_delay_minutes.{asset_class.value}: falta o es negativo")
+        name = f"availability_delay_minutes.{asset_class.value}"
+        if asset_class.value not in delays_raw:
+            raise ValueError(f"{name}: falta")
+        minutes = _finite_number(delays_raw[asset_class.value], name)
+        if minutes < 0:
+            raise ValueError(f"{name}: no puede ser negativo")
         delays[asset_class] = timedelta(minutes=minutes)
 
     sessions_raw = _section(raw, "session_close")
@@ -80,22 +92,34 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
     )
 
     cleaning = _section(raw, "cleaning")
-    max_abs_return = float(cleaning.get("max_abs_return", 0))
+    max_abs_return = _finite_number(cleaning.get("max_abs_return", 0), "cleaning.max_abs_return")
     if max_abs_return <= 0:
         raise ValueError("cleaning.max_abs_return debe ser positivo")
 
     splits = _section(raw, "splits")
+    embargo_days = splits.get("embargo_days", 0)
+    if isinstance(embargo_days, bool) or not isinstance(embargo_days, int) or embargo_days < 0:
+        raise ValueError(f"splits.embargo_days: debe ser un entero >= 0, recibido {embargo_days!r}")
     split = DateSplit(
         train_start=_utc_day(splits.get("train_start"), "train_start"),
         train_end=_utc_day(splits.get("train_end"), "train_end"),
         validation_end=_utc_day(splits.get("validation_end"), "validation_end"),
         oos_end=_utc_day(splits.get("oos_end"), "oos_end"),
-        embargo=timedelta(days=int(splits.get("embargo_days", 0))),
+        embargo=timedelta(days=embargo_days),
     )
 
     store_path = Path(str(raw.get("store_path", "data_store/bars")))
     if not store_path.is_absolute():
         store_path = base_dir / store_path
+
+    actions_raw = raw.get("corporate_actions_path")
+    actions_path: Path | None = None
+    if actions_raw is not None:
+        if not isinstance(actions_raw, str) or not actions_raw.strip():
+            raise ValueError("corporate_actions_path debe ser una ruta (texto)")
+        actions_path = Path(actions_raw)
+        if not actions_path.is_absolute():
+            actions_path = base_dir / actions_path
 
     return DataConfig(
         store_path=store_path,
@@ -103,6 +127,7 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
         sessions=sessions,
         max_abs_return=max_abs_return,
         split=split,
+        corporate_actions_path=actions_path,
     )
 
 

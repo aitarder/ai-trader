@@ -12,7 +12,9 @@ allow_short: false              # decisión pendiente; mientras sea false, una p
 
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
-# commission_max_rate (opcional): tope de la comisión como fracción del valor (IBKR: 1 % en EE. UU. y cripto).
+# commission_max_rate (opcional): tope de la comisión como fracción del valor de la orden (0 o ausente = sin tope).
+# IBKR Pro Fixed en acciones y ETF de EE. UU.: 0,005 USD/acción, mínimo 1 USD y máximo 1 % del valor de la orden;
+# cripto: 0,18 %, mínimo 1,75 USD y máximo 1 % del valor (si el 1 % es menor que el mínimo, IBKR cobra el 1 %).
 # buy_tax_rate (opcional): impuesto que se cobra SOLO en compras (fracción del valor).
 # Importes (commission_min…) en la moneda del activo. Futuros: el multiplicador del contrato no se modela todavía.
 costs:
@@ -36,3 +38,21 @@ costs:
     XETRA: {commission_rate: 0.0005, commission_min: 3.0}                        # Alemania: sin impuesto de compra
     IBIS:  {commission_rate: 0.0005, commission_min: 3.0}                        # = XETRA (código que usa IBKR)
   # Acciones, ETF e índices fuera de USD cuya bolsa no esté aquí dan error (no se usan los costes de EE. UU.).
+
+# Paso y mínimo de cantidad por clase de activo: lo que el broker acepta de verdad por API.
+# La cantidad se redondea HACIA ABAJO al paso (nunca se arriesga más que el límite) y, si no llega al mínimo,
+# risk/ bloquea la orden. Excepciones por símbolo dentro de cada clase, en "symbols": la clave debe ser
+# EXACTAMENTE el Instrument.symbol con el que opera el motor (p. ej. "BTC/USD" con IBKR); si no coincide, se
+# aplica la regla de la clase sin avisar.
+# Acciones y ETF en unidades enteras: IBKR no acepta fracciones de acción por su API (error 10243), aunque sí
+# en su app y su web. Cambiarlo solo con un broker que las acepte por API (IbkrBroker se niega a arrancar si
+# acciones o ETF admiten fracciones aquí).
+quantity:
+  stock:  {step: 1, min: 1}
+  etf:    {step: 1, min: 1}
+  index:  {step: 1, min: 1}
+  future: {step: 1, min: 1}
+  crypto: {step: 1.0e-8, min: 1.0e-8}
+  forex:  {step: 1.0e-8, min: 1.0e-8}
+  # ejemplo de excepción por símbolo:
+  # crypto: {step: 1.0e-8, min: 1.0e-8, symbols: {BTC/USD: {step: 1.0e-8, min: 0.0001}}}

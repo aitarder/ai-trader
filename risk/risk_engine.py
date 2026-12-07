@@ -11,7 +11,6 @@ import math
 from datetime import datetime
 
 from core.contracts import (
-    AssetClass,
     Direction,
     Instrument,
     PortfolioState,
@@ -23,10 +22,9 @@ from core.contracts import (
 from core.interfaces import CostEstimator
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits
+from risk.quantity import QuantityRules
 
 EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
-FRACTION_DECIMALS = 8  # cripto y forex: se redondea hacia abajo a 8 decimales
-WHOLE_UNIT_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE})
 
 CHECK_KEYS = (
     "kill_switch",
@@ -40,14 +38,9 @@ CHECK_KEYS = (
 )
 
 
-def round_quantity(instrument: Instrument, quantity: float) -> float:
-    """Redondea hacia abajo: unidades enteras (acciones, ETF, índices, futuros) o 8 decimales (cripto, forex)."""
-    if quantity <= 0:
-        return 0.0
-    if instrument.asset_class in WHOLE_UNIT_CLASSES:
-        return float(math.floor(quantity + EPS))
-    scale = 10.0**FRACTION_DECIMALS
-    return math.floor(quantity * scale + EPS) / scale
+def round_quantity(instrument: Instrument, quantity: float, rules: QuantityRules) -> float:
+    """Redondea hacia abajo al paso del activo; 0 si no llega a su mínimo (ver ``risk.quantity``)."""
+    return rules.round_down(instrument, quantity)
 
 
 def _at_limit(value: float, limit: float) -> bool:
@@ -61,17 +54,53 @@ def _position_of(state: PortfolioState, instrument: Instrument) -> Position | No
     return None
 
 
+def _non_finite_fields(state: PortfolioState) -> list[str]:
+    """Nombres de los campos numéricos del estado que son NaN o infinitos (vacío si todo es finito)."""
+    bad = [
+        name
+        for name in ("allocated_capital", "cash", "equity", "peak_equity", "day_start_equity")
+        if not math.isfinite(getattr(state, name))
+    ]
+    for p in state.positions:
+        if not (math.isfinite(p.quantity) and math.isfinite(p.last_price)):
+            bad.append(f"posición {p.instrument.symbol}")
+    return bad
+
+
 class RiskEngine:
     """Implementación de ``RiskGate``.
 
     ``limits``: límites de ``config/``. ``costs``: el ``CostModel`` (o cualquier ``CostEstimator``).
     ``kill_switch``: el botón de parada compartido con el motor; si se omite se crea uno inactivo.
+    ``quantity_rules``: paso y mínimo de cantidad por activo; si se omite, se leen de la sección ``quantity``
+    de la config de riesgo (las mismas que leen por defecto el director y los brokers).
     """
 
-    def __init__(self, limits: RiskLimits, costs: CostEstimator, kill_switch: KillSwitch | None = None) -> None:
+    def __init__(
+        self,
+        limits: RiskLimits,
+        costs: CostEstimator,
+        kill_switch: KillSwitch | None = None,
+        quantity_rules: QuantityRules | None = None,
+    ) -> None:
         self.limits = limits
         self.costs = costs
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
+        self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
+
+    def check_state(self, state: PortfolioState, now: datetime) -> None:
+        """Activa el kill-switch si el drawdown llega al máximo. El motor lo llama en CADA paso.
+
+        ``evaluate`` hace lo mismo, pero solo cuando hay una propuesta: sin esto, con el drawdown ya en el máximo
+        y ninguna señal nueva, el kill-switch seguiría apagado (la app y el diario lo mostrarían inactivo y las
+        entradas aún pendientes en el broker no se anularían).
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now debe llevar zona horaria (UTC)")
+        if _at_limit(state.drawdown, self.limits.max_total_drawdown):
+            self.kill_switch.activate(
+                f"drawdown {state.drawdown:.2%} >= máximo {self.limits.max_total_drawdown:.2%}", now
+            )
 
     def evaluate(self, proposal: TradeProposal, state: PortfolioState, price: float, now: datetime) -> RiskVerdict:
         """Veredicto para ``proposal`` con el estado ``state`` y el último cierre conocido ``price``."""
@@ -97,6 +126,13 @@ class RiskEngine:
             return self._close(proposal, position, price, checks)
 
         # --- Entrada nueva (LONG o SHORT) ---
+        # Un NaN en el estado lo desactiva todo en silencio (``max(0.0, nan)`` = 0 → drawdown y pérdida diaria 0;
+        # ``x > nan`` es falso → el tope de efectivo no recorta): mejor no abrir nada. Cerrar sigue permitido.
+        bad = _non_finite_fields(state)
+        if bad:
+            reasons.append(
+                f"estado de la cuenta no válido (NaN o infinito en {', '.join(bad)}): no se abren posiciones"
+            )
         if checks["kill_switch"]:
             reason = self.kill_switch.reason or "activado en el estado de la cuenta"
             reasons.append(f"kill-switch activo ({reason}): no se abren posiciones")
@@ -147,9 +183,11 @@ class RiskEngine:
         """Cantidad = capital × min(fraction, risk_per_trade) / (precio × stop), recortada por exposición."""
         capital = state.allocated_capital
         risk_unit = price * proposal.stop_distance
-        requested = round_quantity(proposal.instrument, capital * proposal.proposed_fraction / risk_unit)
+        raw_requested = capital * proposal.proposed_fraction / risk_unit
+        requested = round_quantity(proposal.instrument, raw_requested, self.quantity_rules)
         if requested <= 0:
-            return self._block(proposal, ["la cantidad pedida redondeada es 0"], checks)
+            reason = self._below_minimum(proposal, raw_requested, capital, risk_unit, "pedida")
+            return self._block(proposal, [reason], checks)
 
         limited_by: list[str] = []
         quantity = capital * proposal.proposed_fraction / risk_unit
@@ -175,9 +213,25 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
-        approved = round_quantity(proposal.instrument, quantity)
+        # Sin apalancamiento de verdad: los topes se miden sobre el capital asignado y, tras pérdidas, la equity
+        # queda por debajo y dejarían operar con dinero que no hay. Condición: Σ|posiciones| + la nueva + sus costes
+        # <= equity, o sea, valor nuevo <= cash − 2 × valor de los cortos (el cobro de un corto no es dinero libre).
+        # Se usa el estado proyectado, que ya descuenta las órdenes pendientes y sus costes.
+        free = self._free_cash(state)
+        cash_room = self._cash_room(proposal.instrument, free, price)
+        if quantity > cash_room + EPS:
+            checks["gross_exposure"] = True
+            quantity = cash_room
+            limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
+
+        approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
-            return self._block(proposal, [*limited_by, "la cantidad aprobada redondeada es 0"], checks)
+            if quantity <= EPS:
+                reason = f"sin margen de exposición en {proposal.instrument.symbol}: la cantidad aprobada es 0"
+            else:
+                room = max(0.0, min(asset_room, gross_room, cash_room * price))
+                reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada", price, room)
+            return self._block(proposal, [*limited_by, reason], checks)
 
         signed = approved if proposal.direction is Direction.LONG else -approved  # positiva = compra
         costs = self.costs.estimate(proposal.instrument, signed, price)
@@ -198,6 +252,47 @@ class RiskEngine:
             estimated_costs=costs,
             checks=checks,
         )
+
+    def _below_minimum(
+        self,
+        proposal: TradeProposal,
+        raw: float,
+        capital: float,
+        risk_unit: float,
+        which: str,
+        price: float | None = None,
+        exposure_room: float | None = None,
+    ) -> str:
+        """Explica por qué la cantidad (``which`` = pedida o aprobada) no llega a la mínima operable del activo.
+
+        Con ``price`` y ``exposure_room`` añade cuánto valdría la posición mínima frente al margen de exposición.
+        """
+        rule = self.quantity_rules.rule_for(proposal.instrument)
+        allowed = capital * min(proposal.proposed_fraction, self.limits.risk_per_trade)
+        reason = (
+            f"la cantidad {which} redondeada es 0: {raw:.6g} unidades no llegan al mínimo operable de "
+            f"{proposal.instrument.symbol} ({rule.min_quantity:g}, paso {rule.step:g}); con el mínimo se "
+            f"arriesgarían {rule.min_quantity * risk_unit:.2f} y el riesgo permitido es {allowed:.2f}"
+        )
+        if price is not None and exposure_room is not None:
+            reason += (
+                f"; la posición mínima valdría {rule.min_quantity * price:.2f} y el margen de exposición es "
+                f"{exposure_room:.2f}"
+            )
+        return reason
+
+    @staticmethod
+    def _free_cash(state: PortfolioState) -> float:
+        """Cash que se puede gastar sin apalancarse: el cobro de los cortos está comprometido para recomprarlos."""
+        shorts = sum(-p.quantity * p.last_price for p in state.positions if p.quantity < 0)
+        return state.cash - 2 * shorts
+
+    def _cash_room(self, instrument: Instrument, cash: float, price: float) -> float:
+        """Unidades que se pueden pagar con ``cash`` incluyendo costes (estimados por lo alto)."""
+        if cash <= 0:
+            return 0.0
+        upper = cash / price
+        return max(0.0, (cash - self.costs.estimate(instrument, upper, price)) / price)
 
     @staticmethod
     def _block(proposal: TradeProposal, reasons: list[str], checks: dict[str, bool]) -> RiskVerdict:
