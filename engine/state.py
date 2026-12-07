@@ -80,6 +80,11 @@ class EngineState:
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
     director: dict[str, Any] = field(default_factory=dict)  # memoria del director (salida por tiempo, S9)
+    # S17 (decisión #31): hasta cuándo se han mirado las acciones corporativas, posición (cantidad, precio medio)
+    # vista en el paso anterior (para cuadrar un split con el broker) y activos sin operar hoy porque no cuadró.
+    actions_checked_at: datetime | None = None
+    known_positions: dict[Instrument, tuple[float, float]] = field(default_factory=dict)
+    action_blocked: dict[Instrument, str] = field(default_factory=dict)  # activo → día UTC (AAAA-MM-DD)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -98,6 +103,12 @@ class EngineState:
             ],
             "last_now": self.last_now.isoformat() if self.last_now else None,
             "director": self.director,
+            "actions_checked_at": self.actions_checked_at.isoformat() if self.actions_checked_at else None,
+            "known_positions": [
+                {"instrument": instrument_to_dict(i), "quantity": q, "avg_price": a}
+                for i, (q, a) in self.known_positions.items()
+            ],
+            "action_blocked": [{"instrument": instrument_to_dict(i), "day": d} for i, d in self.action_blocked.items()],
         }
 
     @classmethod
@@ -117,6 +128,14 @@ class EngineState:
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
             director=dict(data.get("director") or {}),
+            actions_checked_at=parse_dt(data["actions_checked_at"]) if data.get("actions_checked_at") else None,
+            known_positions={
+                instrument_from_dict(e["instrument"]): (float(e["quantity"]), float(e["avg_price"]))
+                for e in data.get("known_positions", [])
+            },
+            action_blocked={
+                instrument_from_dict(e["instrument"]): str(e["day"]) for e in data.get("action_blocked", [])
+            },
         )
 
 
