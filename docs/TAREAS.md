@@ -22,9 +22,11 @@
   agente y chat con Claude dentro de la app. Guía en `app/README.md`.
 - **Cómo se arranca todo** (en el PC del motor, con `.venv` y `.env`): `python -m engine.live --bucle` (motor en
   paper), `python -m product_api` (API para la app) y abrir la app. Sin motor, la app tiene un modo demostración.
-- **Pendiente que necesita el PC de Sebastián (con TWS en paper, puerto 7497):** ejecutar
-  `python -m tools.probar_stops_ibkr` y subir el informe (S15b), y arrancar el paper (S19). La sesión de Claude no
-  tiene red hacia IBKR.
+- **S15b superada el 7 dic en el Mac de Sebastián** (IB Gateway paper, puerto 4002): TRAIL en SPY y STP LMT en AAPL
+  aceptadas y canceladas, "TODO BIEN" (`docs/pruebas/S15b_2026-12-07.md`). Falta repetir el STP LMT en cripto
+  cuando la paper tenga datos (con la cuenta real abierta en otro sitio IBKR no da datos: errores 10197 y 162).
+- **Pendiente en el Mac de Sebastián:** arrancar el paper (S19) con `python -m engine.live --bucle` (o
+  `Arrancar.command`). La sesión de Claude no tiene red hacia IBKR.
 - **Validación con datos reales (V1):** `python -m tools.validar_todo --descargar` en un PC con internet.
 - **Propuesta para Carlos:** C23 velas intradía de bolsa (ver Etapa 2c). Siguen sin bloque: `strategies=` en
   `run_backtest`, aprobación conjunta de las dos patas de pares (`core/`) e `id` permanente en `Instrument`
