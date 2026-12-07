@@ -26,3 +26,41 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+# ---------------------------------------------------------------------------------------------------------------
+# Bloque C8: versiones v2 (las v1 de arriba no cambian y sus backtests siguen siendo reproducibles).
+# Los valores por defecto son los de la v1 (+ los parámetros nuevos, PROVISIONALES): solo se cambian tras validar
+# (walk-forward, CPCV, meseta; ver docs/investigacion/I3_parametros_estrategias.md).
+#
+# Subsección opcional `by_asset_class` en cualquier v2: cada clase (stock, etf, index, future, crypto, forex)
+# sustituye SOLO las claves que nombra y hereda el resto. Sin ella, todas las clases usan los valores de arriba.
+# Ejemplo (I3, cripto con velas diarias; NO activado hasta validarlo):
+#   by_asset_class:
+#     crypto: {lookback: 21, skip: 0}
+
+trend_v2:
+  fast_ma: 20
+  slow_ma: 50
+  donchian_window: 20
+  vol_window: 20         # velas para medir la volatilidad (desviación típica de los retornos por vela)
+  min_z: 0.15            # separación entre medias en "volatilidades" por debajo de la cual vota FLAT
+  full_z: 3.0            # separación con la que strength llega a 1
+
+mean_reversion_v2:       # misma lógica que la v1 (mismas claves); la novedad es by_asset_class
+  rsi_period: 14
+  rsi_oversold: 30
+  rsi_overbought: 70
+  bb_window: 20
+  bb_std: 2.0
+  trend_window: 50
+  max_efficiency: 0.5
+
+momentum_v2:
+  lookback: 126
+  skip: 21
+  top_fraction: 0.3      # entra en LONG al estar en el 30 % mejor...
+  bottom_fraction: 0.3   # ...o en SHORT al estar en el 30 % peor
+  hold_fraction: 0.5     # histéresis: una vez dentro, sigue votando hasta salir del 50 % mejor (o peor). = top_fraction → como v1
+  hold_memory: 5         # velas hacia atrás que se reconstruyen para saber si ya estaba dentro (sin estado guardado)
+  min_universe: 3
+  full_universe: 10
