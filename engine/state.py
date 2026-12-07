@@ -79,6 +79,7 @@ class EngineState:
     last_fills: list[Fill] = field(default_factory=list)
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
+    delisted: dict[Instrument, datetime] = field(default_factory=dict)  # deslistados ya liquidados (S13)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +97,7 @@ class EngineState:
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
             "last_now": self.last_now.isoformat() if self.last_now else None,
+            "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
         }
 
     @classmethod
@@ -114,6 +116,7 @@ class EngineState:
             last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
+            delisted={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data.get("delisted", [])},
         )
 
 
