@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,15 @@ def read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def parse_symbols(*sources: Any) -> frozenset[str]:
+    """Une listas o textos separados por comas o espacios (``"NVDA, aapl"``) en un conjunto en mayúsculas."""
+    out: set[str] = set()
+    for source in sources:
+        items = re.split(r"[,\s]+", source) if isinstance(source, str) else [str(x) for x in source]
+        out.update(item.strip().upper() for item in items if item.strip())
+    return frozenset(out)
+
+
 @dataclass(frozen=True, slots=True)
 class IbkrSettings:
     host: str = "127.0.0.1"
@@ -55,6 +65,9 @@ class IbkrSettings:
     # Decisión #29: cada posición lleva su stop VIVO en IBKR. Solo se apaga en los tests de otras piezas.
     protective_stops: bool = True
     ledger_path: Path | None = None  # None = libro solo en memoria (tests)
+    # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper): no se concilian, no
+    # entran en el libro ni en el capital asignado, y el sistema nunca las opera. Símbolos en mayúsculas.
+    ignore_symbols: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.on_startup_mismatch not in ("halt", "adopt"):
@@ -67,6 +80,8 @@ class IbkrSettings:
             raise ValueError("crypto_limit_slippage debe estar entre 0 y 0,1")
         if not self.order_ref_prefix or "-" in self.order_ref_prefix:
             raise ValueError("order_ref_prefix no puede estar vacío ni llevar '-'")
+        if any(not sym or sym != sym.upper() for sym in self.ignore_symbols):
+            raise ValueError("ignore_symbols: símbolos en mayúsculas y sin vacíos")
         if not self.paper_account_prefixes:
             raise ValueError("hace falta al menos un prefijo de cuenta paper")
         extra = [p for p in self.paper_account_prefixes if p not in PAPER_ACCOUNT_PREFIXES]
@@ -106,4 +121,5 @@ class IbkrSettings:
             crypto_limit_slippage=float(cfg.get("crypto_limit_slippage", 0.01)),
             protective_stops=bool(cfg.get("protective_stops", True)),
             ledger_path=ledger_path,
+            ignore_symbols=parse_symbols(cfg.get("ignore_symbols") or [], merged.get("IBKR_IGNORAR") or ""),
         )

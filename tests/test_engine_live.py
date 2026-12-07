@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -267,3 +267,65 @@ def test_modelo_ml_aprobado_cambia_los_pesos_del_director(tmp_path: Path) -> Non
     )
     params = s.engine.director.params  # type: ignore[attr-defined]
     assert params.regime_multipliers[Direction.FLAT]["trend_v1"] == 2.0
+
+
+def test_descuadre_al_arrancar_para_y_dice_como_ignorar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import engine.live as live
+    from core.contracts import AssetClass, Instrument
+    from execution.ibkr_broker import PositionMismatch, ReconciliationError, ReconciliationReport
+    from execution.ibkr_client import ContractSpec, SecType
+
+    nvda = ContractSpec(SecType.STOCK, "NVDA", "USD", "SMART")
+    mismatch = PositionMismatch(nvda.key, Instrument("NVDA", AssetClass.STOCK), nvda, 0.0, 1000.0, 180.0)
+    report = ReconciliationReport(datetime(2024, 3, 4, 15, tzinfo=UTC), "DU1", (mismatch,))
+    seen: dict[str, object] = {}
+
+    @dataclass
+    class StubBroker:
+        def disconnect(self) -> None:
+            pass
+
+    @dataclass
+    class StubSession:
+        broker: StubBroker = field(default_factory=StubBroker)
+
+        def has_commands(self) -> bool:
+            return False
+
+        def run_once(self, now: datetime) -> object:
+            raise ReconciliationError(report)
+
+    def fake_build(**kw: object) -> StubSession:
+        seen.update(kw)
+        return StubSession()
+
+    monkeypatch.setattr(live, "build_session", fake_build)
+    monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(
+        EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
+    )
+    monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: live_config(tmp_path)))
+    code = live.main(
+        ["--una-vez", "--ignorar", "aapl"], clock=lambda: datetime(2024, 3, 4, 15, tzinfo=UTC), client_factory=object
+    )
+    assert code == 4
+    assert "--ignorar NVDA" in capsys.readouterr().err
+    settings = seen["settings"]
+    assert "AAPL" in settings.ignore_symbols  # type: ignore[attr-defined]
+    assert settings.on_startup_mismatch == "halt"  # type: ignore[attr-defined]
+    live.main(
+        ["--una-vez", "--adoptar-posiciones"], clock=lambda: datetime(2024, 3, 4, 15, tzinfo=UTC), client_factory=object
+    )
+    assert seen["settings"].on_startup_mismatch == "adopt"  # type: ignore[attr-defined]
+
+
+def test_crea_el_csv_de_acciones_corporativas_vacio(tmp_path: Path) -> None:
+    import engine.live as live
+
+    path = tmp_path / "data_store" / "corporate_actions.csv"
+    cfg = replace(load_data_config(), corporate_actions_path=path)
+    actions = live._load_actions(cfg, BarStore(MemoryBackend()))
+    assert path.read_text(encoding="utf-8").startswith("symbol,ex_date,kind,value")
+    assert actions is not None
