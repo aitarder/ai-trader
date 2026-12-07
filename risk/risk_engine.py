@@ -23,6 +23,7 @@ from core.interfaces import CostEstimator
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits
 from risk.quantity import QuantityRules
+from risk.vol_target import PortfolioVolTarget
 
 EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
 
@@ -82,8 +83,12 @@ class RiskEngine:
         costs: CostEstimator,
         kill_switch: KillSwitch | None = None,
         quantity_rules: QuantityRules | None = None,
+        vol_target: PortfolioVolTarget | None = None,
     ) -> None:
+        """``vol_target`` (S10, opcional): recorta las entradas para que la volatilidad de la cartera no pase del
+        objetivo (``risk.vol_target``). Sin él, no se aplica."""
         self.limits = limits
+        self.vol_target = vol_target
         self.costs = costs
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
@@ -147,7 +152,7 @@ class RiskEngine:
         if reasons:
             return self._block(proposal, reasons, checks)
 
-        return self._size(proposal, state, position, price, checks)
+        return self._size(proposal, state, position, price, checks, now)
 
     # ------------------------------------------------------------------ cierres
 
@@ -179,6 +184,7 @@ class RiskEngine:
         position: Position | None,
         price: float,
         checks: dict[str, bool],
+        now: datetime,
     ) -> RiskVerdict:
         """Cantidad = capital × min(fraction, risk_per_trade) / (precio × stop), recortada por exposición."""
         capital = state.allocated_capital
@@ -223,6 +229,17 @@ class RiskEngine:
             checks["gross_exposure"] = True
             quantity = cash_room
             limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
+
+        # Volatilidad objetivo de la cartera (S10): sin clave propia en ``checks`` (son fijas en core/); va en motivos.
+        if self.vol_target is not None and quantity > 0:
+            side = 1.0 if proposal.direction is Direction.LONG else -1.0
+            vol = self.vol_target.limit(state, proposal.instrument, side * quantity, price, now)
+            if vol.scale < 1 - EPS:
+                quantity *= vol.scale
+                limited_by.append(
+                    f"volatilidad de la cartera {vol.before or 0:.1%} → limitada al objetivo "
+                    f"{self.vol_target.params.target_vol:.0%} (entrada al {vol.scale:.0%})"
+                )
 
         approved = round_quantity(proposal.instrument, quantity, self.quantity_rules)
         if approved <= 0:
