@@ -16,3 +16,15 @@ Tipos de entrada y salida: `core/contracts.py`. Detalle completo en `docs/ARQUIT
 
 Parámetros en `config/strategies.example.yaml`; indicadores en `indicators.py`. Cada docstring explica cómo se
 calculan `strength` y `confidence`.
+
+## Versiones v2 (C8)
+
+Las v1 no cambian (sus backtests siguen siendo reproducibles); las v2 son clases e ids nuevos con los mismos valores por defecto. Detalle y fuentes: `docs/investigacion/I3_parametros_estrategias.md`.
+
+| Archivo | Clase | id | Novedad respecto a la v1 |
+| --- | --- | --- | --- |
+| `trend_v2.py` | `TrendV2Strategy(params=None, by_asset_class=None)` | `trend_v2` | Separación de medias dividida por la volatilidad (`vol_window`, `min_z`, `full_z`) en vez de `min_gap`/`full_gap` fijos |
+| `mean_reversion_v2.py` | `MeanReversionV2Strategy(params=None, by_asset_class=None)` | `mean_reversion_v2` | Misma lógica (delega en la v1); solo añade parámetros por clase de activo |
+| `momentum_v2.py` | `MomentumV2Strategy(reader, universe, params=None, by_asset_class=None)` | `momentum_v2` | Histéresis (`hold_fraction`, `hold_memory`, sin estado guardado) y ranking solo entre activos de la misma clase |
+
+**Parámetros por clase de activo:** subsección opcional `by_asset_class` en la sección de una v2 de `config/strategies.example.yaml` (`crypto: {lookback: 21, skip: 0}`). Cada clase sustituye solo las claves que nombra; sin la subsección todo queda igual. Prioridad: `params` explícitos > `by_asset_class` > valores de la sección. No está activada con ningún valor: se activará tras validar (walk-forward, CPCV, meseta).
