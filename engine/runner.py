@@ -528,6 +528,7 @@ class Engine:
             )
             records.append(self._evaluate_and_submit(instrument, proposal, price, projected, positions, now))
         return records
+
     def _apply_corporate_actions(self, state: PortfolioState, now: datetime) -> None:
         """S17 (decisión #31): splits y dividendos nuevos desde el paso anterior.
 

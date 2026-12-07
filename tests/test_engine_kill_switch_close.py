@@ -38,7 +38,9 @@ def build(closes: dict[Instrument, list[float]]) -> tuple[Engine, SimBroker, Kil
     bars = [b for inst, c in closes.items() for b in make_bars(inst, c)]
     reader = GuardedReader(memory_reader(bars))
     kill = KillSwitch()
-    broker = SimBroker(reader, FakeCosts(), initial_cash=10_000.0)
+    broker = SimBroker(
+        reader, FakeCosts(), initial_cash=10_000.0, broker_stops=False
+    )  # sin stops: se prueba el kill-switch
     journal = MemoryJournal()
     engine = Engine(
         reader=reader,

@@ -61,6 +61,7 @@ from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
 from strategies.momentum_v2 import MomentumV2Strategy
+from strategies.pairs import PairsStrategy
 from strategies.panic_rebound import PanicReboundStrategy
 from strategies.params import resolve_params_by_class
 from strategies.seasonality import SeasonalityStrategy
@@ -307,6 +308,7 @@ def catalog() -> list[StrategySpec]:
         ),
         StrategySpec("tsmom_v1", lambda c, p: TimeSeriesMomentumStrategy(p)),
         StrategySpec("seasonality_v1", lambda c, p: SeasonalityStrategy(p)),
+        StrategySpec("pairs_v1", lambda c, p: PairsStrategy(c.reader, params=p)),  # apagada sin cortos
         StrategySpec("breakout_v1", lambda c, p: BreakoutStrategy(p)),
         StrategySpec(
             "panic_rebound_v1",
