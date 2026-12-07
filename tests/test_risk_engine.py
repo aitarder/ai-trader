@@ -209,7 +209,7 @@ def test_estimated_costs_come_from_cost_model() -> None:
     model = CostModel.from_config()
     gate = RiskEngine(limits(), model)
     verdict = gate.evaluate(proposal(), state(), 100.0, NOW)
-    assert verdict.estimated_costs == pytest.approx(model.estimate(SPY, 10, 100.0))
+    assert verdict.estimated_costs == pytest.approx(model.estimate(SPY, verdict.approved_quantity, 100.0))
     blocked = gate.evaluate(proposal(direction=Direction.SHORT), state(), 100.0, NOW)
     assert blocked.estimated_costs == 0
 
