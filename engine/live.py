@@ -50,6 +50,8 @@ from execution.ibkr_broker import IbkrBroker
 from execution.ibkr_client import instrument_to_contract
 from execution.settings import IbkrSettings
 from portfolio.director import VotingDirector
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
+from portfolio.params import load_params
 from risk.costs import CostModel
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
@@ -288,6 +290,7 @@ def build_session(
     event_sources: Sequence[EventSource] = (),
     capital: float | None = None,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
+    ml_model: WeightModel | None = None,
 ) -> LiveSession:
     """Monta el motor de paper con las piezas reales (las mismas que ``engine.backtest``) e ``IbkrBroker``."""
     settings = settings or IbkrSettings.load()
@@ -298,6 +301,8 @@ def build_session(
     actions = actions if actions is not None else MemoryCorporateActions()
     allocated = capital or engine_config.allocated_capital or limits.allocated_capital
 
+    # S20: con un modelo de pesos APROBADO, sus pesos multiplican a los de régimen; sin él, votación de S2/S9.
+    director_params = apply_weights(load_params(), ml_model)
     raw = PointInTimeReader(store)
     # Estrategias y director: precios ajustados point-in-time (C3); IBKR ejecuta a precios reales.
     reader = GuardedReader(AdjustedReader(raw, actions))
@@ -307,7 +312,7 @@ def build_session(
         reader=reader,
         universe=config.universe,
         strategies=default_strategies(reader, config.universe),
-        director=VotingDirector(reader, costs, allow_short=limits.allow_short),
+        director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,
         journal=journal,
@@ -332,6 +337,14 @@ def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateAc
         file=sys.stderr,
     )
     return MemoryCorporateActions()
+
+
+def _load_ml_model() -> WeightModel | None:
+    cfg = MLConfig.from_config()
+    model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
+    if model is not None:
+        print(f"Director con ML: modelo v{model.version} ({model.n_trades} operaciones)", file=sys.stderr)
+    return model
 
 
 def main(
@@ -374,6 +387,7 @@ def main(
             engine_config=engine_config,
             actions=_load_actions(data_config, store),
             capital=args.capital,
+            ml_model=_load_ml_model(),
         )
     except (ValueError, OSError) as exc:
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)

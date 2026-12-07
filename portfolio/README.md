@@ -13,3 +13,11 @@ El director: votación de estrategias + contraste con Monte Carlo. Entrega `Trad
 | `params.py` | Lee y valida `config/portfolio.example.yaml` |
 
 v1 sin ML (fórmulas fijas). Los eventos se ignoran. Tipos: `core/contracts.py`. Tests: `tests/test_portfolio_director.py`.
+
+## Director con ML (S20)
+
+`ml_weights.py`: pesos por estrategia aprendidos del diario (operaciones cerradas, netas de costes) con una
+regresión logística L2 determinista. Solo se reentrena cada `retrain_every_days` y con `min_trades`; cada versión se
+valida fuera de muestra (walk-forward con purga) y se registra en `validation.trial_registry`. Solo una versión
+aprobada cambia los pesos (multiplican a los de régimen); si no, la votación es la de S2/S9.
+Reentreno: `python -m engine.ml_train`. Configuración: `config/ml.example.yaml`.
