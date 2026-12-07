@@ -275,8 +275,14 @@ def test_kill_switch_bloquea_entradas_pero_no_cierres() -> None:
     w.engine.activate_kill_switch("prueba manual", avail(4))
     w.run(start=avail(5))
     decisions = [(r.verdict.proposal.direction, r.verdict.decision) for r in w.journal.decisions]
-    # SHORT del guion con posición larga → el director pide FLAT → se aprueba aunque el kill-switch esté activo
-    assert decisions == [(Direction.LONG, RiskDecision.APPROVE), (Direction.FLAT, RiskDecision.APPROVE)]
+    # Decisión #28: el kill-switch cierra la posición (FLAT aprobado); el SHORT posterior se bloquea.
+    assert decisions == [
+        (Direction.LONG, RiskDecision.APPROVE),
+        (Direction.FLAT, RiskDecision.APPROVE),
+        (Direction.SHORT, RiskDecision.BLOCK),
+    ]
+    assert "kill-switch" in w.journal.decisions[1].verdict.proposal.reason
+    assert AAA not in w.broker.qty
     assert any("kill-switch activado" in n.message for n in w.journal.notes)
 
 
@@ -362,8 +368,9 @@ def test_estado_persistente_entre_reinicios(tmp_path: Path) -> None:
     assert engine2.allocated_capital == 12_345.0
     assert engine2.stops[AAA].stop_distance == 0.05
     n = len(w.journal.decisions)
-    engine2.step(avail(4) + timedelta(minutes=5))  # misma vela que antes del reinicio: nada nuevo
-    assert len(w.journal.decisions) == n
+    engine2.step(avail(4) + timedelta(minutes=5))  # misma vela: ninguna decisión de estrategia nueva...
+    assert len(w.journal.decisions) == n + 1  # ...solo el cierre por kill-switch de la posición abierta (#28)
+    assert w.journal.decisions[-1].verdict.proposal.direction is Direction.FLAT
     with pytest.raises(ValueError):
         engine2.step(avail(3))
     engine2.deactivate_kill_switch(avail(5), "sebas")
@@ -574,7 +581,8 @@ def test_kill_switch_por_drawdown_salta_aunque_no_haya_propuestas() -> None:
     w.engine.risk = w.risk
     w.director.fraction = 0.05  # posición grande: la caída del 40 % deja la cuenta muy por debajo del pico
     w.run()
-    assert len(w.journal.decisions) == 1  # solo la entrada: ninguna propuesta pasa por risk/ tras la caída
+    # la entrada y el cierre por kill-switch (#28); ninguna otra propuesta pasa por risk/ tras la caída
+    assert [r.verdict.proposal.direction for r in w.journal.decisions] == [Direction.LONG, Direction.FLAT]
     assert w.kill.active
     assert any("kill-switch activado" in n.message for n in w.journal.notes)
 
@@ -600,7 +608,7 @@ def test_kill_switch_por_drawdown_con_risk_engine_real_se_guarda_y_sobrevive_al_
     w.engine.step(avail(5))  # el cierre de 60 se conoce aquí: drawdown ≈ 40 % sin ninguna propuesta
     assert kill.active and "drawdown" in kill.reason
     assert w.broker.kill  # el broker lo sabe ya en este paso, no en el siguiente configure
-    assert len(w.journal.decisions) == 1
+    assert [r.verdict.proposal.direction for r in w.journal.decisions] == [Direction.LONG, Direction.FLAT]
     saved = load_state(path)
     assert saved is not None and saved.kill_switch["active"]
     kill2 = KillSwitch()
@@ -622,7 +630,7 @@ def test_kill_switch_por_drawdown_con_risk_engine_real_se_guarda_y_sobrevive_al_
 
 def test_estado_con_equity_nan_para_el_motor_en_vez_de_esconder_el_drawdown() -> None:
     """Revisión adversarial: ``max(0, nan)`` = 0, así que una equity NaN daría drawdown 0 y el kill-switch nunca
-    saltaría. El motor se para (y lo anota) en lugar de seguir operando a ciegas."""
+    saltaría. El motor activa el kill-switch por estado inválido (bloquea y avisa, NO cierra: decisión #28)."""
     w = World({AAA: [100.0] * 5})
     orig_state = w.broker.state
 
@@ -630,9 +638,58 @@ def test_estado_con_equity_nan_para_el_motor_en_vez_de_esconder_el_drawdown() ->
         return replace(orig_state(now), equity=float("nan"))
 
     w.broker.state = nan_state  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match="no finito"):
-        w.engine.step(avail(1))
+    w.engine.step(avail(1))
+    assert w.kill.active and w.kill.invalid_state
     assert any("no finito" in n.message for n in w.journal.notes)
+
+
+def _nan_after_entry(w: World) -> None:
+    orig_state = w.broker.state
+    w.nan = False  # type: ignore[attr-defined]
+
+    def state(now: datetime) -> PortfolioState:
+        s = orig_state(now)
+        return replace(s, equity=float("nan")) if w.nan else s  # type: ignore[attr-defined]
+
+    w.broker.state = state  # type: ignore[method-assign]
+
+
+def test_kill_switch_por_drawdown_cierra_todas_las_posiciones_por_el_broker() -> None:
+    """#28: con ``RiskEngine`` real, al saltar por drawdown se envían FLAT al broker y la cuenta queda sin posición."""
+    from risk.kill_switch import KillSwitch
+    from risk.risk_engine import RiskEngine
+    from tests.helpers_risk import ZeroCosts, limits
+
+    kill = KillSwitch()
+    closes = [100.0] * 4 + [100.0, 60.0, 60.0, 60.0, 60.0, 60.0]
+    w = World(
+        {AAA: closes, BBB: [50.0] * 10},
+        {day(2): Direction.LONG},
+        config=EngineConfig(lookback_bars=50, enforce_stops=False),
+        fraction=0.05,
+    )
+    w.engine.kill_switch = kill
+    w.engine.risk = RiskEngine(limits(risk_per_trade=0.05, max_exposure_per_asset=1.0), ZeroCosts(), kill)
+    w.run()
+    assert kill.active and kill.closes_positions
+    flats = [s for s, _ in w.broker.submitted if s.proposal.direction is Direction.FLAT]
+    assert flats and all("kill-switch" in v.proposal.reason for v in flats)
+    assert not w.broker.qty  # todo cerrado en el simulador (mismo camino que en real)
+
+
+def test_kill_switch_por_estado_invalido_no_cierra_ni_envia_nada() -> None:
+    """#28: equity NaN con una posición abierta → bloquea y avisa, pero NO manda órdenes de cierre."""
+    w = World({AAA: [100.0] * 10}, {day(2): Direction.LONG}, config=EngineConfig(lookback_bars=50, enforce_stops=False))
+    _nan_after_entry(w)
+    w.run(end=avail(4))
+    assert w.broker.qty.get(AAA, 0) > 0  # posición abierta
+    sent = len(w.broker.submitted)
+    w.nan = True  # type: ignore[attr-defined]
+    w.run(start=avail(5))
+    assert w.kill.active and w.kill.invalid_state
+    assert len(w.broker.submitted) == sent  # ninguna orden nueva, tampoco de cierre
+    assert w.broker.qty.get(AAA, 0) > 0
+    assert any("NO se cierran" in n.message for n in w.journal.notes)
 
 
 def test_capital_infinito_o_nan_desde_la_app_se_rechaza() -> None:
