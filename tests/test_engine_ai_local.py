@@ -72,3 +72,12 @@ def test_local_caido_explica_que_abrir(tmp_path: Path) -> None:
 def test_proveedor_desconocido() -> None:
     with pytest.raises(ValueError, match="provider"):
         LabConfig(provider="otro")
+
+
+def test_env_elige_el_modelo_sin_tocar_la_config(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("AI_PROVIDER=local\nLOCAL_LLM_MODEL=qwen2.5  # comentario\n", encoding="utf-8")
+    cfg = LabConfig.from_config(root=tmp_path, env={"LOCAL_LLM_URL": "http://127.0.0.1:1234/v1"})
+    assert cfg.provider == "local"
+    assert cfg.local_model == "qwen2.5"
+    assert cfg.local_url == "http://127.0.0.1:1234/v1"
+    assert LabConfig.from_config(root=tmp_path / "nada", env={}).provider == "anthropic"

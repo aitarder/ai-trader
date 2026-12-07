@@ -1,0 +1,97 @@
+# Empezar aquí: AI Trader en tu ordenador
+
+AI Trader es un sistema que investiga, decide y opera en **simulación (paper)**, con reglas de riesgo que mandan
+sobre todo. No promete rentabilidad: mide si hay ventaja real después de costes. **Solo opera en paper**: los puertos
+de cuenta real están bloqueados en el código.
+
+## 1. Descargar
+
+- **Lo más fácil:** en GitHub, *Releases → Última versión → `ai-trader.zip`*. Ya trae la app construida.
+- O clona el repositorio (`git clone …`). En ese caso necesitas también [Node.js LTS](https://nodejs.org) para
+  construir la app (el instalador lo hace solo).
+
+## 2. Instalar (una vez)
+
+Necesitas [Python 3.12 o más nuevo](https://www.python.org/downloads/).
+
+| Mac | Windows | Linux |
+| --- | --- | --- |
+| Doble clic en **`Instalar.command`** (la primera vez: clic derecho → *Abrir*) | Doble clic en **`Instalar.bat`** | `./instalar.sh` |
+
+Crea el entorno `.venv`, instala todo y crea tu archivo **`.env`** (tus claves; nunca se sube a GitHub).
+
+## 3. Elegir el modelo del agente (chat y laboratorio)
+
+Abre `.env` con cualquier editor de texto y elige **una** opción:
+
+**a) Claude por API.** Saca una clave en [console.anthropic.com](https://console.anthropic.com) (*API keys*):
+
+```ini
+AI_PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+El gasto tiene un tope mensual en `config/engine_ai.example.yaml` (`monthly_budget_usd`).
+
+**b) Modelo local, gratis y sin internet.** Instala [Ollama](https://ollama.com), ejecuta `ollama pull llama3.1`
+y pon:
+
+```ini
+AI_PROVIDER=local
+LOCAL_LLM_URL=http://localhost:11434/v1
+LOCAL_LLM_MODEL=llama3.1
+```
+
+Vale cualquier servidor compatible con la API de OpenAI (LM Studio: `http://localhost:1234/v1`, llama.cpp, vLLM…).
+Si pide clave, ponla en `LOCAL_LLM_API_KEY`.
+
+El agente **solo explica y propone**: nunca da órdenes. Cada operación la decide el motor, con el riesgo encima.
+
+## 4. Conectar Interactive Brokers en paper (para que opere)
+
+1. Abre **TWS** (o IB Gateway) e inicia sesión en tu cuenta **paper** (empieza por `DU`).
+2. *Configuración → API → Ajustes*: marca **Enable ActiveX and Socket Clients** y deja el puerto **7497**
+   (IB Gateway en paper: 4002). Desmarca *Read-Only API*.
+3. En `.env`: `IBKR_PORT=7497` y `IBKR_ACCOUNT=DU…` con tu cuenta paper.
+
+Sin IBKR también puedes usarlo todo menos operar: la app, los backtests, el Monte Carlo y el chat.
+
+## 5. Arrancar
+
+| Mac | Windows | Linux |
+| --- | --- | --- |
+| Doble clic en **`Arrancar.command`** | Doble clic en **`Arrancar.bat`** | `./arrancar.sh` |
+
+Se abre **http://127.0.0.1:8765** en el navegador. Si TWS en paper está abierto, el motor arranca a la vez y opera
+mientras algún mercado esté abierto (lo que hace queda en `engine_state/motor.log` y en el *Diario* de la app).
+Cierra la ventana (o Ctrl+C) para pararlo todo. **Parar todo** en la app activa el kill-switch.
+
+Solo mirar, sin motor: `Arrancar.command --sin-motor` desde el Terminal (o `python -m tools.arrancar --sin-motor`).
+
+## Qué hay en la app
+
+| Sección | Para qué |
+| --- | --- |
+| Panel, Posiciones, Estadísticas, Diario | La cuenta, lo abierto con sus stops, aciertos y pérdidas netos, cada decisión con su motivo |
+| **Gráficos** | Velas al estilo TradingView con entradas, salidas, stops, decisiones e indicadores de cada estrategia |
+| **Monte Carlo** | Futuros posibles de la cuenta y de cada activo; caída máxima contra el límite de riesgo |
+| Estrategias, Backtests | Quién vota y cuánto pesa; probar con el pasado, backtests guardados e informes de validación |
+| Preguntar al agente | Chat con tu modelo (Claude o local) sobre la cuenta y el diario |
+| Ajustes | Conexión, capital asignado, modo y tema; **modo demostración** para enseñarla sin nada conectado |
+
+También hay app de escritorio (Mac/Windows): ver [`app/README.md`](app/README.md).
+
+## Datos para backtests sin IBKR
+
+```bash
+.venv/bin/python -m tools.validar_todo --solo-descargar   # Windows: .venv\Scripts\python -m tools.validar_todo --solo-descargar
+```
+
+Descarga gratis (Yahoo, CCXT) ETF, índices y cripto. Después: *Backtests → Lanzar backtest*.
+
+## Si algo falla
+
+- **"Hace falta Python 3.12"**: instala la última versión de python.org y vuelve a abrir el instalador.
+- **El motor no arranca**: TWS no está abierto en paper o la API no está activada en el puerto de `.env`.
+- **El chat dice "no disponible"**: falta la clave en `.env`, o Ollama no está abierto (`ollama serve`).
+- **Mac dice que no puede abrir el archivo**: clic derecho → *Abrir* → *Abrir*.

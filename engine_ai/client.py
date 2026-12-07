@@ -90,8 +90,20 @@ class LabConfig:
         )
 
     @classmethod
-    def from_config(cls) -> LabConfig:
-        return cls.from_dict(load_config("engine_ai"))
+    def from_config(cls, root: Path = ROOT, env: Mapping[str, str] | None = None) -> LabConfig:
+        """``config/engine_ai(.example).yaml``; ``AI_PROVIDER``, ``LOCAL_LLM_URL`` y ``LOCAL_LLM_MODEL`` del entorno o
+        del ``.env`` mandan sobre el YAML (así quien descarga el proyecto elige el modelo sin tocar la config)."""
+        data = dict(load_config("engine_ai"))
+        merged: dict[str, str] = read_dotenv(root / ".env")
+        merged.update(os.environ if env is None else env)
+        for var, key in (
+            ("AI_PROVIDER", "provider"),
+            ("LOCAL_LLM_URL", "local_url"),
+            ("LOCAL_LLM_MODEL", "local_model"),
+        ):
+            if merged.get(var):
+                data[key] = merged[var].strip()
+        return cls.from_dict(data)
 
     @property
     def active_model(self) -> str:
