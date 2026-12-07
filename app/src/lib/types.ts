@@ -250,3 +250,98 @@ export interface ChatReply {
   gastado_mes: number;
   presupuesto_mes: number;
 }
+
+// --- gráficos (GET /activos, /velas, /montecarlo) ---------------------------------------------------------------
+
+export interface Asset {
+  simbolo: string;
+  clase: string;
+  abierta: boolean;
+}
+
+export interface Candle {
+  t: number; // segundos UNIX (cierre de la vela)
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+export interface CandleData {
+  simbolo: string;
+  clase: string;
+  velas: Candle[];
+  ejecuciones: { t: number; cantidad: number; precio: number; costes: number }[];
+  operaciones: {
+    direccion: string;
+    entrada: number;
+    salida: number;
+    precio_entrada: number;
+    resultado_neto: number | null;
+    stop_inicial: number | null;
+    tipo_stop: string | null;
+  }[];
+  abierta: boolean;
+  stop_actual: number | null;
+  decisiones: {
+    t: number;
+    direccion: string;
+    veredicto: string;
+    probabilidad: number;
+    motivo: string;
+    votos: { estrategia: string; voto: string; fuerza: number }[];
+  }[];
+}
+
+export interface FanPoint {
+  paso: number;
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+}
+
+export interface TradesMonteCarlo {
+  operaciones: number;
+  simulaciones?: number;
+  capital?: number;
+  futuras?: number;
+  abanico?: FanPoint[];
+  caminos?: number[][];
+  final?: { p5: number; p25: number; p50: number; p75: number; p95: number; prob_perder: number };
+  histograma?: { desde: number; hasta: number; n: number }[];
+  drawdown?: {
+    real: number;
+    media: number;
+    p50: number;
+    p90: number;
+    p95: number;
+    p99: number;
+    limite: number | null;
+    prob_superar_limite: number | null;
+    prob_ruina: number;
+  };
+}
+
+export interface AssetMonteCarlo {
+  simbolo?: string;
+  retornos: number;
+  ultimo?: number;
+  ultimo_t?: number;
+  horizonte?: number;
+  stop?: number;
+  probabilidad?: number;
+  resultado_medio?: number;
+  prob_stop?: number;
+  simulaciones?: number;
+  abanico?: FanPoint[];
+  caminos?: number[][];
+}
+
+export interface SavedRun {
+  nombre: string;
+  fecha: string;
+  tamano: number;
+}

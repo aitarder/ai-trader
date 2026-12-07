@@ -12,9 +12,11 @@ y parar todo con un botón. La app **nunca habla con el broker ni guarda claves*
 | Posiciones | Cada posición con precio medio, último, resultado, stop y distancia al stop; órdenes para la próxima vela |
 | Estadísticas | % de aciertos, resultado neto, profit factor, esperanza, ganancia y pérdida media, mejor y peor operación, rachas, duración, costes; rentabilidad, caída máxima, Sharpe y Sortino; decisiones aprobadas/reducidas/bloqueadas; resultado por mes; por estrategia (acierto de su voto), por activo y por sentido; lista de operaciones cerradas. Todo neto de costes y filtrable por periodo |
 | Diario | Decisiones (con los votos de cada estrategia, probabilidad, tamaño, costes y límites de riesgo), ejecuciones y avisos; filtros por tipo y activo |
+| Gráficos | Velas al estilo TradingView (lightweight-charts) de cada activo, del motor o de un backtest guardado: entradas y salidas, stop inicial de cada operación y stop actual, decisiones reducidas o bloqueadas, medias, Donchian, Bollinger y RSI con los parámetros de cada estrategia, volumen; al pasar el ratón, la decisión de esa vela con los votos |
+| Monte Carlo | De la cuenta: abanico de las próximas 50/100/250 operaciones remezclando las reales, probabilidad de perder, reparto del capital final y caída máxima con otros órdenes contra el límite de riesgo. De un activo: el contraste del director (probabilidad a favor, de tocar el stop y resultado medio) con horizonte, stop y sentido a elegir |
 | Estrategias | Peso del voto de cada estrategia según el ML (S20) y sus parámetros (solo lectura) |
-| Backtests | Lanzar uno (periodo, activos, capital) y leer el informe |
-| Preguntar al agente | Chat para preguntarle cualquier cosa sobre la cuenta, las operaciones, el diario o las estrategias. Contesta Claude con los datos del motor y el límite de gasto mensual de `config/engine_ai`; solo explica, nunca opera |
+| Backtests | Lanzar uno (periodo, activos, capital) y leer el informe; backtests guardados con su curva y números; informes de validación (walk-forward, CPCV, robustez) |
+| Preguntar al agente | Chat para preguntarle cualquier cosa sobre la cuenta, las operaciones, el diario o las estrategias. Contesta Claude (con el límite de gasto mensual de `config/engine_ai`) o un modelo local (Ollama u otro compatible con OpenAI), elegido en `.env`, con los datos del motor; solo explica, nunca opera |
 | Ajustes | Conexión y token, capital asignado, modo de operación, notificaciones, claro/oscuro, modo demostración |
 
 Siempre visibles: el modo (Simulación · paper) y **Parar todo** (kill-switch, pide un motivo). Si el kill-switch está

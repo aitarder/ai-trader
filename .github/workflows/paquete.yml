@@ -1,0 +1,40 @@
+name: Paquete descargable
+# En cada push a main: construye la app y publica ai-trader.zip (código + app ya construida, sin .env ni datos)
+# en la Release «ultima». Quien lo descarga solo necesita Python 3.12+: Instalar y Arrancar.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: paquete
+  cancel-in-progress: true
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Construir la app
+        working-directory: app
+        run: npm ci && npm run build
+      - name: Empaquetar
+        run: |
+          mkdir -p /tmp/out/ai-trader
+          git archive HEAD | tar -x -C /tmp/out/ai-trader
+          cp -r app/dist /tmp/out/ai-trader/app/dist
+          chmod +x /tmp/out/ai-trader/*.command /tmp/out/ai-trader/*.sh
+          cd /tmp/out && zip -qr ai-trader.zip ai-trader
+      - name: Publicar en la Release «ultima»
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ultima >/dev/null 2>&1 || gh release create ultima --title "Última versión" \
+            --notes "Descarga ai-trader.zip, descomprímelo y abre EMPEZAR_AQUI.md." --prerelease
+          gh release upload ultima /tmp/out/ai-trader.zip --clobber
+          gh release edit ultima --notes "Versión de ${GITHUB_SHA::7} ($(date -u +%Y-%m-%d)). Descarga ai-trader.zip, descomprímelo y abre EMPEZAR_AQUI.md."

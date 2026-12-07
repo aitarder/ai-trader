@@ -26,12 +26,12 @@ from typing import Any
 from core.config import load_config
 from core.contracts import DecisionRecord, Fill
 from engine_ai.client import (
-    AnthropicClient,
     BudgetedClient,
     ClaudeClient,
     LabConfig,
     LabUnavailableError,
     SpendLedger,
+    make_client,
 )
 from portfolio.ml_weights import trades_from_journal
 
@@ -236,7 +236,7 @@ def main(argv: Sequence[str] | None = None, *, client: ClaudeClient | None = Non
     journal = read_journal(path)
     now = datetime.now(UTC)
     try:
-        inner = client if client is not None else AnthropicClient(config)
+        inner = client if client is not None else make_client(config)
         budgeted = BudgetedClient(inner, config, SpendLedger.load(config.spend_path), now)
         if args.revisar:
             result = review(budgeted, config, journal.decisions, journal.fills, now)

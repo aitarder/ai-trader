@@ -180,7 +180,7 @@ export function Chat() {
         <span>
           {settings.demo
             ? "Demostración: respuestas fijas, sin Claude."
-            : `Responde Claude${avail.data?.modelo ? ` (${avail.data.modelo})` : ""} con los datos del motor.`}
+            : `Responde ${avail.data?.modelo ? `el modelo ${avail.data.modelo}` : "el modelo configurado"} con los datos del motor.`}
           {budget ? ` Gastado este mes: ${money(budget.gastado)} de ${money(budget.presupuesto)}.` : ""}
         </span>
         {messages.length ? (
@@ -194,7 +194,7 @@ export function Chat() {
 }
 
 /** Markdown mínimo y seguro (sin HTML): párrafos, listas con guion o número, **negrita**, *cursiva* y `código`. */
-function Markdown({ text }: { text: string }) {
+export function Markdown({ text }: { text: string }) {
   const blocks: ReactNode[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
   let list: { ordered: boolean; items: string[] } | null = null;

@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
-import { ago, dateTime } from "../lib/format";
-import type { BacktestJob, BacktestRequest } from "../lib/types";
+import { LineChart } from "../components/LineChart";
+import { ago, compactNumber, dateTime, money, num, pct, signedMoney } from "../lib/format";
+import type { BacktestJob, BacktestRequest, Curve, SavedRun, Stats } from "../lib/types";
+import { Markdown } from "./Chat";
 
 const STATE: Record<BacktestJob["estado"], { label: string; tone: string }> = {
   en_marcha: { label: "En marcha", tone: "accent" },
@@ -21,6 +23,7 @@ export function Backtests() {
   const current = list.find((j) => j.id === selected) ?? list[0] ?? null;
 
   return (
+    <>
     <div className="grid-main-side" style={{ gridTemplateColumns: "340px minmax(0, 1fr)" }}>
       <NewBacktest disabled={anyRunning} onStarted={(id) => { setSelected(id); jobs.refresh(); }} />
       <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
@@ -63,6 +66,120 @@ export function Backtests() {
         ) : null}
       </div>
     </div>
+    <SavedRuns />
+    <Reports />
+    </>
+  );
+}
+
+/** Backtests guardados en runs/: curva y números de cada uno. Sus velas y su Monte Carlo están en Gráficos y Monte Carlo. */
+function SavedRuns() {
+  const runs = useResource<{ backtests: SavedRun[] }>("/backtests/guardados", 30_000);
+  const list = runs.data?.backtests ?? [];
+  const [name, setName] = useState<string | null>(null);
+  const run = name ?? list[0]?.nombre ?? null;
+  const q = run ? `run=${encodeURIComponent(run)}` : null;
+  const curve = useResource<Curve>(q ? `/curva?${q}&puntos=1500` : null, 120_000);
+  const stats = useResource<Stats>(q ? `/estadisticas?${q}` : null, 120_000);
+  const pts = (curve.data?.puntos ?? []).map((p) => ({ t: new Date(p.at).getTime(), v: p.equity }));
+  const r = stats.data?.resumen;
+  const c = stats.data?.cuenta;
+  return (
+    <Card
+      title="Backtests guardados"
+      subtitle="Cada uno con su curva y sus números netos de costes. Sus velas y su Monte Carlo están en Gráficos y Monte Carlo."
+      actions={
+        list.length ? (
+          <select className="input" style={{ height: 30, width: 220 }} aria-label="Backtest" value={run ?? ""} onChange={(e) => setName(e.target.value)}>
+            {list.map((x) => (
+              <option key={x.nombre} value={x.nombre}>
+                {x.nombre} · {dateTime(x.fecha)}
+              </option>
+            ))}
+          </select>
+        ) : null
+      }
+    >
+      {runs.error && !runs.data ? (
+        <ErrorState error={runs.error} onRetry={runs.refresh} />
+      ) : !list.length ? (
+        <Empty icon="backtests" title="No hay backtests guardados">
+          Cada backtest que lances (aquí o con «python -m engine.backtest») se guarda en la carpeta runs/ y aparece aquí.
+        </Empty>
+      ) : (
+        <>
+          {r && c ? (
+            <div className="grid-tiles" style={{ marginBottom: 16 }}>
+              <div className="card tile">
+                <div className="tile-label">Rentabilidad</div>
+                <div className="tile-value">{pct(c.rentabilidad, 1, true)}</div>
+                <div className="tile-note">Caída máxima {pct(c.max_drawdown, 1)}</div>
+              </div>
+              <div className="card tile">
+                <div className="tile-label">Acierto</div>
+                <div className="tile-value">{pct(r.acierto, 1)}</div>
+                <div className="tile-note">{r.operaciones} operaciones cerradas</div>
+              </div>
+              <div className="card tile">
+                <div className="tile-label">Resultado neto</div>
+                <div className="tile-value">{signedMoney(r.resultado_neto)}</div>
+                <div className="tile-note">Tras {money(r.costes_totales)} de costes</div>
+              </div>
+              <div className="card tile">
+                <div className="tile-label">Sharpe</div>
+                <div className="tile-value">{num(c.sharpe, 2)}</div>
+                <div className="tile-note">Anualizado, sin deflactar</div>
+              </div>
+            </div>
+          ) : null}
+          {pts.length > 1 ? (
+            <LineChart points={pts} label="Equity" color="var(--series-1)" formatValue={(v) => money(v)} formatTick={(v) => compactNumber(v)} />
+          ) : curve.data ? (
+            <Empty title="Este backtest no tiene curva guardada" />
+          ) : null}
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** Informes de validación (walk-forward, CPCV, robustez) que deja validation/ en reports/. */
+function Reports() {
+  const list = useResource<{ informes: { nombre: string; fecha: string }[] }>("/informes", 60_000);
+  const items = list.data?.informes ?? [];
+  const [name, setName] = useState<string | null>(null);
+  const current = name ?? items[0]?.nombre ?? null;
+  const report = useResource<{ nombre: string; texto: string }>(current ? `/informes/${encodeURIComponent(current)}` : null);
+  return (
+    <Card
+      title="Informes de validación"
+      subtitle="Walk-forward, CPCV y robustez: si el sistema tiene ventaja real fuera de muestra"
+      actions={
+        items.length ? (
+          <select className="input" style={{ height: 30, width: 240 }} aria-label="Informe" value={current ?? ""} onChange={(e) => setName(e.target.value)}>
+            {items.map((x) => (
+              <option key={x.nombre} value={x.nombre}>
+                {x.nombre}
+              </option>
+            ))}
+          </select>
+        ) : null
+      }
+    >
+      {list.error && !list.data ? (
+        <ErrorState error={list.error} onRetry={list.refresh} />
+      ) : !items.length ? (
+        <Empty icon="table" title="Aún no hay informes">
+          Los genera la validación («python -m tools.validar_todo») en la carpeta reports/.
+        </Empty>
+      ) : report.data ? (
+        <div className="report">
+          <Markdown text={report.data.texto} />
+        </div>
+      ) : (
+        <Empty title="Cargando…" />
+      )}
+    </Card>
   );
 }
 

@@ -16,6 +16,7 @@ import type {
   Status,
   Strategy,
 } from "./types";
+import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
 // Modo demostración: respuestas FICTICIAS con la misma forma que la API, para enseñar la app sin motor.
 // La app lo dice en todas las pantallas mientras está activo. Nada de esto sale del ordenador.
@@ -354,7 +355,32 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   const route = `${method} ${url.pathname}`;
   const b = (body ?? {}) as Record<string, unknown>;
 
+  if (route.startsWith("GET /informes/")) {
+    const name = decodeURIComponent(url.pathname.slice("/informes/".length));
+    const rep = DEMO_REPORTS.find((r) => r.nombre === name);
+    if (!rep) throw new Error("No existe ese informe");
+    return rep as T;
+  }
+
   switch (route) {
+    case "GET /activos":
+      return demoAssets() as T;
+    case "GET /velas":
+      return demoCandles(url.searchParams.get("simbolo") ?? "SPY", now) as T;
+    case "GET /montecarlo":
+      return demoTradesMonteCarlo(Number(url.searchParams.get("futuras") ?? 100)) as T;
+    case "GET /montecarlo/activo":
+      return demoAssetMonteCarlo(
+        url.searchParams.get("simbolo") ?? "SPY",
+        Number(url.searchParams.get("horizonte") ?? 20),
+        Number(url.searchParams.get("stop") ?? 0.05),
+        url.searchParams.get("direccion") ?? "long",
+        now,
+      ) as T;
+    case "GET /backtests/guardados":
+      return demoRuns(now) as T;
+    case "GET /informes":
+      return { informes: DEMO_REPORTS.map((r) => ({ nombre: r.nombre, fecha: new Date(now - 86_400_000).toISOString() })) } as T;
     case "GET /estado":
       return status(now) as T;
     case "GET /posiciones": {

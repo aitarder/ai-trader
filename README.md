@@ -6,6 +6,7 @@ ventaja real después de costes.
 
 | Para… | Mira |
 | --- | --- |
+| **Descargarlo y usarlo (cualquiera)** | [`EMPEZAR_AQUI.md`](EMPEZAR_AQUI.md) |
 | **Empezar a trabajar (los dos)** | [`docs/EMPEZAR.md`](docs/EMPEZAR.md) |
 | Qué construye cada uno y en qué orden | [`docs/TAREAS.md`](docs/TAREAS.md) |
 | Cómo funciona el sistema (documento oficial) | [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md) · [PDF](docs/AI_Trader_arquitectura_del_sistema.pdf) |
