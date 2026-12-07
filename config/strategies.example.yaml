@@ -26,3 +26,11 @@ momentum_v1:
   bottom_fraction: 0.3   # 30 % peor del universo → SHORT
   min_universe: 3        # activos con datos suficientes (incluido el propio) para poder comparar
   full_universe: 10      # con este nº de activos la confianza llega a 0,5 (normal)
+
+tsmom_v1:
+  lookback_short: 21     # rentabilidad a ~1 mes (velas)
+  lookback_mid: 63       # ~3 meses
+  lookback_long: 252     # ~12 meses
+  vol_short: 20          # ventana de volatilidad reciente
+  vol_long: 252          # ventana de volatilidad de referencia
+  vol_ratio: 2.0         # si vol reciente > vol_ratio x vol larga, la confianza baja a 0,25
