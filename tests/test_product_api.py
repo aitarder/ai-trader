@@ -99,3 +99,21 @@ def test_backtest_en_segundo_plano(tmp_path: Path) -> None:
 def test_estrategias(tmp_path: Path) -> None:
     ids = [e["id"] for e in api(tmp_path).get("/estrategias").json()["estrategias"]]
     assert "trend_v1" in ids
+
+
+def test_curva_ordenada_y_reducida(tmp_path: Path) -> None:
+    from engine.journal import EquityPoint
+
+    j = JsonlJournal(tmp_path / "j.jsonl")
+    for i in range(50):
+        j.record_equity(EquityPoint(T0 + timedelta(days=i), 1000.0 + i, 500.0, 1000.0, 0.0, False), "paper")
+    j.close()
+    c = api(tmp_path)
+    body = c.get("/curva", params={"puntos": 10}).json()
+    pts = body["puntos"]
+    assert body["total"] == 50 and len(pts) == 10
+    assert pts[0]["equity"] == 1000.0 and pts[-1]["equity"] == 1049.0  # conserva el primero y el último
+    assert all(a["at"] < b["at"] for a, b in zip(pts, pts[1:], strict=False))
+    desde = (T0 + timedelta(days=45)).date().isoformat()
+    assert c.get("/curva", params={"desde": desde}).json()["total"] == 5
+    assert api(tmp_path / "vacio").get("/curva").json() == {"total": 0, "puntos": []}

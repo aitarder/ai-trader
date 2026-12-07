@@ -10,6 +10,8 @@ Rutas (JSON):
 - ``GET /estado``: cuenta (equity, cash, capital asignado, drawdown, P&L del día), kill-switch, modo, último paso.
 - ``GET /posiciones``: posiciones abiertas con su stop y órdenes pendientes.
 - ``GET /diario?tipo=decision|fill|note|equity&simbolo=SPY&limite=100``: lo más reciente primero.
+- ``GET /curva?desde=2026-01-01&puntos=600``: curva de equity y drawdown, de lo más antiguo a lo más reciente,
+  reducida a como mucho ``puntos`` (siempre conserva el primero y el último) para dibujarla en la app.
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
 - ``POST /backtests`` ``{"desde": "2015-01-01", "hasta": null, "simbolos": null, "capital": null}`` →
   ``GET /backtests/{id}``: lanza ``engine.backtest`` en otro proceso y devuelve su informe al terminar.
@@ -239,6 +241,31 @@ def _journal_entries(settings: ApiSettings) -> list[dict[str, Any]]:
     return entries
 
 
+def _equity_curve(settings: ApiSettings, since: date | None) -> list[dict[str, Any]]:
+    if not settings.journal_path.exists():
+        return []
+    points = sorted(read_journal(settings.journal_path).equity, key=lambda e: e.at)
+    return [
+        {
+            "at": e.at.isoformat(),
+            "equity": e.equity,
+            "cash": e.cash,
+            "capital_asignado": e.allocated_capital,
+            "drawdown": e.drawdown,
+        }
+        for e in points
+        if since is None or e.at.date() >= since
+    ]
+
+
+def _downsample(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Como mucho ``limit`` puntos repartidos por igual; siempre el primero y el último (la foto actual)."""
+    if len(rows) <= limit:
+        return rows
+    step = (len(rows) - 1) / (limit - 1)
+    return [rows[round(i * step)] for i in range(limit)]
+
+
 def _strategies() -> list[dict[str, Any]]:
     params = load_config("strategies")
     weights: dict[str, float] = {}
@@ -303,6 +330,11 @@ def create_app(settings: ApiSettings | None = None, runner: BacktestRunner | Non
             if (tipo is None or e["tipo"] == tipo) and (simbolo is None or e["simbolo"] == simbolo)
         ]
         return {"total": len(rows), "entradas": rows[:limit]}
+
+    @app.get("/curva", dependencies=deps)
+    def curva(desde: date | None = None, puntos: int = 600) -> dict[str, Any]:
+        rows = _equity_curve(settings, desde)
+        return {"total": len(rows), "puntos": _downsample(rows, max(2, min(puntos, 5000)))}
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:
