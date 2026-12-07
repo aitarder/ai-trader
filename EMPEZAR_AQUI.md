@@ -109,6 +109,10 @@ Descarga gratis (Yahoo, CCXT) ETF, índices y cripto. Después: *Backtests → L
 - **Error 10197 "No hay datos de mercado durante sesiones competidoras en directo"**: tienes la cuenta REAL abierta
   en otro sitio (TWS, web o la app del móvil) y IBKR no da datos a la paper. Cierra esa sesión, o sigue igual: el
   sistema usa entonces el último cierre del histórico.
+- **"descuadre de posiciones con IBKR … libro 0 vs IBKR 1000"**: la cuenta paper ya tenía acciones de antes que el
+  sistema no compró. Si no son suyas, ponlas en `.env` (`IBKR_IGNORAR=NVDA`) o arranca con
+  `python3 -m engine.live --bucle --ignorar NVDA`: el sistema no las toca ni cuentan en su capital. Si quieres que
+  las gestione él: `--adoptar-posiciones` (su coste sale del capital del sistema).
 - **Error 322 "ReqConfig" u "open orders request timed out"** al conectar: avisos de TWS sin importancia.
 - **El chat dice "no disponible"**: falta la clave en `.env`, o Ollama no está abierto (`ollama serve`).
 - **Mac dice que no puede abrir el archivo**: clic derecho → *Abrir* → *Abrir*.

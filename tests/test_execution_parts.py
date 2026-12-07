@@ -363,3 +363,13 @@ def test_sin_datos_en_vivo_usa_el_ultimo_cierre_del_historico(ib_client: tuple[I
 
     ib.reqHistoricalData = lambda contract, **kw: (_ for _ in ()).throw(TimeoutError())  # type: ignore[attr-defined]
     assert client.market_price(ContractSpec(SecType.STOCK, "AAPL", "USD", "SMART")) is None
+
+
+def test_ignorar_simbolos_desde_env_y_config() -> None:
+    from execution.settings import parse_symbols
+
+    s = IbkrSettings.load(
+        env={"IBKR_IGNORAR": "nvda, aapl"}, config={"ibkr": {"ignore_symbols": ["TSLA"]}}, root=Path("/nonexistent")
+    )
+    assert s.ignore_symbols == frozenset({"NVDA", "AAPL", "TSLA"})
+    assert parse_symbols("") == frozenset()

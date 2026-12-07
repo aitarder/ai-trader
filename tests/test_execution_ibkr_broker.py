@@ -833,3 +833,41 @@ def test_ejecucion_nuestra_sin_orden_en_el_libro() -> None:
     assert broker.fills(T1) == []
     report = broker.reconcile(T1)
     assert [(m.ledger_quantity, m.broker_quantity) for m in report.mismatches] == [(0.0, 10.0)]
+
+
+NVDA_C = ContractSpec(SecType.STOCK, "NVDA", "USD", "SMART")
+
+
+def test_posiciones_ajenas_ignoradas_no_entran_en_el_libro_ni_en_el_capital() -> None:
+    client = FakeIbkrClient()
+    client.manual_trade(NVDA_C, 1000, 180.0)  # ya estaban en la paper antes del sistema
+    broker, _ = make_broker(client, ignore_symbols=frozenset({"NVDA"}))
+    broker.connect(T0)
+    s = broker.state(T0)
+    assert s.positions == () and s.cash == 10_000.0 and s.equity == 10_000.0
+    buy_filled(broker, client)  # el sistema opera lo suyo con normalidad
+    assert [p.instrument.symbol for p in broker.state(T1).positions] == ["SPY"]
+    assert broker.halted_reason is None
+
+
+def test_sin_ignorar_una_posicion_ajena_para_el_arranque() -> None:
+    client = FakeIbkrClient()
+    client.manual_trade(NVDA_C, 1000, 180.0)
+    broker, _ = make_broker(client)
+    with pytest.raises(ReconciliationError, match="NVDA"):
+        broker.connect(T0)
+
+
+def test_no_se_puede_ignorar_un_activo_del_universo() -> None:
+    with pytest.raises(ValueError, match="universo"):
+        make_broker(universe=[SPY], ignore_symbols=frozenset({"SPY"}))
+
+
+def test_adoptar_descuenta_el_coste_del_cash_del_sistema() -> None:
+    client = FakeIbkrClient()
+    client.manual_trade(NVDA_C, 10, 180.0)
+    broker, _ = make_broker(client, on_startup_mismatch="adopt")
+    broker.connect(T0)
+    s = broker.state(T0)
+    assert s.cash == pytest.approx(10_000.0 - 1_800.0)
+    assert s.positions[0].quantity == 10

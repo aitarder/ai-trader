@@ -151,6 +151,11 @@ class IbkrBroker:
         self._sleep = sleep
         self._ledger = Ledger.load(self._settings.ledger_path)
         self._universe = {self._contract(i).key: i for i in universe}
+        clash = sorted({i.symbol.upper() for i in universe} & self._settings.ignore_symbols)
+        if clash:
+            raise ValueError(
+                f"ignore_symbols {clash} están en el universo del motor: el sistema los opera, no se ignoran"
+            )
         for pos in self._ledger.positions.values():
             pos.instrument = self._universe.get(pos.contract.key, pos.instrument)
         if self._ledger.cash is None:
@@ -819,10 +824,14 @@ class IbkrBroker:
     def _reconcile(self, now: datetime) -> ReconciliationReport:
         assert self._account is not None
         tol = self._settings.quantity_tolerance
+        ignored = self._settings.ignore_symbols
         broker = {
             p.contract.key: p
             for p in self._client.positions(self._account)
-            if p.account == self._account and abs(p.quantity) > tol
+            if p.account == self._account
+            and abs(p.quantity) > tol
+            # Ajenas por decisión humana (IBKR_IGNORAR / ignore_symbols): salvo que el libro ya la lleve como suya.
+            and not (p.contract.symbol.upper() in ignored and p.contract.key not in self._ledger.positions)
         }
         mismatches: list[PositionMismatch] = []
         for key in sorted(set(broker) | set(self._ledger.positions)):
