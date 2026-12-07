@@ -1,0 +1,234 @@
+import { useEffect, useState } from "react";
+import { Icon } from "../components/Icon";
+import { Card, Segmented, Switch, useToast } from "../components/ui";
+import { ApiError, apiRequest, useApiClient, type Resource } from "../lib/api";
+import { money } from "../lib/format";
+import { notificationsAllowed, notify } from "../lib/notify";
+import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
+import type { Mode, Status } from "../lib/types";
+
+const MODES: { value: Mode; label: string; text: string }[] = [
+  { value: "simulacion", label: "Simulación", text: "Opera en la cuenta paper de IBKR. Es lo único que el motor aplica hoy." },
+  { value: "semiautomatico", label: "Semiautomático", text: "Pedirá tu visto bueno antes de cada operación. Se guarda, pero aún no se aplica." },
+  { value: "automatico", label: "Automático", text: "Operará sin pedir confirmación. Se guarda, pero aún no se aplica." },
+];
+
+export function Ajustes({ status }: { status: Resource<Status> }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 820 }}>
+      <Connection status={status} />
+      <Capital status={status} />
+      <ModeCard status={status} />
+      <Preferences />
+      <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>
+        AI Trader 0.1 · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
+      </p>
+    </div>
+  );
+}
+
+function Connection({ status }: { status: Resource<Status> }) {
+  const { settings, update } = useSettings();
+  const [url, setUrl] = useState(settings.apiUrl);
+  const [token, setToken] = useState(settings.token);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dirty = url !== settings.apiUrl || token !== settings.token;
+
+  const probe = async () => {
+    setBusy(true);
+    setTest(null);
+    try {
+      const s = await apiRequest<Status>({ ...settings, apiUrl: url, token, demo: false }, "/estado");
+      setTest({ ok: true, text: s.motor ? "Conectado. El motor responde." : "Conectado. La API responde; el motor aún no ha dado ningún paso." });
+      return true;
+    } catch (e) {
+      setTest({ ok: false, text: e instanceof ApiError ? e.message : String(e) });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Conexión con el motor" subtitle="Dónde escucha la API local (python -m product_api)">
+      <form
+        style={{ display: "flex", flexDirection: "column", gap: 14 }}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          await probe();
+          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim() });
+          status.refresh();
+        }}
+      >
+        <div className="form-row">
+          <div className="field" style={{ flex: 2, minWidth: 220 }}>
+            <label htmlFor="api-url">Dirección</label>
+            <input id="api-url" className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} spellCheck={false} />
+          </div>
+          <div className="field" style={{ flex: 1, minWidth: 180 }}>
+            <label htmlFor="api-token">Token (opcional)</label>
+            <input id="api-token" className="input" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="API_TOKEN del .env" autoComplete="off" />
+          </div>
+        </div>
+        <div className="form-row" style={{ alignItems: "center" }}>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {dirty ? "Guardar y probar" : "Probar conexión"}
+          </button>
+          {url !== DEFAULT_API_URL ? (
+            <button type="button" className="btn ghost" onClick={() => setUrl(DEFAULT_API_URL)}>Usar la de por defecto</button>
+          ) : null}
+          {test ? (
+            <span className={`pill ${test.ok ? "good" : "bad"}`}>
+              <Icon name={test.ok ? "check" : "x"} size={12} /> {test.text}
+            </span>
+          ) : null}
+        </div>
+      </form>
+      <div className="settings-row" style={{ margin: "18px -20px -20px", borderTop: "1px solid var(--hairline)" }}>
+        <div className="text">
+          <strong>Modo demostración</strong>
+          <span>Datos ficticios para enseñar la app sin motor. Nada se manda a ningún sitio.</span>
+        </div>
+        <Switch label="Modo demostración" checked={settings.demo} onChange={(demo) => update({ demo })} />
+      </div>
+    </Card>
+  );
+}
+
+function Capital({ status }: { status: Resource<Status> }) {
+  const api = useApiClient();
+  const toast = useToast();
+  const current = status.data?.motor?.allocated_capital ?? null;
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (current !== null && value === "") setValue(String(current));
+  }, [current, value]);
+
+  const n = Number(value);
+  const valid = value.trim() !== "" && Number.isFinite(n) && n > 0;
+
+  return (
+    <Card title="Capital asignado" subtitle="Todos los tamaños se calculan sobre esta cifra, nunca sobre el saldo total de la cuenta">
+      <form
+        className="form-row"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!valid) return;
+          setBusy(true);
+          setError(null);
+          try {
+            await api("/capital", { method: "PUT", body: { valor: n } });
+            toast(`Capital de ${money(n, "USD", 0)} enviado: el motor lo aplica en segundos`);
+            status.refresh();
+          } catch (err) {
+            setError(err instanceof ApiError ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="field" style={{ width: 220 }}>
+          <label htmlFor="capital">USD</label>
+          <input id="capital" className="input" type="number" min={1} step="any" value={value} onChange={(e) => setValue(e.target.value)} disabled={current === null} />
+        </div>
+        <button type="submit" className="btn primary" disabled={!valid || busy || n === current}>Aplicar</button>
+        <span className="muted" style={{ fontSize: 12.5, alignSelf: "center" }}>
+          {current === null ? "Disponible cuando el motor esté conectado." : `Ahora: ${money(current, "USD", 0)}`}
+        </span>
+      </form>
+      {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5, marginTop: 8 }}>{error}</div> : null}
+    </Card>
+  );
+}
+
+function ModeCard({ status }: { status: Resource<Status> }) {
+  const api = useApiClient();
+  const toast = useToast();
+  const mode = status.data?.modo ?? null;
+  const [error, setError] = useState<string | null>(null);
+  const text = MODES.find((m) => m.value === mode)?.text;
+
+  return (
+    <Card title="Modo de operación" subtitle="Hoy el motor opera solo en simulación (cuenta paper); los otros modos se preparan aquí">
+      {mode === null ? (
+        <span className="muted">Disponible cuando la API esté conectada.</span>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start" }}>
+          <Segmented
+            label="Modo"
+            value={mode}
+            options={MODES}
+            onChange={async (m) => {
+              setError(null);
+              try {
+                await api("/modo", { method: "PUT", body: { modo: m } });
+                toast(m === "simulacion" ? "Modo simulación" : "Guardado. El motor sigue en simulación hasta que este modo exista.");
+                status.refresh();
+              } catch (err) {
+                setError(err instanceof ApiError ? err.message : String(err));
+              }
+            }}
+          />
+          {text ? (
+            <span className={`pill ${status.data?.modo_aplicado ? "accent" : "warn"}`} style={{ height: "auto", padding: "4px 10px", whiteSpace: "normal" }}>
+              {text}
+            </span>
+          ) : null}
+          {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5 }}>{error}</div> : null}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Preferences() {
+  const { settings, update } = useSettings();
+  const toast = useToast();
+  return (
+    <Card title="Preferencias" flush>
+      <div className="settings-row">
+        <div className="text">
+          <strong>Notificaciones</strong>
+          <span>Avisa si salta el kill-switch, si hay una operación nueva o si se pierde la conexión.</span>
+        </div>
+        <button
+          className="btn small ghost"
+          onClick={async () => {
+            if (await notificationsAllowed(true)) void notify("AI Trader", "Las notificaciones funcionan.");
+            else toast("El sistema no permite notificaciones a la app: actívalas en los ajustes del ordenador.");
+          }}
+        >
+          <Icon name="bell" size={13} /> Probar
+        </button>
+        <Switch
+          label="Notificaciones"
+          checked={settings.notifications}
+          onChange={async (on) => {
+            update({ notifications: on });
+            if (on && !(await notificationsAllowed(true))) toast("Permite las notificaciones en los ajustes del ordenador.");
+          }}
+        />
+      </div>
+      <div className="settings-row">
+        <div className="text">
+          <strong>Apariencia</strong>
+          <span>Claro, oscuro o el que use el ordenador.</span>
+        </div>
+        <Segmented<Theme>
+          label="Apariencia"
+          value={settings.theme}
+          onChange={(theme) => update({ theme })}
+          options={[
+            { value: "sistema", label: "Sistema" },
+            { value: "claro", label: "Claro" },
+            { value: "oscuro", label: "Oscuro" },
+          ]}
+        />
+      </div>
+    </Card>
+  );
+}

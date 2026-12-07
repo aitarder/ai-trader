@@ -1,0 +1,219 @@
+import { useMemo, useState } from "react";
+import { Icon } from "../components/Icon";
+import { LineChart, type Point } from "../components/LineChart";
+import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
+import { useResource, type Resource } from "../lib/api";
+import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
+import { useSettings } from "../lib/settings";
+import type { Curve, Journal, Status } from "../lib/types";
+import { entrySummary } from "./Diario";
+
+type Range = "1s" | "1m" | "3m" | "1a" | "todo";
+
+const RANGES: { value: Range; label: string; days: number | null }[] = [
+  { value: "1s", label: "1S", days: 7 },
+  { value: "1m", label: "1M", days: 30 },
+  { value: "3m", label: "3M", days: 91 },
+  { value: "1a", label: "1A", days: 365 },
+  { value: "todo", label: "Todo", days: null },
+];
+
+export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "diario" | "posiciones") => void }) {
+  const { settings } = useSettings();
+  const [range, setRange] = useState<Range>("3m");
+  const [table, setTable] = useState(false);
+
+  const since = useMemo(() => {
+    const days = RANGES.find((r) => r.value === range)?.days;
+    if (!days) return null;
+    return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  }, [range]);
+  const curve = useResource<Curve>(`/curva?puntos=600${since ? `&desde=${since}` : ""}`, 30_000);
+  const recent = useResource<Journal>("/diario?tipo=decision,fill,note&limite=7", 15_000);
+
+  const motor = status.data?.motor ?? null;
+  if (status.error && !status.data) return <Card><ErrorState error={status.error} onRetry={status.refresh} /></Card>;
+  if (!status.data) return <Card><Empty title="Cargando…" /></Card>;
+  if (!motor) {
+    return (
+      <Card>
+        <Empty icon="play" title="El motor aún no ha dado ningún paso">
+          La API está conectada, pero no hay foto del motor. Arráncalo con «python -m engine.live --bucle» en el
+          ordenador del motor; en cuanto dé su primer paso aparecerá aquí la cuenta.
+        </Empty>
+      </Card>
+    );
+  }
+
+  const totalReturn = motor.allocated_capital > 0 ? motor.equity / motor.allocated_capital - 1 : 0;
+  const dayPct = motor.day_start_equity > 0 ? motor.daily_pnl / motor.day_start_equity : 0;
+  const pts: Point[] = (curve.data?.puntos ?? []).map((p) => ({ t: new Date(p.at).getTime(), v: p.equity }));
+  const dd: Point[] = (curve.data?.puntos ?? []).map((p) => ({ t: new Date(p.at).getTime(), v: -p.drawdown }));
+  const demoNote = settings.demo ? " · datos ficticios" : "";
+  const activity = recent.data?.entradas ?? [];
+
+  return (
+    <>
+      <section className="card hero">
+        <div>
+          <div className="hero-label">Valor de la cuenta</div>
+          <div className="hero-value">{money(motor.equity)}</div>
+          <div className="hero-sub">
+            <span>
+              <Delta value={motor.daily_pnl}>
+                {signedMoney(motor.daily_pnl)} ({pct(dayPct, 2, true)})
+              </Delta>{" "}
+              hoy
+            </span>
+            <span>
+              <Delta value={totalReturn}>{pct(totalReturn, 2, true)}</Delta> sobre el capital asignado
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <div className="grid-tiles">
+        <Tile label="Capital asignado" value={money(motor.allocated_capital, "USD", 0)} note="Base de todos los tamaños" />
+        <Tile label="Efectivo" value={money(motor.cash)} note={`${pct(motor.equity > 0 ? motor.cash / motor.equity : 0, 0)} de la cuenta`} />
+        <Tile
+          label="Caída desde el máximo"
+          value={pct(motor.drawdown === 0 ? 0 : -motor.drawdown, 1)}
+          note={`Máximo: ${money(motor.peak_equity, "USD", 0)}`}
+        />
+        <Tile
+          label="Posiciones abiertas"
+          value={String(motor.positions.length)}
+          note={motor.pending_orders.length ? `${motor.pending_orders.length} orden(es) para la próxima vela` : "Sin órdenes pendientes"}
+          onClick={() => goTo("posiciones")}
+        />
+      </div>
+
+      <div className="grid-main-side">
+        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
+          <Card
+            title="Evolución de la cuenta"
+            subtitle={`Equity tras costes, en USD${demoNote}`}
+            actions={
+              <>
+                <Segmented label="Periodo" value={range} options={RANGES} onChange={setRange} />
+                <button className="btn small ghost" onClick={() => setTable(!table)} aria-pressed={table} title={table ? "Ver gráfico" : "Ver tabla"}>
+                  <Icon name={table ? "chart" : "table"} size={14} />
+                </button>
+              </>
+            }
+          >
+            <div className={curve.loading && curve.data ? "loading" : ""}>
+              {curve.error && !curve.data ? (
+                <ErrorState error={curve.error} onRetry={curve.refresh} />
+              ) : pts.length < 2 ? (
+                <Empty icon="chart" title="Aún no hay curva">
+                  Aparece cuando el motor lleve al menos dos pasos en este periodo.
+                </Empty>
+              ) : table ? (
+                <CurveTable points={curve.data?.puntos ?? []} />
+              ) : (
+                <LineChart
+                  points={pts}
+                  label="Equity"
+                  color="var(--series-1)"
+                  formatValue={(v) => money(v)}
+                  formatTick={(v) => compactNumber(v)}
+                  reference={{ value: motor.allocated_capital, label: "Capital asignado" }}
+                />
+              )}
+            </div>
+          </Card>
+
+          {pts.length >= 2 && !table ? (
+            <Card title="Caída desde el máximo" subtitle={`Drawdown: cuánto se ha bajado desde el mejor momento${demoNote}`}>
+              <LineChart
+                points={dd}
+                label="Drawdown"
+                color="var(--series-2)"
+                height={150}
+                baseline="zero"
+                formatValue={(v) => pct(v, 2)}
+                formatTick={(v) => pct(v, 0)}
+              />
+            </Card>
+          ) : null}
+        </div>
+
+        <Card
+          title="Actividad reciente"
+          actions={
+            <button className="btn small ghost" onClick={() => goTo("diario")}>
+              Ver diario <Icon name="chevron" size={12} />
+            </button>
+          }
+          flush
+        >
+          {activity.length === 0 ? (
+            <Empty icon="diario" title="Sin actividad todavía" />
+          ) : (
+            <div className="list">
+              {activity.map((e, i) => {
+                const s = entrySummary(e);
+                return (
+                  <div className="list-item" key={`${e.at}-${i}`} style={{ alignItems: "flex-start" }}>
+                    <span className={`pill ${s.tone}`} style={{ marginTop: 1 }}>{s.kind}</span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="entry-title wrap">{s.title}</div>
+                      <div className="muted" style={{ fontSize: 12 }}>{dateTime(e.at)}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+function Tile({ label, value, note, onClick }: { label: string; value: string; note?: string; onClick?: () => void }) {
+  const body = (
+    <>
+      <div className="tile-label">{label}</div>
+      <div className="tile-value">{value}</div>
+      {note ? <div className="tile-note">{note}</div> : null}
+    </>
+  );
+  if (onClick) {
+    return (
+      <button className="card tile" onClick={onClick} style={{ border: 0, textAlign: "left", cursor: "pointer", font: "inherit", color: "inherit" }}>
+        {body}
+      </button>
+    );
+  }
+  return <div className="card tile">{body}</div>;
+}
+
+function CurveTable({ points }: { points: Curve["puntos"] }) {
+  const rows = [...points].reverse().slice(0, 200);
+  return (
+    <div style={{ maxHeight: 300, overflow: "auto", margin: "0 -20px" }}>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Fecha</th>
+            <th className="num">Equity</th>
+            <th className="num">Efectivo</th>
+            <th className="num">Drawdown</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((p) => (
+            <tr key={p.at}>
+              <td>{dateLong(p.at)}</td>
+              <td className="num">{money(p.equity)}</td>
+              <td className="num">{money(p.cash)}</td>
+              <td className="num">{pct(p.drawdown === 0 ? 0 : -p.drawdown, 2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

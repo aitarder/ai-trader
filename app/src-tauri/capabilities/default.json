@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos de la ventana principal: lo básico y notificaciones. Nada de archivos ni comandos del sistema.",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}

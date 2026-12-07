@@ -60,6 +60,8 @@ def test_diario_filtrado_y_mas_reciente_primero(tmp_path: Path) -> None:
     assert body["total"] == 3 and len(body["entradas"]) == 2
     assert body["entradas"][0]["at"] > body["entradas"][1]["at"]
     assert c.get("/diario", params={"tipo": "otro"}).status_code == 422
+    assert c.get("/diario", params={"tipo": "decision,note"}).json()["total"] == 4
+    assert c.get("/diario", params={"tipo": "note,otro"}).status_code == 422
 
 
 def test_modo_se_guarda_y_dice_si_se_aplica(tmp_path: Path) -> None:

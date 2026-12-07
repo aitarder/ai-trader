@@ -9,7 +9,8 @@ Rutas (JSON):
 
 - ``GET /estado``: cuenta (equity, cash, capital asignado, drawdown, P&L del día), kill-switch, modo, último paso.
 - ``GET /posiciones``: posiciones abiertas con su stop y órdenes pendientes.
-- ``GET /diario?tipo=decision|fill|note|equity&simbolo=SPY&limite=100``: lo más reciente primero.
+- ``GET /diario?tipo=decision|fill|note|equity&simbolo=SPY&limite=100``: lo más reciente primero; ``tipo`` admite
+  varios separados por comas (``tipo=decision,fill,note`` = todo menos la equity).
 - ``GET /curva?desde=2026-01-01&puntos=600``: curva de equity y drawdown, de lo más antiguo a lo más reciente,
   reducida a como mucho ``puntos`` (siempre conserva el primero y el último) para dibujarla en la app.
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
@@ -321,13 +322,14 @@ def create_app(settings: ApiSettings | None = None, runner: BacktestRunner | Non
 
     @app.get("/diario", dependencies=deps)
     def diario(tipo: str | None = None, simbolo: str | None = None, limite: int = 100) -> dict[str, Any]:
-        if tipo is not None and tipo not in ("decision", "fill", "note", "equity"):
-            raise HTTPException(422, "tipo debe ser decision, fill, note o equity")
+        kinds = None if tipo is None else {t.strip() for t in tipo.split(",") if t.strip()}
+        if kinds is not None and (not kinds or not kinds <= {"decision", "fill", "note", "equity"}):
+            raise HTTPException(422, "tipo debe ser decision, fill, note o equity (o varios separados por comas)")
         limit = max(1, min(limite, 1000))
         rows = [
             e
             for e in _journal_entries(settings)
-            if (tipo is None or e["tipo"] == tipo) and (simbolo is None or e["simbolo"] == simbolo)
+            if (kinds is None or e["tipo"] in kinds) and (simbolo is None or e["simbolo"] == simbolo)
         ]
         return {"total": len(rows), "entradas": rows[:limit]}
 
