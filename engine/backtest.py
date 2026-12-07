@@ -1,13 +1,16 @@
 """Backtest completo con el mismo motor que opera en paper/real.
 
 Uso: ``python -m engine.backtest --desde 2015-01-01 [--hasta 2024-12-31] [--simbolos SPY QQQ ...]
-[--capital 10000] [--salida runs/mi_prueba]``
+[--capital 10000] [--acciones acciones.csv] [--salida runs/mi_prueba]``
 
 - Datos: almacén Parquet de ``data/`` (``config/data``: ``store_path``). Velas anteriores a ``--desde`` se usan
   solo como historia (calentamiento de indicadores); las decisiones empiezan en ``--desde``.
 - Reloj: cada instante en que se publica una vela nueva de algún activo (``available_at``), en orden.
+- Acciones corporativas (C3): CSV de ``--acciones`` o ``corporate_actions_path`` de ``config/data``. Estrategias y
+  director ven precios ajustados point-in-time; el simulador ejecuta a precios reales y ajusta posiciones.
 - Piezas reales: estrategias ★ (C2), ``VotingDirector`` (S2), ``RiskEngine`` + ``CostModel`` + ``KillSwitch`` (S1)
-  y ``SimBroker`` (S3), todas leyendo del mismo ``GuardedReader``.
+  y ``SimBroker`` (S3). Estrategias y director leen del mismo ``GuardedReader`` (ajustado si hay acciones
+  corporativas); el ``SimBroker``, de otro también vigilado pero sin ajustar (precios reales).
 - Salida (``--salida``, por defecto ``runs/backtest-<fecha>``): ``journal.jsonl`` (diario completo),
   ``equity.csv`` (curva diaria), ``engine_state.json`` (estado final; nunca el del modo paper/live).
 
@@ -31,6 +34,7 @@ from backtest_and_sim.sim_broker import SimBroker
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
 from core.interfaces import BarReader, CostEstimator
 from data.config import load_data_config
+from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions, load_actions_csv
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 from engine.clock import GuardedReader
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
@@ -44,6 +48,8 @@ from strategies.base_strategy import BaseStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
 from strategies.trend import TrendStrategy
+from validation.config import load_validation_settings
+from validation.report import build_report
 
 
 def default_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
@@ -86,6 +92,11 @@ class PreloadedReader:
     """
 
     def __init__(self, inner: BarReader, universe: Sequence[Instrument], end: datetime) -> None:
+        if getattr(inner, "adjusted", False) is True:
+            # Precargar un lector AJUSTADO a ``end`` fijaría los ajustes conocidos al final del backtest: cada día
+            # vería splits y dividendos futuros (look-ahead). Se precarga el lector sin ajustar y se ajusta encima
+            # con ``data.corporate_actions.AdjustedReader``.
+            raise ValueError("PreloadedReader necesita un lector SIN ajustar (ajusta encima con AdjustedReader)")
         self._inner = inner
         self._end = end
         self._bars: dict[Instrument, list[Bar]] = {}
@@ -130,11 +141,16 @@ def run_backtest(
     output_dir: Path | None = None,
     config: EngineConfig | None = None,
     broker_reader: BarReader | None = None,
+    actions: CorporateActionSource | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
-    ``base_reader``: lo que ven estrategias y director (ajustado por splits/dividendos cuando exista C3).
+    ``base_reader``: velas SIN ajustar del almacén; es lo que ven estrategias y director (ajustado encima si hay
+    ``actions``).
     ``broker_reader``: precios reales para ejecutar y valorar (sin ajustar); por defecto, ``base_reader``.
+    ``actions`` (C3): splits y dividendos. Con ellos, ``base_reader`` debe ir SIN ajustar: estrategias y director
+    leen precios ajustados point-in-time (cada paso, con lo conocido en ese paso) y el simulador ejecuta a precios
+    reales y aplica splits y dividendos a las posiciones.
     """
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("start y end deben llevar zona horaria")
@@ -150,20 +166,28 @@ def run_backtest(
         state_path=output_dir / "engine_state.json" if output_dir else None,
     )
 
-    reader = GuardedReader(PreloadedReader(base_reader, universe, end))
-    exec_reader = GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
+    raw = PreloadedReader(base_reader, universe, end)
+    if actions is not None:
+        reader = GuardedReader(AdjustedReader(raw, actions))
+        exec_raw = PreloadedReader(broker_reader, universe, end) if broker_reader is not None else raw
+        exec_reader = GuardedReader(exec_raw)
+    else:
+        reader = GuardedReader(raw)
+        exec_reader = (
+            GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
+        )
     kill_switch = KillSwitch()
     memory = MemoryJournal()
     disk = JsonlJournal(output_dir / "journal.jsonl", durable=False) if output_dir else None
     if disk is not None and disk.path.exists():
         raise FileExistsError(f"{disk.path} ya existe: usa otra carpeta de salida")
     journal = _Tee(memory, disk)
-    broker = SimBroker(exec_reader, costs, initial_cash=capital)
+    broker = SimBroker(exec_reader, costs, initial_cash=capital, actions=actions)
     engine = Engine(
         reader=reader,
         universe=universe,
         strategies=default_strategies(reader, universe),
-        director=VotingDirector(reader, costs),
+        director=VotingDirector(reader, costs, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch),
         broker=broker,
         journal=journal,
@@ -227,15 +251,19 @@ class _Tee:
 
 
 def summary(result: BacktestResult) -> str:
-    """Resumen legible. PROVISIONAL: el informe oficial (Sharpe, Sortino, walk-forward, aprobado/rechazado) es
-    el ``ValidationReport`` de ``validation/`` (bloque C4) y se mostrará aquí en cuanto esté en ``main``."""
+    """Resumen legible del backtest (equity, drawdown, ejecuciones, costes). No es una validación: el informe
+    oficial (aprobado/rechazado) es el de ``validation_summary``."""
     final = result.daily_equity[-1][1] if result.daily_equity else result.initial_equity
     peak, max_dd = result.initial_equity, 0.0
     for _, eq in result.daily_equity:
         peak = max(peak, eq)
         max_dd = max(max_dd, 1 - eq / peak)
-    years = max((result.end - result.start).days / 365.25, 1e-9)
-    cagr = (final / result.initial_equity) ** (1 / years) - 1 if final > 0 else -1.0
+    # En segundos, no en días: un periodo de menos de 24 h daba 0 días y la potencia desbordaba (OverflowError).
+    years = max((result.end - result.start).total_seconds() / (365.25 * 86_400), 1e-9)
+    try:
+        cagr = (final / result.initial_equity) ** (1 / years) - 1 if final > 0 else -1.0
+    except OverflowError:
+        cagr = math.inf  # periodo demasiado corto para anualizar: se muestra solo la equity final
     costs = sum(f.costs for f in result.fills)
     counts: dict[str, int] = {}
     for d in result.decisions:
@@ -258,11 +286,26 @@ def summary(result: BacktestResult) -> str:
         f"Costes pagados: {costs:,.2f}",
         "Decisiones: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
         f"Kill-switch al final: {'ACTIVO' if result.kill_switch_active else 'inactivo'}",
-        "Informe de validation/ (C4): pendiente de que esté en main; este resumen no es una validación.",
     ]
     if result.output_dir is not None:
         lines.append(f"Diario y curva en: {result.output_dir}")
     return "\n".join(lines)
+
+
+def validation_summary(result: BacktestResult, universe: Sequence[Instrument]) -> str:
+    """Informe de ``validation/`` (C4) sobre la curva diaria y las ejecuciones del backtest. Un solo backtest no
+    es un walk-forward, así que suspende si la configuración de ``validation/`` lo exige (es lo correcto)."""
+    settings = load_validation_settings()
+    try:
+        report = build_report(
+            result.daily_equity,
+            result.fills,
+            periods_per_year=settings.periods_per_year_for(i.asset_class for i in universe),
+            thresholds=settings.thresholds,
+        )
+    except ValueError as exc:  # p. ej. curva demasiado corta para calcular métricas
+        return f"Informe de validation/: no se puede calcular ({exc})"
+    return report.summary()
 
 
 def suspicious_jumps(
@@ -270,8 +313,8 @@ def suspicious_jumps(
 ) -> list[str]:
     """Saltos de cierre a cierre por encima de ``max_abs_return`` (``config/data``: ``cleaning``).
 
-    Mientras no exista C3 (ajustes corporativos) los precios no están ajustados: un split parece un desplome,
-    dispara stops y kill-switch y el resultado del backtest no vale. Se avisa para que nadie se lo crea.
+    Un split sin su acción corporativa (C3) parece un desplome, dispara stops y kill-switch y el resultado del
+    backtest no vale. Pásale un lector ajustado para que solo salgan los saltos que ninguna acción explica.
     """
     found: list[str] = []
     for instrument in universe:
@@ -294,7 +337,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--capital", type=float, default=None, help="capital asignado (por defecto, risk_limits)")
     parser.add_argument("--salida", type=Path, default=None, help="carpeta de resultados")
     parser.add_argument("--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data)")
+    parser.add_argument(
+        "--acciones",
+        type=Path,
+        default=None,
+        help="CSV de splits y dividendos (por defecto, corporate_actions_path de config/data si existe)",
+    )
     args = parser.parse_args(argv)
+    # Errores del usuario: mensaje claro (sin traceback) y antes de crear la carpeta de salida.
+    if args.hasta is not None and args.hasta < args.desde:
+        print("--hasta no puede ser anterior a --desde", file=sys.stderr)
+        return 2
+    if args.capital is not None and not (math.isfinite(args.capital) and args.capital > 0):
+        print("--capital debe ser un número positivo", file=sys.stderr)
+        return 2
 
     data_config = load_data_config()
     store_path = args.store or data_config.store_path
@@ -311,31 +367,58 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"El almacén {store_path} está vacío: descarga datos con data/ primero.", file=sys.stderr)
         return 2
 
-    # PENDIENTE C3: estrategias con PointInTimeReader(store, adjusted=True) y broker con el lector sin ajustar.
+    # C3: estrategias y director con precios ajustados point-in-time; simulador con precios reales.
+    actions_path = args.acciones or data_config.corporate_actions_path
+    if args.acciones is not None and not args.acciones.exists():
+        print(f"No existe el archivo de acciones corporativas {args.acciones}", file=sys.stderr)
+        return 2
+    if actions_path is not None and actions_path.exists():
+        try:
+            actions: MemoryCorporateActions = load_actions_csv(
+                actions_path, store.instruments(), sessions=data_config.sessions
+            )
+        except ValueError as exc:
+            print(f"Acciones corporativas no válidas: {exc}", file=sys.stderr)
+            return 2
+        print(f"Acciones corporativas: {actions_path}", file=sys.stderr)
+    else:
+        actions = MemoryCorporateActions()
+        print(
+            f"AVISO: no hay archivo de acciones corporativas ({actions_path}): los precios NO se ajustan por splits "
+            "ni dividendos; con acciones que hayan tenido splits el backtest no es fiable.",
+            file=sys.stderr,
+        )
     reader = PointInTimeReader(store)
     end = args.hasta.replace(hour=23, minute=59, second=59) if args.hasta else datetime.now(UTC)
     limits = load_risk_limits()
-    capital = args.capital if args.capital is not None else limits.allocated_capital
-    jumps = suspicious_jumps(reader, instruments, end, data_config.max_abs_return)
+    engine_capital = EngineConfig.from_config().allocated_capital  # config/engine; None = el de risk_limits
+    capital = args.capital or engine_capital or limits.allocated_capital
+    # Solo para avisar (no decide nada): saltos que siguen ahí con todo lo conocido al final.
+    jumps = suspicious_jumps(AdjustedReader(reader, actions), instruments, end, data_config.max_abs_return)
     if jumps:
         print(
-            "AVISO: saltos sospechosos (¿splits sin ajustar? falta el bloque C3); el resultado NO es fiable: "
-            + ", ".join(jumps[:20])
-            + (" ..." if len(jumps) > 20 else ""),
+            "AVISO: saltos sospechosos sin acción corporativa que los explique (¿falta un split en el CSV?); "
+            "el resultado NO es fiable: " + ", ".join(jumps[:20]) + (" ..." if len(jumps) > 20 else ""),
             file=sys.stderr,
         )
     out = args.salida or Path("runs") / f"backtest-{datetime.now(UTC):%Y%m%d-%H%M%S}"
     out.mkdir(parents=True, exist_ok=True)
-    result = run_backtest(
-        base_reader=reader,
-        universe=instruments,
-        start=args.desde,
-        end=end,
-        capital=capital,
-        limits=limits,
-        output_dir=out,
-    )
+    try:
+        result = run_backtest(
+            base_reader=reader,
+            universe=instruments,
+            start=args.desde,
+            end=end,
+            capital=capital,
+            limits=limits,
+            output_dir=out,
+            actions=actions,
+        )
+    except ValueError as exc:  # p. ej. ninguna vela entre --desde y --hasta
+        print(f"No se pudo lanzar el backtest: {exc}", file=sys.stderr)
+        return 2
     print(summary(result))
+    print(validation_summary(result, instruments))
     return 0
 
 

@@ -75,6 +75,7 @@ class Ledger:
     peak_equity: float | None = None
     day_start_equity: float | None = None
     day: str | None = None  # día UTC (ISO) de day_start_equity
+    last_equity: float | None = None  # equity del último state: será la de inicio del día siguiente
     last_state_at: datetime | None = None
     order_seq: int = 0
     positions: dict[str, LedgerPosition] = field(default_factory=dict)
@@ -141,6 +142,7 @@ class Ledger:
             "peak_equity": self.peak_equity,
             "day_start_equity": self.day_start_equity,
             "day": self.day,
+            "last_equity": self.last_equity,
             "last_state_at": _dt_out(self.last_state_at),
             "order_seq": self.order_seq,
             "positions": {
@@ -205,6 +207,7 @@ class Ledger:
             peak_equity=data.get("peak_equity"),
             day_start_equity=data.get("day_start_equity"),
             day=data.get("day"),
+            last_equity=data.get("last_equity"),
             last_state_at=_dt_in_opt(data.get("last_state_at")),
             order_seq=int(data.get("order_seq", 0)),
         )

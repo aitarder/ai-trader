@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.contracts import Direction, Position, RiskDecision
+from core.contracts import AssetClass, Direction, Instrument, PortfolioState, Position, RiskDecision
 from core.interfaces import RiskGate
 from risk.costs import CostModel
 from risk.kill_switch import KillSwitch
@@ -192,6 +192,16 @@ def test_drawdown_activates_kill_switch_until_a_person_resets_it() -> None:
     assert gate.evaluate(proposal(), state(), 100.0, NOW).decision is RiskDecision.APPROVE
 
 
+def test_check_state_activates_kill_switch_without_a_proposal() -> None:
+    gate = engine()
+    gate.check_state(state(equity=9_500, peak=10_000, day_start=9_500), NOW)  # 5 %: nada
+    assert not gate.kill_switch.active
+    gate.check_state(state(equity=9_000, peak=10_000, day_start=9_000), NOW)  # 10 %: en el límite
+    assert gate.kill_switch.active and "drawdown" in gate.kill_switch.reason
+    with pytest.raises(ValueError):
+        gate.check_state(state(), NOW.replace(tzinfo=None))
+
+
 # ------------------------------------------------------------------ costes y determinismo
 
 
@@ -213,3 +223,97 @@ def test_deterministic() -> None:
 def test_invalid_price_raises() -> None:
     with pytest.raises(ValueError):
         engine().evaluate(proposal(), state(), 0.0, NOW)
+
+
+# ------------------------------------------------------------------ sin apalancamiento (cash)
+
+
+def _with_cash(cash: float, *positions: Position, equity: float = 9_100) -> PortfolioState:
+    return PortfolioState(NOW, 10_000, cash, equity, 10_000, equity, tuple(positions))
+
+
+def test_tras_perdidas_no_se_compra_a_credito() -> None:
+    # Equity 9 100 < capital 10 000: los topes sobre el capital dejarían 5 × 2 000 = 10 000 en posiciones.
+    held = tuple(Position(Instrument(f"S{k}", AssetClass.STOCK), 20, 100.0, 100.0) for k in range(4))
+    st = _with_cash(1_100, *held)
+    verdict = engine(risk_per_trade=0.05).evaluate(proposal(AAPL, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert verdict.decision is RiskDecision.REDUCE
+    assert verdict.approved_quantity == 11  # solo lo que paga el cash (antes: 20, cash final −900)
+    assert verdict.checks["gross_exposure"]
+    assert any("efectivo" in r for r in verdict.reasons)
+
+
+def test_la_compra_y_sus_costes_caben_en_el_cash() -> None:
+    risk = RiskEngine(limits(risk_per_trade=0.05), CostModel.from_dict({"stock": {"commission_min": 5.0}}))
+    verdict = risk.evaluate(proposal(AAPL, fraction=0.05, stop=0.01), _with_cash(1_000), 100.0, NOW)
+    assert verdict.approved_quantity == 9  # 10 × 100 + 5 de comisión no cabe en 1 000
+    assert verdict.approved_quantity * 100 + verdict.estimated_costs <= 1_000
+
+
+def test_sin_cash_se_bloquea_la_compra() -> None:
+    verdict = engine().evaluate(proposal(AAPL), _with_cash(-50), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert verdict.checks["gross_exposure"]
+
+
+def test_los_cierres_no_dependen_del_cash() -> None:
+    held = Position(AAPL, 10, 100.0, 100.0)
+    close = engine().evaluate(proposal(AAPL, Direction.FLAT), _with_cash(-500, held), 100.0, NOW)
+    assert close.decision is RiskDecision.APPROVE
+
+
+def test_el_cobro_de_un_corto_no_es_cash_libre() -> None:
+    # Corto de 50 X vendido a 100 (cobró 5 000) que ya vale 150: cash 15 000, equity 7 500.
+    short_x = Position(Instrument("X", AssetClass.STOCK), -50, 100.0, 150.0)
+    st = PortfolioState(NOW, 10_000, 15_000, 7_500, 7_500, 7_500, (short_x,))
+    risk = engine(allow_short=True, risk_per_trade=0.05)
+    long_y = risk.evaluate(proposal(AAPL, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert long_y.approved_quantity == 0  # gross 7 500 = equity: sin margen sin apalancarse
+    assert long_y.decision is RiskDecision.BLOCK
+    more_short = risk.evaluate(proposal(SPY, Direction.SHORT, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert more_short.decision is RiskDecision.BLOCK
+
+
+def test_un_corto_no_apalanca_la_cuenta() -> None:
+    risk = engine(allow_short=True, risk_per_trade=0.05)
+    st = PortfolioState(NOW, 10_000, 1_000, 1_000, 1_000, 1_000)
+    verdict = risk.evaluate(proposal(AAPL, Direction.SHORT, fraction=0.05, stop=0.01), st, 100.0, NOW)
+    assert verdict.approved_quantity == 10  # 1 000 de corto con 1 000 de equity: gross = equity
+
+
+# ------------------------------------------------------------------ revisión de la auditoría
+
+
+@pytest.mark.parametrize("field", ["cash", "equity", "peak_equity", "day_start_equity"])
+def test_non_finite_state_blocks_entries_but_not_closes(field: str) -> None:
+    """Con equity NaN, ``max(0.0, nan)`` daba drawdown y pérdida diaria 0 y el tope de efectivo no recortaba nada."""
+    gate = engine()
+    values = {"cash": 10_000.0, "equity": 10_000.0, "peak_equity": 10_000.0, "day_start_equity": 10_000.0}
+    values[field] = float("nan")
+    held = Position(SPY, 5, 100.0, 100.0)
+    st = PortfolioState(
+        NOW,
+        10_000,
+        values["cash"],
+        values["equity"],
+        values["peak_equity"],
+        values["day_start_equity"],
+        (held,),
+    )
+    entry = gate.evaluate(proposal(AAPL), st, 100.0, NOW)
+    assert entry.decision is RiskDecision.BLOCK and "no válido" in entry.reasons[0] and field in entry.reasons[0]
+    close = gate.evaluate(proposal(SPY, Direction.FLAT), st, 100.0, NOW)
+    assert close.decision is RiskDecision.APPROVE and close.approved_quantity == 5
+
+
+def test_non_finite_position_price_blocks_entries() -> None:
+    st = state(Position(SPY, 5, 100.0, float("inf")))
+    verdict = engine().evaluate(proposal(AAPL), st, 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK and "posición SPY" in verdict.reasons[0]
+
+
+@pytest.mark.parametrize("capital", [float("nan"), float("inf")])
+def test_portfolio_state_rejects_non_finite_allocated_capital(capital: float) -> None:
+    """``nan <= 0`` es falso: el capital NaN pasaba la validación de ``PortfolioState``."""
+    with pytest.raises(ValueError):
+        PortfolioState(NOW, capital, 10_000, 10_000, 10_000, 10_000)

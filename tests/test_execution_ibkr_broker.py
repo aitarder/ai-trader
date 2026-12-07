@@ -568,7 +568,7 @@ def test_equity_pico_e_inicio_de_dia() -> None:
     assert s1.positions[0].last_price == 110.0
     assert s1.equity == pytest.approx(10_099.0)
     assert s1.peak_equity == pytest.approx(10_099.0)
-    assert s1.day_start_equity == pytest.approx(10_099.0)  # primer state del día
+    assert s1.day_start_equity == pytest.approx(10_099.0)  # primer state del libro: no hay día anterior
     client.prices[SPY_C.key] = 90.0
     s2 = broker.state(T1 + timedelta(hours=1))
     assert s2.equity == pytest.approx(9_899.0)
@@ -577,6 +577,39 @@ def test_equity_pico_e_inicio_de_dia() -> None:
     assert s2.drawdown == pytest.approx(1 - 9_899 / 10_099)
     s3 = broker.state(T1 + timedelta(days=1))  # nuevo día UTC
     assert s3.day_start_equity == pytest.approx(9_899.0)
+
+
+def test_inicio_de_dia_es_el_ultimo_state_del_dia_anterior() -> None:
+    """Con un solo state por día, la caída nocturna debe contar como pérdida del día nuevo."""
+    broker, client = make_broker()
+    buy_filled(broker, client, qty=10, price=100.0, commission=1.0)
+    client.prices[SPY_C.key] = 110.0
+    s1 = broker.state(T1)
+    client.prices[SPY_C.key] = 80.0
+    s2 = broker.state(T1 + timedelta(days=1))
+    assert s2.day_start_equity == pytest.approx(s1.equity)
+    assert s2.daily_loss == pytest.approx(300.0 / s2.allocated_capital)
+
+
+def test_tras_una_parada_larga_la_base_del_dia_es_la_equity_actual() -> None:
+    broker, client = make_broker()
+    buy_filled(broker, client, qty=10, price=100.0, commission=1.0)
+    client.prices[SPY_C.key] = 110.0
+    broker.state(T1)
+    client.prices[SPY_C.key] = 80.0
+    s2 = broker.state(T1 + timedelta(days=21))  # tres semanas apagado
+    assert s2.day_start_equity == pytest.approx(s2.equity)
+    assert s2.daily_loss == 0.0
+
+
+def test_el_libro_guarda_la_ultima_equity() -> None:
+    from execution.ledger import Ledger
+
+    ledger = Ledger(last_equity=123.5)
+    assert Ledger.from_dict(ledger.to_dict()).last_equity == 123.5
+    old = ledger.to_dict()
+    del old["last_equity"]  # libro guardado por una versión anterior
+    assert Ledger.from_dict(old).last_equity is None
 
 
 def test_sin_precio_de_ibkr_usa_el_ultimo_conocido() -> None:
