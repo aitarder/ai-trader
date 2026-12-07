@@ -18,3 +18,16 @@ fear_v1:
   # El cierre oficial del VIX es a las 16:15 de Nueva York. Aunque data/ marque la vela antes, nunca se da por
   # conocida antes de esta hora (protección extra contra leer el futuro).
   official_close: {timezone: America/New_York, time: "16:15"}
+
+# Noticias clasificadas con Claude Haiku (bloque C15). PROVISIONAL; ver docs/investigacion/I5_noticias_sentimiento.md.
+# Las claves de API NUNCA van aquí: solo el NOMBRE de la variable de entorno donde se guardan.
+news_v1:
+  shadow: true                  # true = se graba y se clasifica, pero impact = urgency = 0 (no ajusta riesgo)
+  model_id: claude-haiku-5-5
+  anonymize_entities: true      # sustituye los tickers por EMPRESA_A, EMPRESA_B... en el prompt
+  publish_margin_hours: 2       # noticias sin hora de llegada: detected_at = publicación + 2 h
+  max_age_hours: 72             # events(as_of) solo devuelve noticias detectadas en las últimas 72 h
+  max_tokens: 300               # tope de la respuesta de Haiku (el JSON ocupa ~60)
+  store_path: var/news/news.sqlite   # var/ no se sube al repo
+  anthropic_key_env: ANTHROPIC_API_KEY
+  finnhub_key_env: FINNHUB_API_KEY
