@@ -18,3 +18,28 @@ fear_v1:
   # El cierre oficial del VIX es a las 16:15 de Nueva York. Aunque data/ marque la vela antes, nunca se da por
   # conocida antes de esta hora (protección extra contra leer el futuro).
   official_close: {timezone: America/New_York, time: "16:15"}
+
+# Put/call de Cboe como CONFIRMACIÓN de miedo, con peso bajo (bloque C14, events/put_call.py). PROVISIONAL.
+# Hay evento si la media de smoothing_days días está por encima de su percentil high_percentile de las
+# percentile_window medias anteriores (sin mirar al futuro). Dato de la sesión D conocido desde las 00:00 UTC de D+1.
+put_call_v1:
+  smoothing_days: 5
+  high_percentile: 0.90
+  percentile_window: 252     # medias previas (~1 año de sesiones) con las que se compara
+  min_history: 60            # con menos medias previas que esto → sin evento
+  max_staleness_days: 5      # último dato más viejo que esto → sin evento
+  max_impact: 0.3            # tope bajo de impact (el put/call agregado no tiene evidencia sólida por sí solo)
+  confidence: 0.3
+  cache_chunk_days: 90
+  cache_refresh_days: 7
+
+# Fear & Greed cripto de alternative.me (bloque C14, events/crypto_fear.py). PROVISIONAL. Solo criptomonedas.
+# Uso gratis también comercial, pero con la fuente VISIBLE junto al dato: la atribución va en cada evento y en la app.
+crypto_fear_v1:
+  extreme_fear_level: 20     # índice <= 20 → miedo extremo (regla R5 de I5)
+  full_drop: 30              # caída de puntos respecto al valor anterior con la que urgency llega a 1
+  known_lag_hours: 24        # el valor con timestamp T se da por conocido desde T + 24 h (conservador)
+  max_staleness_days: 3      # último valor más viejo que esto → sin evento
+  confidence: 0.5
+  cache_refresh_hours: 6     # en vivo, mínimo entre descargas del histórico entero
+  attribution: "Fear & Greed Index: alternative.me"
