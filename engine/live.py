@@ -44,6 +44,7 @@ from data.sources.base import DataSource
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
+from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.runner import Engine, EngineConfig, StepResult
 from execution.ibkr_broker import IbkrBroker
@@ -251,12 +252,24 @@ class LiveSession:
     data_config: DataConfig
     raw_reader: PointInTimeReader
     source_factory: Callable[[str, DataConfig], DataSource] = build_source
+    state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
+
+    @property
+    def inbox(self) -> CommandInbox | None:
+        return CommandInbox(self.state_dir / "commands.jsonl") if self.state_dir is not None else None
+
+    def has_commands(self) -> bool:
+        inbox = self.inbox
+        return inbox is not None and inbox.path.exists() and inbox.path.stat().st_size > 0
 
     def run_once(self, now: datetime) -> StepResult:
         """Un paso completo (con candado). Los errores quedan en el diario y se relanzan."""
         require_utc("now", now)
         with process_lock(self.config.lock_path, now):
             notes: list[str] = []
+            inbox = self.inbox
+            if inbox is not None:  # órdenes de la app (kill-switch, capital): antes del paso, con el candado
+                apply_commands(self.engine, inbox.drain(), now)
             if self.config.refresh_data:
                 notes += refresh_bars(
                     self.config.assets,
@@ -272,7 +285,10 @@ class LiveSession:
                 notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
             for text in notes:
                 self.journal.record_note(Note(now, text), MODE)
-            return self.engine.step(now)
+            result = self.engine.step(now)
+            if self.state_dir is not None:
+                write_status(self.state_dir / "status.json", self.engine, result)
+            return result
 
 
 def build_session(
@@ -324,7 +340,8 @@ def build_session(
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
     )
-    return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory)
+    state_dir = engine_config.state_path.parent if engine_config.state_path is not None else None
+    return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
 
 
 def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
@@ -337,6 +354,17 @@ def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateAc
         file=sys.stderr,
     )
     return MemoryCorporateActions()
+
+
+def _wait(session: LiveSession, interval: timedelta, sleep: Callable[[float], None]) -> None:
+    """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min)."""
+    remaining = interval.total_seconds()
+    while remaining > 0:
+        chunk = min(5.0, remaining)
+        sleep(chunk)
+        remaining -= chunk
+        if session.has_commands():
+            return
 
 
 def _load_ml_model() -> WeightModel | None:
@@ -407,11 +435,15 @@ def main(
         idle_logged = False
         while True:
             now = clock()
-            if args.bucle and not market_open(now, config.universe, data_config, grace=2 * interval):
+            if (
+                args.bucle
+                and not session.has_commands()
+                and not market_open(now, config.universe, data_config, grace=2 * interval)
+            ):
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
-                sleep(interval.total_seconds())
+                _wait(session, interval, sleep)
                 continue
             idle_logged = False
             try:
@@ -433,7 +465,7 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            sleep(interval.total_seconds())
+            _wait(session, interval, sleep)
     finally:
         session.broker.disconnect()
         if isinstance(journal, JsonlJournal):

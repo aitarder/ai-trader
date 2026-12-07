@@ -133,6 +133,7 @@ operando en paper.
 
 Primero queremos el producto funcionando para nosotros (decisión #24 de `docs/DECISIONES.md`): la API y la app
 se hacen cuando el motor esté validado y operando en paper. Hasta entonces nadie empieza S6 ni S7.
+**Cambio del 7 dic (Sebastián):** se adelantan S6 y S7 a antes del paper; S7 se diseña con la descripción que dé Sebastián. Carlos: si no estás de acuerdo, dilo en el PR de S6.
 
 ### Sebastián — interfaz
 
