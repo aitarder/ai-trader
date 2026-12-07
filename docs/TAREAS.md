@@ -55,6 +55,44 @@ código o en `config/`, con números y fuentes). Rama `docs/investigacion-<ID>`.
 | I4 | Fichas de las estrategias 4–12 | `docs/investigacion-I4` | Una ficha por estrategia: lógica, datos, régimen, evidencia, riesgos |
 | I5 | Noticias y sentimiento | `docs/investigacion-I5` | Fuentes por API, coste y cómo usarlas solo para ajustar riesgo |
 
+## Etapa 2b · Bloques nuevos salidos de la investigación (I1–I5)
+
+Cada fila dice de qué documento sale; **léelo antes de empezar** (`docs/investigacion/`). Mismo método que la
+Etapa 1: en orden, uno a la vez, rama fija. Los marcados **DECISIÓN** necesitan antes que Carlos y Sebastián decidan
+lo indicado (y si cambian `core/`, aprobarlo los dos). Los IDs y ramas de esta tabla sustituyen a los «ID sugerido» de
+cada investigación.
+
+### Carlos — validación, estrategias, eventos y datos
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| C7 | `validation/` rejilla ampliada | `feat/validation-rejilla` | De I3 §Propuesta: en `robustness.py`, pasos absolutos y "en espejo" (RSI 25/75 – 35/65), parámetros excluidos de la rejilla (`min_universe`, `full_universe`) y nº de operaciones de cada variante en el informe. Tests |
+| C8 | `strategies/` v2 de las 3 ★ | `feat/estrategias-v2` | De I3: parámetros por clase de activo (cripto: momentum 21/0), histéresis en `momentum_v2` (no entrar/salir del grupo en cada vela), separación de medias normalizada por volatilidad en `trend_v2`. Los valores por defecto NO cambian hasta pasar validación. Tests |
+| C9 | `strategies/tsmom.py` | `feat/estrategia-tsmom` | De I4 ficha 7: `TimeSeriesMomentumStrategy(params=None)`, id `tsmom_v1`, horizonte LONG; signos de 1, 3 y 12 meses, solo con el último cierre de mes. Tests con velas sintéticas |
+| C10 | `events/earnings.py` calendario de resultados | `feat/events-resultados` | De I5 (y I4 ficha 8): fuente gratuita (Finnhub) → `MarketEvent` categoría `resultados` con fecha conocida PROVISIONAL 5 sesiones antes. Cumple `EventSource`. Tests con un cliente falso |
+| C11 | `strategies/seasonality.py` | `feat/estrategia-estacionalidad` | De I4 ficha 11: id `seasonality_v1`, solo el efecto cambio de mes. Avisar en el PR del peso de los costes. Tests |
+| C12 | `strategies/panic_rebound.py` | `feat/estrategia-panico` | De I4 ficha 9: `PanicReboundStrategy(reader, eligible, params=None)`, id `panic_rebound_v1`, pánico y rebote; lee `^VIX` con el `BarReader` (el instrumento puede importarse de `events/fear.py`, C5). Tests |
+| C13 | `events/regime.py` filtro de régimen | `feat/events-regimen` | De I4 ficha 12: `EventSource` que entrega `MarketEvent` categoría `regimen` (risk-on / risk-off). No vota. Tests |
+| C14 | `events/` put/call y miedo cripto | `feat/events-sentimiento` | De I5: `events/put_call.py` (Cboe, peso bajo, solo confirmación) y `events/crypto_fear.py` (alternative.me, con atribución). Tests |
+| C15 | `events/` noticias en modo sombra | `feat/events-noticias` | De I5: grabar noticias gratis (IBKR) con `received_at`, clasificarlas con Claude Haiku guardando fecha, modelo y versión del prompt (nunca reclasificar el pasado), `NewsEventSource`. En sombra: se graban, no ajustan riesgo todavía. Tests con cliente falso (sin red) |
+| C16 | `data/` universo point-in-time | `feat/data-universo` | De I2: identificador permanente de cada valor (los tickers se reutilizan) y universo según la fecha. Tests |
+| C17 | `data/` deslistados | `feat/data-deslistados` | De I2: evento de deslistado con último precio; si falta, `delisting_return_default` por bolsa (Nasdaq −0,55; NYSE/AMEX −0,30 **PROVISIONAL, sin confirmar**); `survivorship_check`; lector de Binance para cripto. Avisar a Sebastián (S13). Tests |
+| C18 | `data/` conector Sharadar | `feat/data-sharadar` | De I2. **DECISIÓN:** comprar Sharadar (299 $/año) antes de validar sobre acciones sueltas. Velas sin ajustar + acciones corporativas en el formato de C3. Tests con datos falsos |
+| C19 | `data/` bolsas europeas | `feat/data-bolsas-europa` | De S8: sesión de cierre de SBF y BVME y alias de códigos de IBKR (p. ej. IBIS = XETRA). Tests |
+| C20 | `strategies/breakout.py` | `feat/estrategia-ruptura` | De I4 fichas 4 y 5: id `breakout_v1` (ruptura de rango con volumen) con la compresión de volatilidad como modo. Tests |
+| C21 | `strategies/earnings.py` | `feat/estrategia-resultados` | De I4 ficha 8: id `earnings_v1` (usa C10). Tests |
+| C22 | `strategies/pairs.py` | `feat/estrategia-pares` | De I4 ficha 6. **DECISIÓN / BLOQUEADO:** necesita cortos (`allow_short`) y aprobar las dos patas a la vez (cambio en `core/`) |
+
+### Sebastián — director, riesgo y motor
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S9 | `portfolio/` director v2 | `feat/director-v2` | De I3 §7 e I4: (1) **salida por tiempo** según el `Horizon` de la entrada; (2) **DECISIÓN:** un FLAT con `confidence` 0 cuenta como abstención (cambia la regla (1) de S2 y el docstring de `Signal` en `core/`); (3) leer eventos `regimen` de C13; (4) `correlation_groups` nuevos de I4. Tests |
+| S10 | `risk/` volatilidad objetivo de la cartera | `feat/vol-objetivo` | De I4 ficha 10: limitar el riesgo total de la cartera a una volatilidad objetivo (no es una estrategia que vote). Determinista. Tests |
+| S11 | `portfolio/event_overlay.py` | `feat/portfolio-eventos` | De I5 reglas R1–R6: multiplicador de riesgo 0..1 solo para entradas nuevas (mínimo de todos, nunca > 1); los eventos de todo el mercado no deben frenar cripto salvo que se indique. Determinista. Tests |
+| S12 | `risk/` costes por bolsa y clase | `feat/costes-bolsa-clase` | De S8 (opcional: solo si Sebastián lo pide; si no, saltarlo): sobrescritura por bolsa **y** clase de activo para no cobrar impuestos de compra a los ETF europeos. Tests |
+| S13 | `engine/` deslistados | `feat/motor-deslistados` | De I2/C17: el motor consume el evento de deslistado y cierra la posición al último precio (o con el retorno por defecto). Test de punta a punta |
+
 ## Etapa 3 · Interfaz (al final de todo)
 
 Primero queremos el producto funcionando para nosotros (decisión #24 de `docs/DECISIONES.md`): la API y la app
