@@ -93,6 +93,11 @@ def _day(value: str) -> datetime:
     return datetime.combine(date.fromisoformat(value), time(0), tzinfo=UTC)
 
 
+def _end_of_day(value: str) -> datetime:
+    """Fin del día (UTC) incluido: ``--end 2024-12-31`` debe traer la vela que cierra ese día (21:00 UTC en NY)."""
+    return datetime.combine(date.fromisoformat(value), time.max, tzinfo=UTC)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Descarga y guarda velas point-in-time.")
     parser.add_argument("--symbol", required=True)
@@ -101,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--currency", default="USD")
     parser.add_argument("--source", required=True, help="yahoo | ccxt:<exchange>[:<timeframe>] | csv:<ruta>")
     parser.add_argument("--start", required=True, type=_day, help="AAAA-MM-DD")
-    parser.add_argument("--end", type=_day, default=None, help="AAAA-MM-DD (por defecto: ahora)")
+    parser.add_argument("--end", type=_end_of_day, default=None, help="AAAA-MM-DD incluido (por defecto: ahora)")
     parser.add_argument("--config", type=Path, default=None)
     args = parser.parse_args(argv)
 
