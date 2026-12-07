@@ -242,6 +242,9 @@ class Engine:
         else:
             # Lo guardado manda: el capital se ajustó desde la app y el kill-switch solo lo quita una persona.
             self._state = saved
+            load_memory = getattr(director, "load_dict", None)
+            if callable(load_memory) and saved.director:
+                load_memory(saved.director)  # el director recuerda sus entradas (salida por tiempo, S9)
             restored = saved.kill_switch
             if restored.get("active") and not kill_switch.active:
                 raw = restored.get("activated_at")
@@ -697,6 +700,9 @@ class Engine:
 
     def _save(self) -> None:
         self._state.kill_switch = self.kill_switch.to_dict()
+        memory = getattr(self.director, "to_dict", None)
+        if callable(memory):
+            self._state.director = memory()
         if self.config.state_path is not None:
             save_state(self._state, self.config.state_path)
 
