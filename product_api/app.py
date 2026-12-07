@@ -17,6 +17,17 @@ Rutas (JSON):
   estrategia, activo, mes y sentido; y las últimas operaciones cerradas (``product_api/stats.py``). Neto de costes.
 - ``GET /chat`` (¿está disponible y por qué no?) · ``POST /chat`` ``{"pregunta": "...", "historial": [...]}``:
   pregunta al agente (Claude, con el límite de gasto de ``engine_ai``) sobre el estado y el diario. Solo texto.
+- ``GET /activos``: activos con velas en el almacén de ``data/`` (para elegir qué gráfico ver).
+- ``GET /velas?simbolo=SPY&limite=1500``: velas con ejecuciones, operaciones (entrada, salida, stop inicial),
+  decisiones con los votos de cada estrategia y el stop actual (``product_api/charts.py``).
+- ``GET /montecarlo?simulaciones=2000&futuras=100``: abanico de la cuenta remezclando las operaciones cerradas y
+  distribución de la caída máxima. ``GET /montecarlo/activo?simbolo=SPY&horizonte=20&stop=0.05``: el Monte Carlo
+  del director para ese activo y el abanico de precios.
+- ``GET /backtests/guardados``: backtests guardados en ``runs/``. ``/estadisticas``, ``/curva``, ``/velas`` y
+  ``/montecarlo`` aceptan ``?run=<carpeta>`` para leer ese backtest en vez del motor en marcha.
+- ``GET /informes`` y ``GET /informes/{nombre}``: informes de validación de ``reports/`` (``tools.validar_todo``).
+- Si existe ``app/dist`` (``npm run build``), la app entera se sirve en ``http://127.0.0.1:8765/``: basta un
+  navegador, sin instalar la app de escritorio.
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
 - ``POST /backtests`` ``{"desde": "2015-01-01", "hasta": null, "simbolos": null, "capital": null}`` →
   ``GET /backtests/{id}``: lanza ``engine.backtest`` en otro proceso y devuelve su informe al terminar.
@@ -30,21 +41,26 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
 import sys
 import threading
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.config import load_config
+from core.contracts import Direction, Instrument
+from data.config import load_data_config
+from data.store import ParquetBackend, StorageBackend
 from engine.control import CommandInbox, read_status
 from engine.journal import (
     decision_to_dict,
@@ -54,8 +70,11 @@ from engine.journal import (
 )
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
+from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
+from risk.limits import load_risk_limits
+from validation.metrics import build_trade_book
 
 MODES = ("simulacion", "semiautomatico", "automatico")
 APPLIED_MODES = ("simulacion",)  # lo que el motor sabe hacer hoy
@@ -67,6 +86,9 @@ class ApiSettings:
     journal_path: Path = Path("engine_state/journal.jsonl")
     runs_dir: Path = Path("runs")
     token: str | None = None
+    store_path: Path | None = None  # velas de data/ (None = la de config/data)
+    reports_dir: Path = Path("reports")
+    web_dir: Path | None = None  # app ya compilada que se sirve en / (None = no servir)
 
     @property
     def status_path(self) -> Path:
@@ -86,7 +108,15 @@ class ApiSettings:
         journal = Path(str(engine.get("journal_path") or "engine_state/journal.jsonl"))
         state = Path(str(engine.get("state_path") or "engine_state/engine_state.json")).parent
         token = read_dotenv(root / ".env").get("API_TOKEN") or None
-        return cls(state_dir=state, journal_path=journal, token=token)
+        web = root / "app" / "dist"
+        return cls(
+            state_dir=state,
+            journal_path=journal,
+            token=token,
+            runs_dir=root / "runs",
+            reports_dir=root / "reports",
+            web_dir=web if (web / "index.html").exists() else None,
+        )
 
 
 # --- cuerpos de las peticiones --------------------------------------------------------------------------------
@@ -349,6 +379,50 @@ def _chat_context(settings: ApiSettings) -> dict[str, Any]:
     }
 
 
+_RUN_NAME = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+
+
+def _for_run(settings: ApiSettings, run: str | None) -> ApiSettings:
+    """Los mismos ajustes, leyendo el diario de un backtest guardado (``runs/<run>``) si se pide."""
+    if run is None:
+        return settings
+    if not _RUN_NAME.match(run) or run in (".", ".."):
+        raise HTTPException(422, "nombre de backtest no válido")
+    path = settings.runs_dir / run / "journal.jsonl"
+    if not path.exists():
+        raise HTTPException(404, "no existe ese backtest")
+    return replace(settings, journal_path=path)
+
+
+def _store(settings: ApiSettings) -> StorageBackend:
+    """Velas guardadas por ``data/`` (solo lectura). En los tests, ``store_path`` apunta a una carpeta temporal."""
+    return ParquetBackend(settings.store_path or load_data_config().store_path)
+
+
+def _find_instrument(store: StorageBackend, symbol: str) -> Instrument:
+    for inst in store.instruments():
+        if inst.symbol.upper() == symbol.upper():
+            return inst
+    raise HTTPException(404, f"no hay velas de {symbol} en el almacén de datos")
+
+
+def _saved_runs(settings: ApiSettings) -> list[dict[str, Any]]:
+    if not settings.runs_dir.exists():
+        return []
+    out = []
+    for d in sorted(settings.runs_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+        journal = d / "journal.jsonl"
+        if d.is_dir() and journal.exists():
+            out.append(
+                {
+                    "nombre": d.name,
+                    "fecha": datetime.fromtimestamp(journal.stat().st_mtime, UTC).isoformat(),
+                    "tamano": journal.stat().st_size,
+                }
+            )
+    return out[:200]
+
+
 def create_app(
     settings: ApiSettings | None = None,
     runner: BacktestRunner | None = None,
@@ -404,13 +478,105 @@ def create_app(
         return {"total": len(rows), "entradas": rows[:limit]}
 
     @app.get("/curva", dependencies=deps)
-    def curva(desde: date | None = None, puntos: int = 600) -> dict[str, Any]:
-        rows = _equity_curve(settings, desde)
+    def curva(desde: date | None = None, puntos: int = 600, run: str | None = None) -> dict[str, Any]:
+        rows = _equity_curve(_for_run(settings, run), desde)
         return {"total": len(rows), "puntos": _downsample(rows, max(2, min(puntos, 5000)))}
 
     @app.get("/estadisticas", dependencies=deps)
-    def estadisticas(desde: date | None = None) -> dict[str, Any]:
-        return _stats(settings, desde)
+    def estadisticas(desde: date | None = None, run: str | None = None) -> dict[str, Any]:
+        return _stats(_for_run(settings, run), desde)
+
+    @app.get("/activos", dependencies=deps)
+    def activos() -> dict[str, Any]:
+        try:
+            store = _store(settings)
+            items = sorted(store.instruments(), key=lambda i: (i.asset_class.value, i.symbol))
+        except (OSError, ValueError):
+            items = []
+        status = read_status(settings.status_path) or {}
+        held = {p["symbol"] for p in status.get("positions", [])}
+        return {
+            "activos": [{"simbolo": i.symbol, "clase": i.asset_class.value, "abierta": i.symbol in held} for i in items]
+        }
+
+    @app.get("/velas", dependencies=deps)
+    def velas(simbolo: str, limite: int = 1500, run: str | None = None) -> dict[str, Any]:
+        st = _for_run(settings, run)
+        store = _store(settings)
+        inst = _find_instrument(store, simbolo)
+        bars = store.load(inst)
+        journal = read_journal(st.journal_path)
+        status = (read_status(settings.status_path) or {}) if run is None else {}
+        stop = next((p.get("stop") for p in status.get("positions", []) if p["symbol"] == inst.symbol), None)
+        return candles(inst, bars, journal.decisions, journal.fills, stop, max(50, min(limite, 10_000)))
+
+    @app.get("/montecarlo", dependencies=deps)
+    def montecarlo(simulaciones: int = 2000, futuras: int = 100, run: str | None = None) -> dict[str, Any]:
+        st = _for_run(settings, run)
+        journal = read_journal(st.journal_path)
+        pnls = [t.net_pnl for t in build_trade_book(journal.fills).closed]
+        equity = sorted(journal.equity, key=lambda e: e.at)
+        status = read_status(settings.status_path) or {}
+        capital = (equity[-1].equity if equity else None) or status.get("equity") or 10_000.0
+        limits = load_risk_limits()
+        dd_limit = getattr(limits, "max_total_drawdown", None)
+        return trades_monte_carlo(
+            pnls,
+            float(capital),
+            n_sims=max(100, min(simulaciones, 10_000)),
+            future_trades=max(10, min(futuras, 1000)),
+            drawdown_limit=float(dd_limit) if dd_limit and 0 < float(dd_limit) <= 1 else None,
+        )
+
+    @app.get("/montecarlo/activo", dependencies=deps)
+    def montecarlo_activo(
+        simbolo: str,
+        horizonte: int = 20,
+        stop: float = 0.05,
+        direccion: str = "long",
+        simulaciones: int = 2000,
+        ventana: int = 500,
+    ) -> dict[str, Any]:
+        if direccion not in ("long", "short"):
+            raise HTTPException(422, "direccion debe ser long o short")
+        if not 0 < stop < 1:
+            raise HTTPException(422, "stop debe estar entre 0 y 1 (fracción del precio)")
+        store = _store(settings)
+        inst = _find_instrument(store, simbolo)
+        return asset_monte_carlo(
+            store.load(inst),
+            direction=Direction(direccion),
+            horizon=max(1, min(horizonte, 250)),
+            stop_distance=stop,
+            cost_fraction=0.001,
+            lookback=max(30, min(ventana, 5000)),
+            n_sims=max(100, min(simulaciones, 10_000)),
+        ) | {"simbolo": inst.symbol}
+
+    @app.get("/backtests/guardados", dependencies=deps)
+    def backtests_guardados() -> dict[str, Any]:
+        return {"backtests": _saved_runs(settings)}
+
+    @app.get("/informes", dependencies=deps)
+    def informes() -> dict[str, Any]:
+        if not settings.reports_dir.exists():
+            return {"informes": []}
+        files = sorted(settings.reports_dir.glob("*.md"), key=lambda f: f.stat().st_mtime, reverse=True)
+        return {
+            "informes": [
+                {"nombre": f.name, "fecha": datetime.fromtimestamp(f.stat().st_mtime, UTC).isoformat()}
+                for f in files[:200]
+            ]
+        }
+
+    @app.get("/informes/{nombre}", dependencies=deps)
+    def informe(nombre: str) -> dict[str, Any]:
+        if not _RUN_NAME.match(nombre) or not nombre.endswith(".md"):
+            raise HTTPException(422, "nombre de informe no válido")
+        path = settings.reports_dir / nombre
+        if not path.exists():
+            raise HTTPException(404, "no existe ese informe")
+        return {"nombre": nombre, "texto": path.read_text(encoding="utf-8")}
 
     def _lab() -> LabConfig:
         return lab_config or LabConfig.from_config()
@@ -491,6 +657,10 @@ def create_app(
     def reanudar(body: ResumeIn) -> dict[str, Any]:
         inbox.send("kill_switch_off", {"who": body.quien})
         return {"enviado": True}
+
+    # La app compilada, en la raíz (después de las rutas de la API para no taparlas).
+    if settings.web_dir is not None and (settings.web_dir / "index.html").exists():
+        app.mount("/", StaticFiles(directory=settings.web_dir, html=True), name="app")
 
     return app
 
