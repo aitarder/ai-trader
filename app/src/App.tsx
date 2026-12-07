@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { BrandMark, Icon, type IconName } from "./components/Icon";
 import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
 import { useResource } from "./lib/api";
@@ -12,20 +12,38 @@ import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
+import { MonteCarlo } from "./views/MonteCarlo";
 import { Panel } from "./views/Panel";
 import { Posiciones } from "./views/Posiciones";
 
-type Section = "panel" | "posiciones" | "estadisticas" | "diario" | "estrategias" | "backtests" | "agente" | "ajustes";
+// Los gráficos de velas cargan su librería solo al abrirlos.
+const Graficos = lazy(() => import("./views/Graficos").then((m) => ({ default: m.Graficos })));
 
-const SECTIONS: { id: Section; label: string; icon: IconName; title: string; subtitle: string }[] = [
-  { id: "panel", label: "Panel", icon: "panel", title: "Panel", subtitle: "Cómo va la cuenta ahora mismo" },
-  { id: "posiciones", label: "Posiciones", icon: "posiciones", title: "Posiciones", subtitle: "Lo que hay abierto y sus stops" },
-  { id: "estadisticas", label: "Estadísticas", icon: "estadisticas", title: "Estadísticas", subtitle: "Aciertos, ganancias y pérdidas del agente, netos de costes" },
-  { id: "diario", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
-  { id: "estrategias", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
-  { id: "backtests", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
-  { id: "agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
-  { id: "ajustes", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
+type Section =
+  | "panel"
+  | "posiciones"
+  | "estadisticas"
+  | "diario"
+  | "graficos"
+  | "montecarlo"
+  | "estrategias"
+  | "backtests"
+  | "agente"
+  | "ajustes";
+
+type Group = "Cuenta" | "Análisis" | "Agente" | "Sistema";
+
+const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; title: string; subtitle: string }[] = [
+  { id: "panel", group: "Cuenta", label: "Panel", icon: "panel", title: "Panel", subtitle: "Cómo va la cuenta ahora mismo" },
+  { id: "posiciones", group: "Cuenta", label: "Posiciones", icon: "posiciones", title: "Posiciones", subtitle: "Lo que hay abierto y sus stops" },
+  { id: "estadisticas", group: "Cuenta", label: "Estadísticas", icon: "estadisticas", title: "Estadísticas", subtitle: "Aciertos, ganancias y pérdidas del agente, netos de costes" },
+  { id: "diario", group: "Cuenta", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
+  { id: "graficos", group: "Análisis", label: "Gráficos", icon: "velas", title: "Gráficos", subtitle: "Velas con entradas, salidas, stops e indicadores de cada estrategia" },
+  { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
+  { id: "estrategias", group: "Análisis", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
+  { id: "backtests", group: "Análisis", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
+  { id: "agente", group: "Agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
+  { id: "ajustes", group: "Sistema", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
 ];
 
 const MODE_LABEL: Record<string, string> = {
@@ -43,11 +61,12 @@ export function App() {
   const online = status.data !== null && status.error === null;
   useNotifications(status.data, status.error !== null, settings.notifications);
 
-  // Atajos: ⌘/Ctrl + 1…8 cambian de sección.
+  // Atajos: ⌘/Ctrl + 1…9 y 0 cambian de sección.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
-      const i = Number(e.key) - 1;
+      if (!/^[0-9]$/.test(e.key)) return;
+      const i = e.key === "0" ? 9 : Number(e.key) - 1;
       const target = SECTIONS[i];
       if (target) {
         e.preventDefault();
@@ -69,14 +88,13 @@ export function App() {
           AI Trader
         </div>
         <nav aria-label="Secciones">
-          {SECTIONS.slice(0, 6).map((x) => (
-            <NavItem key={x.id} item={x} active={section === x.id} onSelect={setSection}
-              badge={x.id === "posiciones" && openPositions > 0 ? openPositions : undefined} />
+          {SECTIONS.map((x, i) => (
+            <div key={x.id} style={{ display: "contents" }}>
+              {i > 0 && SECTIONS[i - 1]!.group !== x.group ? <div className="nav-label">{x.group}</div> : null}
+              <NavItem item={x} active={section === x.id} onSelect={setSection}
+                badge={x.id === "posiciones" && openPositions > 0 ? openPositions : undefined} />
+            </div>
           ))}
-          <div className="nav-label">Agente</div>
-          <NavItem item={SECTIONS[6]!} active={section === "agente"} onSelect={setSection} />
-          <div className="nav-label">Sistema</div>
-          <NavItem item={SECTIONS[7]!} active={section === "ajustes"} onSelect={setSection} />
         </nav>
         <div className="sidebar-foot">
           <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
@@ -130,6 +148,12 @@ export function App() {
             {section === "posiciones" && <Posiciones status={status} />}
             {section === "estadisticas" && <Estadisticas />}
             {section === "diario" && <Diario />}
+            {section === "graficos" && (
+              <Suspense fallback={null}>
+                <Graficos />
+              </Suspense>
+            )}
+            {section === "montecarlo" && <MonteCarlo />}
             {section === "estrategias" && <Estrategias />}
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
@@ -152,7 +176,7 @@ function NavItem({
   onSelect: (s: Section) => void;
   badge?: number;
 }) {
-  const index = SECTIONS.findIndex((x) => x.id === item.id) + 1;
+  const index = (SECTIONS.findIndex((x) => x.id === item.id) + 1) % 10;
   const mac = navigator.platform.toLowerCase().includes("mac");
   return (
     <button

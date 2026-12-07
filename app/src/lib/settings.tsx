@@ -13,7 +13,14 @@ export interface Settings {
   demo: boolean;
 }
 
-export const DEFAULT_API_URL = "http://127.0.0.1:8765";
+/** Si la propia API sirve la app (http://127.0.0.1:8765 en el navegador), la API es ese mismo origen. */
+function defaultApiUrl(): string {
+  const loc = typeof window !== "undefined" ? window.location : null;
+  if (loc && loc.protocol.startsWith("http") && loc.port !== "1420") return loc.origin;
+  return "http://127.0.0.1:8765";
+}
+
+export const DEFAULT_API_URL = defaultApiUrl();
 
 const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
