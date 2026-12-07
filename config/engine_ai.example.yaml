@@ -1,0 +1,19 @@
+# Laboratorio con Claude (bloque S21). Para cambiarlo, copia este archivo a config/engine_ai.yaml.
+# Clave: ANTHROPIC_API_KEY en .env (o `ant auth login`). Nunca en el repo.
+# Claude solo investiga y explica: sus propuestas van a validación y nunca envía órdenes.
+
+enabled: true
+model: claude-opus-5-5     # cambiadlo si queréis gastar menos (p. ej. claude-sonnet-5-5); añadid su precio abajo
+effort: high               # low | medium | high | xhigh | max
+max_tokens: 16000
+
+# Límite de gasto mensual (PROVISIONAL: ARQUITECTURA estima 15-25 $/mes). Al llegar, el laboratorio no llama más.
+# Poned también un límite en la consola de Anthropic.
+monthly_budget_usd: 20
+price_per_mtok:            # dólares por millón de tokens [entrada, salida]
+  claude-opus-5-5: [4.0, 20.0]
+  claude-sonnet-5-5: [2.0, 10.0]
+  claude-haiku-5-5: [0.1, 0.5]
+
+spend_path: engine_state/engine_ai_spend.json
+proposals_path: engine_state/lab/proposals.jsonl
