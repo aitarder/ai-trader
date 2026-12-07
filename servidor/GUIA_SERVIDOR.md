@@ -11,6 +11,9 @@ Qué corre en el servidor:
 - **Solo paper**: el servidor está fijado en modo paper, se niega a arrancar con una cuenta que no empiece por `DU` y
   el código bloquea los puertos de dinero real.
 
+> **¿Tienes un ordenador viejo en casa?** Es gratis y no depende de que un proveedor te acepte la cuenta:
+> [`GUIA_ORDENADOR_CASA.md`](GUIA_ORDENADOR_CASA.md) (incluye Microsoft Surface).
+
 Tiempo: unos 40 minutos la primera vez. Coste: **0 €** con Oracle Cloud *Always Free* (abajo el detalle y cómo
 asegurarte de que nunca te cobran).
 

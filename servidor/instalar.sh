@@ -1,5 +1,6 @@
 #!/bin/bash
-# Instala AI Trader en un servidor Ubuntu recién creado (24.04, Intel/AMD o ARM). Se ejecuta UNA vez:
+# Instala AI Trader en un servidor Ubuntu recién creado (24.04, Intel/AMD o ARM; en la nube o un ordenador de casa).
+# Se ejecuta UNA vez:
 #     sudo bash servidor/instalar.sh
 # Hace: actualiza el sistema, instala Docker, cierra el cortafuegos (solo SSH), te pide los datos de IBKR paper,
 # los guarda en servidor/.env y servidor/ib_password.txt (solo los lee root) y arranca IB Gateway + el motor.
@@ -39,6 +40,21 @@ else
   ufw allow OpenSSH >/dev/null
   ufw --force enable >/dev/null
   ufw status | head -n 5
+fi
+
+if [ "$(systemd-detect-virt 2>/dev/null || true)" = "none" ]; then
+  paso "Ordenador propio: que no se duerma nunca y que el Mac lo encuentre como aitrader.local"
+  # Sin suspensión ni hibernación (en un portátil, tampoco al cerrar la tapa).
+  systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+  mkdir -p /etc/systemd/logind.conf.d
+  printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
+    > /etc/systemd/logind.conf.d/aitrader-sin-suspender.conf
+  systemctl restart systemd-logind || true
+  # Nombre en la red de casa: desde el Mac basta con  ssh USUARIO@NOMBRE.local
+  apt-get install -y avahi-daemon
+  systemctl enable --now avahi-daemon
+  ufw allow 5353/udp comment 'nombre .local en la red de casa' >/dev/null 2>&1 || true
+  echo "Este ordenador se llama $(hostname).local en tu red."
 fi
 
 paso "4/6 Memoria de reserva (swap de 2 GB, por si acaso)"

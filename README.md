@@ -30,6 +30,6 @@ engine/           integración de todo el motor        · Sebastián
 product_api/      API local para la app               · Sebastián
 app/              app de escritorio Tauri + React     · Sebastián
 engine_ai/        laboratorio de IA (fase 5)          · Carlos
-servidor/         motor + IB Gateway en la nube (Docker) · Sebastián · guía: servidor/GUIA_SERVIDOR.md
+servidor/         motor + IB Gateway en un servidor (Docker) · Sebastián · guías en servidor/
 docs/investigacion/ investigación                     · Carlos
 ```
