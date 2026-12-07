@@ -30,3 +30,20 @@ earnings_v1:
   cache_chunk_days: 90       # el calendario se pide por bloques de ~un trimestre y se guarda en memoria (límite 60 llamadas/min)
   cache_refresh_days: 7      # un bloque guardado se reutiliza hasta 7 días de as_of; luego se vuelve a pedir (fechas nuevas en vivo)
   api_key_env: FINNHUB_API_KEY   # nombre de la variable de entorno con la clave
+# Régimen de mercado risk-on / risk-off (bloque C13, Ficha 12 de I4). Solo informa; no opera.
+# PROVISIONAL: valores de partida de la ficha, sin validar. Puntuación = media de tendencia, miedo y volatilidad.
+regime_v1:
+  trend_ma: 200              # SPY por encima de su media de N velas = +1, por debajo = -1
+  rank_window: 500           # velas del VIX para su percentil
+  fear_low: 0.5              # percentil del VIX por debajo = +1
+  fear_high: 0.8             # percentil por encima = -1 (lineal entre medias)
+  vol_short: 20              # volatilidad corta de SPY (velas)
+  vol_long: 252              # volatilidad larga de SPY (velas)
+  vol_low: 0.8               # corta/larga por debajo = +1
+  vol_high: 1.5              # corta/larga por encima = -1 (lineal entre medias)
+  on_level: 0.33             # puntuación por encima = risk-on
+  off_level: -0.33           # puntuación por debajo = risk-off
+  hysteresis: 0.1            # para salir de un régimen hay que retroceder esto más allá de su umbral
+  lookback_bars: 260         # sesiones de SPY que se recorren para reconstruir la histéresis
+  max_staleness_days: 5      # si la última vela de SPY o VIX es más antigua → sin datos → sin evento
+  confidence: 0.5            # fiabilidad del evento (sin calibrar)
