@@ -42,6 +42,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -66,6 +67,7 @@ from core.interfaces import Broker, Director, EventSource, RiskGate
 from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
 from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
+from engine.delisting import DelistingSource, describe, is_known, settlement_price
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from strategies.base_strategy import BaseStrategy
@@ -161,6 +163,7 @@ class EngineConfig:
             raise ValueError(f"allocated_capital debe ser un número o null, recibido {capital!r}")
         state_path = data.get("state_path")
         journal_path = data.get("journal_path")
+
         return cls(
             lookback_bars=lookback,
             enforce_stops=stops,
@@ -214,6 +217,7 @@ class Engine:
         config: EngineConfig | None = None,
         event_sources: Sequence[EventSource] = (),
         other_readers: Sequence[GuardedReader] = (),
+        delistings: DelistingSource | None = None,
         corporate_actions: CorporateActionSource | None = None,
         sessions: SessionCalendar | None = None,
     ) -> None:
@@ -252,6 +256,7 @@ class Engine:
         self.mode = mode
         self.event_sources = tuple(event_sources)
         self.other_readers = tuple(other_readers)
+        self.delistings = delistings
         self.corporate_actions = corporate_actions
         self.sessions = sessions
         self._warned_no_stop: set[Instrument] = set()
@@ -345,7 +350,7 @@ class Engine:
         for other in self.other_readers:
             other.set_now(now)
 
-        fills = tuple(self._collect_fills(now))
+        fills = tuple(self._collect_fills(now)) + tuple(self._settle_delistings(now))
 
         kill_active = self.kill_switch.active
         self.broker.configure(allocated_capital=self._state.allocated_capital, kill_switch_active=kill_active)
@@ -401,6 +406,52 @@ class Engine:
         return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
 
     # ------------------------------------------------------------------------------------------ piezas del paso
+
+    def _settle_delistings(self, now: datetime) -> list[Fill]:
+        """S13: cierra las posiciones de los valores deslistados conocidos en ``now`` (una sola vez por valor).
+
+        Con un broker que sabe liquidarlos (``settle_delisting``, el simulador) se cierra al precio de
+        ``engine.delisting.settlement_price``; con uno real (IBKR liquida él mismo) solo se anota y la
+        reconciliación lo recoge.
+        Desde ese momento el activo no recibe más decisiones.
+        """
+        if self.delistings is None:
+            return []
+        fills: list[Fill] = []
+        universe = set(self.universe)
+        for item in sorted(self.delistings.delistings(as_of=now), key=lambda d: (d.delisted_on, d.listing_id)):
+            if not is_known(item, now):
+                raise LookAheadError(f"deslistado de {item.instrument.symbol} aún no conocido en {now.isoformat()}")
+            instrument = item.instrument
+            if instrument not in universe or instrument in self._state.delisted:
+                continue
+            self._state.delisted[instrument] = now
+            self._state.pending.pop(instrument, None)
+            self._state.released.pop(instrument, None)
+            self._state.stops.pop(instrument, None)
+            settle = getattr(self.broker, "settle_delisting", None)
+            if not callable(settle):
+                self.journal.record_note(
+                    Note(now, f"deslistado ({item.reason}): el broker liquida la posición; se reconcilia", instrument),
+                    self.mode,
+                )
+                continue
+            fill = settle(instrument, partial(settlement_price, item), now)
+            how = describe(item)
+            if fill is None:
+                self.journal.record_note(
+                    Note(now, f"deslistado ({item.reason}) sin posición abierta", instrument), self.mode
+                )
+                continue
+            self.journal.record_fill(fill, self.mode)
+            self.journal.record_note(
+                Note(now, f"deslistado ({item.reason}): posición cerrada a {fill.price:g} ({how})", instrument),
+                self.mode,
+            )
+            fills.append(fill)
+        if fills:
+            self._save()
+        return fills
 
     def _broker_pending(self) -> frozenset[Instrument]:
         if isinstance(self.broker, ReportsPendingOrders):
@@ -703,6 +754,8 @@ class Engine:
         alive: frozenset[Instrument] = frozenset(),
     ) -> DecisionRecord | None:
         """Decide sobre un activo. Devuelve el registro del diario o ``None`` si no hubo propuesta."""
+        if instrument in self._state.delisted:
+            return None  # deslistado (S13): ya no cotiza
         if self._is_blocked_by_actions(instrument, now):
             return None  # split que no cuadra con el broker: hoy no se opera (ni stops) en este activo
         bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)

@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -326,6 +327,26 @@ class SimBroker:
                 self._pending = [o for o in self._pending if o.verdict.proposal.direction is Direction.FLAT]
 
     # ------------------------------------------------------------------ extras para el motor y validation/
+
+    def settle_delisting(
+        self, instrument: Instrument, price_for: Callable[[float], float], now: datetime
+    ) -> Fill | None:
+        """Deslistado (S13): cierra la posición a ``price_for(último precio)`` sin costes (no hay mercado: es el
+        pago o el último precio) y anula sus órdenes pendientes. ``None`` si no había posición."""
+        self._advance_clock(now)
+        self._pending = [o for o in self._pending if o.verdict.proposal.instrument != instrument]
+        holding = self._holdings.get(instrument)
+        if holding is None or holding.quantity == 0:
+            return None
+        known = self._read(instrument, now, 1)
+        last = self._value_price(known[-1], now) if known else holding.last_price
+        price = price_for(last)
+        quantity = -holding.quantity
+        self._cash -= quantity * price
+        self._apply_to_holding(instrument, holding, holding.quantity, quantity, price)
+        fill = Fill(instrument=instrument, filled_at=now, quantity=quantity, price=price, costs=0.0)
+        self._fill_history.append(fill)
+        return fill
 
     def pending_instruments(self) -> frozenset[Instrument]:
         """Activos con alguna orden aún sin ejecutar (el motor lo usa para soltar órdenes que ya no existen)."""
