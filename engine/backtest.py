@@ -44,6 +44,7 @@ from risk.costs import CostModel
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
+from risk.vol_target import PortfolioVolTarget
 from strategies.base_strategy import BaseStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.momentum import MomentumStrategy
@@ -188,7 +189,7 @@ def run_backtest(
         universe=universe,
         strategies=default_strategies(reader, universe),
         director=VotingDirector(reader, costs, allow_short=limits.allow_short),
-        risk=RiskEngine(limits, costs, kill_switch),
+        risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,

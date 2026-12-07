@@ -10,6 +10,15 @@ max_exposure_per_asset: 0.20    # valor de una posición / capital asignado
 max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado (máximo 1: sin apalancamiento)
 allow_short: false              # decisión pendiente; mientras sea false, una propuesta SHORT se bloquea
 
+# Volatilidad objetivo de la cartera (S10, ficha 10 de I4): una entrada nueva se recorta para que la volatilidad
+# anualizada de la cartera (posiciones abiertas + la nueva, con los últimos `window` retornos diarios) no pase de
+# target_vol. Solo frena entradas; nunca amplía ni toca las posiciones abiertas. PROVISIONAL.
+vol_target:
+  enabled: true
+  target_vol: 0.10              # 10 % anual
+  window: 20                    # retornos diarios
+  min_returns: 10               # con menos historia del activo nuevo no se limita
+
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
 # commission_max_rate (opcional): tope de la comisión como fracción del valor de la orden (0 o ausente = sin tope).
