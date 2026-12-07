@@ -11,6 +11,16 @@ inválidas. Una puntuación no finita (p. ej. Sharpe indefinido porque no opera)
 inválida si ``evaluate`` lanza ``ValueError`` (parámetros incoherentes, p. ej. media rápida >= lenta): se informa y no
 cuenta. Los parámetros enteros (ventanas en velas) se redondean (mitad hacia arriba) y nunca bajan de 1.
 
+Ampliaciones (bloque C7, ``docs/investigacion/I3_parametros_estrategias.md``), todas opcionales:
+- *pasos absolutos* (``absolute_values``): valores concretos de un parámetro (p. ej. ``min_gap`` = 0 / 0,005 / 0,01),
+  útiles cuando un ±% no tiene sentido (la base es 0 o es un umbral);
+- *pasos en espejo* (``mirror_grids``): un par de parámetros que se mueven juntos y simétricos (RSI sobreventa /
+  sobrecompra 25/75 y 35/65); mover uno solo rompería la simetría;
+- *parámetros excluidos* (``exclude``): se quedan fijos en la base en todas las variantes (p. ej. ``min_universe``,
+  ``full_universe``: no son parámetros de ventaja);
+- *nº de operaciones* (``count_trades``): cada variante informa de cuántas operaciones hizo (``Variant.n_trades``),
+  porque un Sharpe parecido con 6 veces más operaciones no es la misma estrategia. ``format_plateau_report`` lo imprime.
+
 **Monte Carlo de drawdowns.** El drawdown máximo de un backtest depende del orden en que llegaron las operaciones.
 Remezclando el orden (permutación: mismo resultado final, otro camino) o remuestreando con reemplazo (bootstrap) se
 obtiene el rango de drawdowns posibles con las mismas operaciones. Los resultados de las operaciones se suman al
@@ -32,12 +42,25 @@ from statistics import fmean, median
 class Variant:
     """Una variante de parámetros evaluada."""
 
-    kind: str  # "one_at_a_time" o "joint"
+    kind: str  # "one_at_a_time", "joint", "absolute" o "mirror"
     params: Mapping[str, float]
     changed: tuple[str, ...]  # parámetros distintos de la base
     score: float | None  # None si es inválida
     error: str = ""  # motivo si es inválida
     ok: bool = False
+    n_trades: int | None = None  # operaciones de la variante (None si no se pasó count_trades o es inválida)
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorGrid:
+    """Par de parámetros que se mueven juntos en espejo; cada fila de ``values`` es ``(valor_first, valor_second)``.
+
+    Ejemplo: ``MirrorGrid("rsi_oversold", "rsi_overbought", ((25, 75), (35, 65)))``.
+    """
+
+    first: str
+    second: str
+    values: tuple[tuple[float, float], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +79,7 @@ class PlateauResult:
     reason: str
     max_drop: float = math.nan  # umbrales con los que se calculó (para comprobarlos contra la config)
     min_fraction_ok: float = math.nan
+    base_n_trades: int | None = None
 
 
 def parameter_plateau(
@@ -70,19 +94,42 @@ def parameter_plateau(
     max_drop: float = 0.3,
     min_fraction_ok: float = 0.9,
     seed: int = 42,
+    absolute_values: Mapping[str, Sequence[float]] | None = None,
+    mirror_grids: Sequence[MirrorGrid] = (),
+    exclude: Collection[str] = (),
+    count_trades: Callable[[Mapping[str, float]], int] | None = None,
 ) -> PlateauResult:
     """Mueve los parámetros alrededor de ``base_params`` y comprueba que la puntuación no se hunda.
 
     ``evaluate(params)`` devuelve una puntuación donde más es mejor (p. ej. Sharpe fuera de muestra neto de
     costes); debe ser determinista. ``vary`` = parámetros a mover (por defecto todos); los demás quedan fijos.
+    ``exclude`` = parámetros que nunca se mueven (ni en pasos relativos, ni en conjunto, ni en absolutos/espejo).
+    ``absolute_values`` = ``{parámetro: [valores concretos]}`` (se prueba cada uno por separado).
+    ``mirror_grids`` = pares que se mueven juntos (ver ``MirrorGrid``).
+    ``count_trades(params)`` = nº de operaciones de esa variante, para el informe (no afecta al aprobado).
     """
-    names = list(base_params) if vary is None else list(vary)
+    excluded = set(exclude)
+    if excluded - set(base_params):
+        raise ValueError(f"parámetros excluidos que no existen: {sorted(excluded - set(base_params))}")
+    names = [k for k in (base_params if vary is None else vary) if k not in excluded]
     unknown = set(names) - set(base_params)
     if unknown:
         raise ValueError(f"parámetros a variar que no existen: {sorted(unknown)}")
+    absolute = {k: list(v) for k, v in (absolute_values or {}).items()}
+    for key, values in absolute.items():
+        if key not in base_params or key in excluded:
+            raise ValueError(f"valores absolutos para un parámetro desconocido o excluido: {key}")
+        if not values:
+            raise ValueError(f"lista de valores absolutos vacía para {key}")
+    for grid in mirror_grids:
+        for key in (grid.first, grid.second):
+            if key not in base_params or key in excluded:
+                raise ValueError(f"par en espejo con un parámetro desconocido o excluido: {key}")
+        if grid.first == grid.second or not grid.values:
+            raise ValueError("un par en espejo necesita dos parámetros distintos y al menos una fila de valores")
     if not set(integer_params) <= set(base_params):
         raise ValueError(f"integer_params desconocidos: {sorted(set(integer_params) - set(base_params))}")
-    if not names:
+    if not names and not absolute and not mirror_grids:
         raise ValueError("no hay parámetros que variar")
     if not 0 < max_change < 1 or any(not -1 < s < 1 or s == 0 for s in steps):
         raise ValueError("los cambios relativos deben estar en (−1, 1) y no ser 0")
@@ -95,6 +142,14 @@ def parameter_plateau(
         if key in integer_params and (value != int(value) or value < 1):
             raise ValueError(f"el parámetro entero {key} debe ser >= 1 y entero, es {value}")
     integers = set(integer_params)
+
+    def check_absolute(key: str, value: float) -> float:
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"valor absoluto no finito para {key}")
+        if key in integers and (value != int(value) or value < 1):
+            raise ValueError(f"valor absoluto de {key} debe ser entero >= 1, es {value}")
+        return value
 
     def perturb(key: str, factor: float) -> float:
         value = base[key] * factor
@@ -113,7 +168,20 @@ def parameter_plateau(
             params[key] = perturb(key, 1.0 + rng.uniform(-max_change, max_change))
         candidates.append(("joint", params))
 
+    for key, values in absolute.items():
+        for value in values:
+            params = dict(base)
+            params[key] = check_absolute(key, value)
+            candidates.append(("absolute", params))
+    for grid in mirror_grids:
+        for first_value, second_value in grid.values:
+            params = dict(base)
+            params[grid.first] = check_absolute(grid.first, first_value)
+            params[grid.second] = check_absolute(grid.second, second_value)
+            candidates.append(("mirror", params))
+
     base_score = float(evaluate(dict(base)))
+    base_trades = int(count_trades(dict(base))) if count_trades is not None else None
     threshold = (1.0 - max_drop) * base_score
     seen: set[tuple[tuple[str, float], ...]] = {tuple(sorted(base.items()))}
     variants: list[Variant] = []
@@ -122,14 +190,15 @@ def parameter_plateau(
         if key_tuple in seen:  # redondeo de enteros o parámetro 0: no es una variante nueva
             continue
         seen.add(key_tuple)
-        changed = tuple(k for k in names if params[k] != base[k])
+        changed = tuple(k for k in base if params[k] != base[k])
         try:
             score = float(evaluate(dict(params)))
         except ValueError as exc:
             variants.append(Variant(kind, params, changed, None, str(exc)))
             continue
         ok = math.isfinite(score) and math.isfinite(base_score) and score >= threshold
-        variants.append(Variant(kind, params, changed, score, ok=ok))
+        trades = int(count_trades(dict(params))) if count_trades is not None else None
+        variants.append(Variant(kind, params, changed, score, ok=ok, n_trades=trades))
 
     valid = [v for v in variants if v.score is not None]
     scores = [v.score if v.score is not None and math.isfinite(v.score) else -math.inf for v in valid]
@@ -164,7 +233,22 @@ def parameter_plateau(
         reason=reason,
         max_drop=max_drop,
         min_fraction_ok=min_fraction_ok,
+        base_n_trades=base_trades,
     )
+
+
+def format_plateau_report(result: PlateauResult) -> str:
+    """Informe en texto: una línea por variante con puntuación, nº de operaciones y si está bien."""
+    trades = "?" if result.base_n_trades is None else str(result.base_n_trades)
+    lines = [f"{result.reason}", f"base: puntuación {result.base_score:.4g}, operaciones {trades}"]
+    for v in result.variants:
+        what = ", ".join(f"{k}={v.params[k]:g}" for k in v.changed)
+        n = "?" if v.n_trades is None else str(v.n_trades)
+        if v.score is None:
+            lines.append(f"  [{v.kind}] {what}: INVÁLIDA ({v.error})")
+        else:
+            lines.append(f"  [{v.kind}] {what}: puntuación {v.score:.4g}, operaciones {n}, {'bien' if v.ok else 'MAL'}")
+    return "\n".join(lines)
 
 
 class ShuffleMethod(StrEnum):

@@ -17,6 +17,7 @@ from pathlib import Path
 from core.contracts import AssetClass, Instrument
 from data.cleaning import CleaningReport, clean, to_bars
 from data.config import DataConfig, load_data_config
+from data.exchanges import canonical_exchange
 from data.sources.base import DataSource
 from data.store import BarStore, ParquetBackend, WriteResult
 
@@ -111,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config = load_data_config(args.config)
-    instrument = Instrument(args.symbol, AssetClass(args.asset), args.currency, args.exchange)
+    instrument = Instrument(args.symbol, AssetClass(args.asset), args.currency, canonical_exchange(args.exchange))
     store = BarStore(ParquetBackend(config.store_path))
     end: datetime = args.end or datetime.now(UTC)
     report = ingest(build_source(args.source, config), instrument, args.start, end, store, config)
