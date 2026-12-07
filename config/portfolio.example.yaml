@@ -67,3 +67,24 @@ stop:
   atr_multiple: 2.0      # stop_distance = atr_multiple × ATR / precio
   min_distance: 0.005    # 0,5 %
   max_distance: 0.30     # 30 %
+
+# Ajuste de riesgo por eventos (S11, reglas R1–R6 de I5): multiplicador 0..1 de base_risk SOLO para entradas nuevas;
+# el mínimo de las reglas activas, nunca > 1; los FLAT no se tocan. Todo PROVISIONAL (a fijar por walk-forward).
+# category / id_prefix deben coincidir con lo que emiten las fuentes de events/: R1 usa events/fear.py (C5, ya en
+# main). R2–R6 dependen de C10, C14 y C15 (aún no están): sus category/id_prefix son los propuestos en I5 y hay que
+# revisarlos cuando entren esas fuentes. Mientras no haya eventos de esas categorías, no actúan.
+event_overlay:
+  enabled: true
+  rules:
+    - {name: R1 miedo VIX, category: miedo, id_prefix: "miedo:^VIX", asset_classes: [stock, etf, index],
+       impact_reduction: 0.5}                                  # 1 − 0,5 × impact (VIX 22 → 1; VIX 40 → 0,5)
+    - {name: R2 put/call alto, category: miedo, id_prefix: "put_call", asset_classes: [stock, etf, index],
+       multiplier: 0.75}
+    - {name: R3 resultados próximos, category: resultados, scope: instrument, asset_classes: [stock],
+       multiplier: 0.0}                                        # la ventana (2 sesiones antes, 1 después) la da C10
+    - {name: R4 noticia grave de empresa, category: noticias, scope: instrument, min_impact: 0.7,
+       asset_classes: [stock, etf], multiplier: 0.0, active_days: 5}   # ≈ 3 sesiones; en sombra hasta C15
+    - {name: R5 miedo cripto extremo, category: miedo, id_prefix: "crypto_fear", asset_classes: [crypto],
+       multiplier: 0.5}
+    - {name: R6 evento cripto grave, category: noticias_cripto, min_impact: 0.7, asset_classes: [crypto],
+       multiplier: 0.0, active_days: 2}
