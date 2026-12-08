@@ -16,6 +16,10 @@ Tiempo: unos 45 minutos la primera vez.
   *Procesador*). Si pone **Snapdragon** o **Microsoft SQ1/SQ2** (Surface ARM), avisa antes de seguir: en esas IB
   Gateway funciona emulado y no está probado.
 - **4 GB de RAM** como mínimo (8 GB mejor) y unos 5 GB libres de disco.
+- **Surface Pro 7:** vale (todas llevan Intel de 10.ª generación). Si es la de 4 GB, cierra los demás programas
+  cuando la dejes operando. Como va a estar siempre enchufada, activa el **límite de batería** para cuidarla:
+  apágala, mantén **subir volumen** y pulsa encendido → *Boot configuration* → *Advanced options* →
+  **Enable Battery Limit mode** → *Exit*. La batería se queda al 50 % y sigue sirviendo de reserva ante un corte.
 - El ordenador tiene que quedarse **encendido y enchufado**. Puedes cerrar la tapa y bloquearlo; no lo apagues ni
   cierres la sesión.
 - Ten a mano el **usuario y la contraseña de tu cuenta paper** de IBKR (distintos de los de la real: Portal de
