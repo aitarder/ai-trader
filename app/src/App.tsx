@@ -7,6 +7,7 @@ import { notify } from "./lib/notify";
 import { useSettings } from "./lib/settings";
 import type { Status } from "./lib/types";
 import { Ajustes } from "./views/Ajustes";
+import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
 import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
@@ -27,6 +28,7 @@ type Section =
   | "graficos"
   | "montecarlo"
   | "estrategias"
+  | "aprendizaje"
   | "backtests"
   | "agente"
   | "ajustes";
@@ -41,6 +43,7 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "graficos", group: "Análisis", label: "Gráficos", icon: "velas", title: "Gráficos", subtitle: "Velas con entradas, salidas, stops e indicadores de cada estrategia" },
   { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
   { id: "estrategias", group: "Análisis", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
+  { id: "aprendizaje", group: "Análisis", label: "Aprendizaje", icon: "aprendizaje", title: "Aprendizaje", subtitle: "Cómo aprende el bot: versiones del modelo, pesos, pruebas y propuestas" },
   { id: "backtests", group: "Análisis", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
   { id: "agente", group: "Agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
   { id: "ajustes", group: "Sistema", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
@@ -155,6 +158,7 @@ export function App() {
             )}
             {section === "montecarlo" && <MonteCarlo />}
             {section === "estrategias" && <Estrategias />}
+            {section === "aprendizaje" && <Aprendizaje />}
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
             {section === "ajustes" && <Ajustes status={status} />}
@@ -176,14 +180,15 @@ function NavItem({
   onSelect: (s: Section) => void;
   badge?: number;
 }) {
-  const index = (SECTIONS.findIndex((x) => x.id === item.id) + 1) % 10;
+  const position = SECTIONS.findIndex((x) => x.id === item.id) + 1;
+  const index = position > 10 ? null : position % 10; // los atajos llegan hasta la décima sección
   const mac = navigator.platform.toLowerCase().includes("mac");
   return (
     <button
       className="nav-item"
       aria-current={active ? "page" : undefined}
       onClick={() => onSelect(item.id)}
-      title={`${item.label} (${mac ? "⌘" : "Ctrl+"}${index})`}
+      title={index === null ? item.label : `${item.label} (${mac ? "⌘" : "Ctrl+"}${index})`}
     >
       <Icon name={item.icon} />
       {item.label}
