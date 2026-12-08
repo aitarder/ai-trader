@@ -16,11 +16,13 @@ y parar todo con un botón. La app **nunca habla con el broker ni guarda claves*
 | Monte Carlo | De la cuenta: abanico de las próximas 50/100/250 operaciones remezclando las reales, probabilidad de perder, reparto del capital final y caída máxima con otros órdenes contra el límite de riesgo. De un activo: el contraste del director (probabilidad a favor, de tocar el stop y resultado medio) con horizonte, stop y sentido a elegir |
 | Estrategias | Peso del voto de cada estrategia según el ML (S20) y sus parámetros (solo lectura) |
 | Backtests | Lanzar uno (periodo, activos, capital) y leer el informe; backtests guardados con su curva y números; informes de validación (walk-forward, CPCV, robustez); **comparar** 2 a 6 backtests guardados (curvas superpuestas y métricas en tabla); **validar desde la app** (lanza `tools.validar_todo` en segundo plano con progreso; avisa si no hay internet) |
+| Aprendizaje | Cómo aprende el bot, solo lectura: versiones del modelo (fecha, operaciones, aprobada o rechazada, pérdida frente a la referencia), pesos por estrategia y su evolución, próximo reentreno y operaciones que faltan (o "el director vota sin ML"), acierto mensual del voto de cada estrategia, registro de pruebas con Sharpe deflactado y aviso de sobreajuste, y propuestas del laboratorio con su estado |
+| Backtests | Lanzar uno (periodo, activos, capital) y leer el informe; backtests guardados con su curva y números; informes de validación (walk-forward, CPCV, robustez) |
 | Preguntar al agente | Chat para preguntarle cualquier cosa sobre la cuenta, las operaciones, el diario o las estrategias. Contesta Claude (con el límite de gasto mensual de `config/engine_ai`) o un modelo local (Ollama u otro compatible con OpenAI), elegido en `.env`, con los datos del motor; solo explica, nunca opera |
 | Ajustes | Conexión y token, capital asignado, modo de operación, notificaciones y **alertas configurables** (caída desde el máximo, precio cerca del stop, vela atrasada, decisión bloqueada por riesgo, motor sin dar pasos; solo avisan), claro/oscuro, modo demostración |
 
 Siempre visibles: el modo (Simulación · paper) y **Parar todo** (kill-switch, pide un motivo). Si el kill-switch está
-activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl + 1…8 para cambiar de sección.
+activo aparece una franja roja con **Reanudar** (pide quién). Atajos: ⌘/Ctrl + 1…9 y 0 para cambiar de sección.
 
 ## Instalarla (para cualquier colega)
 

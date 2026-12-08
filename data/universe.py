@@ -10,15 +10,15 @@ supervivencia), y además los tickers se reutilizan (el mismo símbolo puede ser
 - ``load_universe_csv``: carga desde un CSV con columnas ``id, symbol, asset_class, exchange, currency,
   listed_from, listed_to`` (y, opcional, ``delist_reason``). Fechas ISO (AAAA-MM-DD).
 
-Pedir una fecha posterior a "hoy" es leer el futuro: ``LookAheadError``. ``Instrument`` (en ``core/``) no lleva el
-id permanente: de momento vive en ``Listing``; añadirlo a ``Instrument`` queda como propuesta en el PR.
+Pedir una fecha posterior a "hoy" es leer el futuro: ``LookAheadError``. ``Listing`` rellena
+``Instrument.instrument_id`` con su ``id`` permanente (X1); ese campo no entra en la igualdad ni en el hash.
 """
 
 from __future__ import annotations
 
 import csv
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Protocol
@@ -45,6 +45,12 @@ class Listing:
     def __post_init__(self) -> None:
         if not self.id.strip():
             raise UniverseError("Listing sin id")
+        inst_id = self.instrument.instrument_id
+        if inst_id is None:
+            # El Instrument lleva el id permanente (core, X1); no entra en == ni en hash.
+            object.__setattr__(self, "instrument", replace(self.instrument, instrument_id=self.id))
+        elif inst_id != self.id:
+            raise UniverseError(f"{self.id}: el Instrument trae instrument_id distinto ({inst_id})")
         if self.listed_to is not None and self.listed_to < self.listed_from:
             raise UniverseError(f"{self.id}: listed_to {self.listed_to} anterior a listed_from {self.listed_from}")
 

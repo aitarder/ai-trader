@@ -30,6 +30,8 @@ Rutas (JSON):
   navegador, sin instalar la app de escritorio.
 - S7e (``product_api/funcional.py``): ``/salud``, ``/exportar/{diario|operaciones|estadisticas}`` (CSV),
   ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal`` y ``/validacion``; ``/diario`` admite más filtros.
+- ``GET /aprendizaje`` (resumen), ``/aprendizaje/modelos``, ``/aprendizaje/pruebas``, ``/aprendizaje/propuestas``:
+  cómo aprende el bot, solo lectura (``product_api/aprendizaje.py``, bloque S7d).
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
 - ``POST /backtests`` ``{"desde": "2015-01-01", "hasta": null, "simbolos": null, "capital": null}`` →
   ``GET /backtests/{id}``: lanza ``engine.backtest`` en otro proceso y devuelve su informe al terminar.
@@ -72,7 +74,8 @@ from engine.journal import (
 )
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
-from product_api import funcional, funcional_routes
+from portfolio.ml_weights import MLConfig
+from product_api import aprendizaje, funcional, funcional_routes
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
@@ -95,6 +98,8 @@ class ApiSettings:
     model_path: Path | None = None  # S7e: ml_model.json (None = el de config/ml)
     health_inputs: Callable[[], Any] | None = None  # S7e: tests de /salud (None = config real)
     web_dir: Path | None = None  # app ya compilada que se sirve en / (None = no servir)
+    ml_config: MLConfig | None = None  # S7d: None = config/ml
+    proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
 
     @property
     def status_path(self) -> Path:
@@ -645,6 +650,7 @@ def create_app(
         explain=_explain,
         inputs=settings.health_inputs,
     )
+    aprendizaje.add_routes(app, settings, deps)
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

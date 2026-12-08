@@ -97,3 +97,23 @@ def test_bad_csv_is_rejected(tmp_path: Path) -> None:
     bad_class = "id,symbol,asset_class,exchange,currency,listed_from,listed_to\nA,A,bono,NYSE,USD,2000-01-02,\n"
     with pytest.raises(UniverseError, match="asset_class"):
         load_universe_csv(_csv(tmp_path, bad_class))
+
+
+def test_listing_rellena_instrument_id_sin_cambiar_la_igualdad(tmp_path: Path) -> None:
+    uni = load_universe_csv(_csv(tmp_path))
+    old = uni.get("TKR_A")
+    new = uni.get("TKR_B")
+    assert old is not None and new is not None
+    assert old.instrument.instrument_id == "TKR_A"
+    assert new.instrument.instrument_id == "TKR_B"
+    # mismo ticker reutilizado: distinto id, pero el Instrument sigue comparando igual (compatibilidad)
+    assert old.instrument == new.instrument
+    assert hash(old.instrument) == hash(new.instrument)
+    assert Instrument("TKR", AssetClass.STOCK, exchange="NYSE") == old.instrument
+
+
+def test_listing_con_instrument_id_distinto_falla() -> None:
+    inst = Instrument("X", AssetClass.STOCK, instrument_id="OTRO")
+    with pytest.raises(UniverseError):
+        Listing(id="X1", instrument=inst, listed_from=date(2000, 1, 1))
+    assert Instrument("X", AssetClass.STOCK).instrument_id is None

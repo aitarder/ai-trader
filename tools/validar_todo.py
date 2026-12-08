@@ -32,14 +32,12 @@ import math
 import re
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
@@ -50,7 +48,6 @@ from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
 from data.models import DataSourceUnavailableError
 from data.store import BarStore, ParquetBackend, PointInTimeReader, StorageBackend
-from engine import backtest as engine_backtest
 from engine.backtest import PreloadedReader, run_backtest, suspicious_jumps
 from engine.runner import EngineConfig
 from risk.costs import CostModel
@@ -342,17 +339,6 @@ def base_params(spec: StrategySpec, mode: str) -> dict[str, float]:
 # ------------------------------------------------------------------------------------------- motor de pruebas
 
 
-@contextmanager
-def single_strategy(build: Callable[[BarReader, Sequence[Instrument]], BaseStrategy]) -> Iterator[None]:
-    """Hace que ``engine.backtest.run_backtest`` use SOLO la estrategia de ``build`` (hoy trae tres fijas).
-
-    Es un parche temporal: ``run_backtest`` no admite todavía una lista de estrategias. Propuesta en el PR: un
-    argumento ``strategies=`` en ``run_backtest`` (es de ``engine/``, no se toca aquí) para quitar este parche.
-    """
-    with mock.patch.object(engine_backtest, "default_strategies", lambda reader, universe: [build(reader, universe)]):
-        yield
-
-
 def trailing_stop_field() -> str | None:
     """Nombre del campo de ``EngineConfig`` que activaría el stop trailing, o ``None`` si el motor aún no lo tiene.
 
@@ -416,12 +402,12 @@ class WalkForwardRunner:
                 costs=self.costs,
                 config=config,
                 actions=self.actions,
+                strategies=lambda reader, universe: [build(reader, universe)],
             )
             curve = tuple((at, eq) for at, eq in result.daily_equity if window.test_start <= at <= window.test_end)
             return FoldResult(window, curve, tuple(result.fills))
 
-        with single_strategy(build):
-            outcome = run_walk_forward(self.windows, evaluate, self.periods_per_year)
+        outcome = run_walk_forward(self.windows, evaluate, self.periods_per_year)
         self.cache[key] = outcome
         return outcome
 

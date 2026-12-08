@@ -12,3 +12,6 @@ Rutas y reglas en el docstring de `app.py`. Lee la foto de estado y el diario qu
 `POST|GET /validacion`; `GET /diario` admite `desde`, `hasta`, `estrategia`, `veredicto` y `resultado`.
 Todo de solo lectura salvo lanzar la validación (otro proceso, nunca órdenes ni `risk/`).
 Pruebas: `python -m pytest tests/test_product_api_funcional.py`.
+**S7d, `aprendizaje.py`:** rutas `GET /aprendizaje`, `/aprendizaje/modelos`, `/aprendizaje/pruebas` y
+`/aprendizaje/propuestas` (solo lectura: `ml_model.json`, `trial_registry.jsonl`, propuestas de `engine_ai` y el diario).
+Pruebas: `python -m pytest tests/test_product_api_aprendizaje.py`.

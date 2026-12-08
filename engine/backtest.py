@@ -25,7 +25,7 @@ import bisect
 import csv
 import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
@@ -133,6 +133,9 @@ def daily_last(curve: Sequence[tuple[datetime, float]]) -> list[tuple[datetime, 
     return [by_day[d] for d in sorted(by_day)]
 
 
+StrategiesArg = Sequence[BaseStrategy] | Callable[[BarReader, Sequence[Instrument]], Sequence[BaseStrategy]]
+
+
 def run_backtest(
     *,
     base_reader: BarReader,
@@ -150,6 +153,7 @@ def run_backtest(
     broker_stops: bool = True,
     sessions: SessionCalendar | None = None,
     delistings: DelistingSource | None = None,
+    strategies: StrategiesArg | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
@@ -166,6 +170,9 @@ def run_backtest(
     ``actions`` (C3): splits y dividendos. Con ellos, ``base_reader`` debe ir SIN ajustar: estrategias y director
     leen precios ajustados point-in-time (cada paso, con lo conocido en ese paso) y el simulador ejecuta a precios
     reales y aplica splits y dividendos a las posiciones.
+    ``strategies``: estrategias a usar. ``None`` = las ★ de siempre (``default_strategies``). Puede ser una lista ya
+    construida o una función ``(reader, universe) -> estrategias``; esta última recibe el lector del motor (con
+    guarda y ajuste point-in-time), que es lo correcto cuando la estrategia lee precios por su cuenta.
     """
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("start y end deben llevar zona horaria")
@@ -191,6 +198,12 @@ def run_backtest(
         exec_reader = (
             GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
         )
+    if strategies is None:
+        chosen: Sequence[BaseStrategy] = default_strategies(reader, universe)
+    elif callable(strategies):
+        chosen = strategies(reader, universe)
+    else:
+        chosen = strategies
     kill_switch = KillSwitch()
     memory = MemoryJournal()
     disk = JsonlJournal(output_dir / "journal.jsonl", durable=False) if output_dir else None
@@ -201,7 +214,7 @@ def run_backtest(
     engine = Engine(
         reader=reader,
         universe=universe,
-        strategies=default_strategies(reader, universe),
+        strategies=chosen,
         director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,

@@ -27,6 +27,7 @@ import {
   demoValidations,
   demoWeekly,
 } from "./demoFuncional";
+import { demoLearning, demoModels, demoProposals, demoTrials } from "./demoAprendizaje";
 import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
 // Modo demostración: respuestas FICTICIAS con la misma forma que la API, para enseñar la app sin motor.
@@ -477,6 +478,14 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
       const reply: ChatReply = { respuesta: DEMO_ANSWER, modelo: "demostración", coste_usd: 0, gastado_mes: 0, presupuesto_mes: 0 };
       return reply as T;
     }
+    case "GET /aprendizaje":
+      return demoLearning(now) as T;
+    case "GET /aprendizaje/modelos":
+      return demoModels(now) as T;
+    case "GET /aprendizaje/pruebas":
+      return demoTrials(now) as T;
+    case "GET /aprendizaje/propuestas":
+      return demoProposals(now) as T;
     case "GET /estrategias":
       return { estrategias: STRATEGIES } as T;
     case "GET /modo":

@@ -18,8 +18,9 @@ fuente (Yahoo / CCXT / CSV) → RawBar fechada por CIERRE en UTC
 
 | Archivo | Qué hace |
 | --- | --- |
-| `sources/` | Adaptadores: `CsvSource`, `YahooSource` (diario), `CcxtSource` (cripto, con paginación) |
-| `sessions.py` | Hora real de cierre de cada mercado (con horario de verano) para fechar velas diarias |
+| `sources/` | Adaptadores: `CsvSource`, `YahooSource` (diario o `yahoo:1h`), `IbkrHistorySource` (`ibkr:1h`), `CcxtSource` (cripto, con paginación) |
+| `sessions.py` | Hora real de cierre de cada mercado (con horario de verano) para fechar velas diarias; `hour_bars` da la rejilla de velas de 1 h de la sesión |
+| `intraday.py` | C23: velas de 1 h de bolsa: solo dentro de la sesión, fechadas por cierre, `available_at` = cierre + margen (`intraday` en `config/data*.yaml`) |
 | `cleaning.py` | Validación, duplicados, velas sin cerrar, saltos sospechosos y `available_at` |
 | `store.py` | `BarStore` de solo añadir, backends Memoria/Parquet y `PointInTimeReader` (opción `adjusted=True`) |
 | `corporate_actions.py` | C3: `CorporateAction` (split, contra-split, dividendo), fuente en memoria, CSV, ajuste point-in-time y `AdjustedReader` |
@@ -37,6 +38,16 @@ pip install -e ".[dev,data,sources]"
 python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source yahoo --start 2015-01-01
 python -m data.ingest --symbol BTC/USDT --asset crypto --currency USDT --source ccxt:kraken --start 2020-01-01
 ```
+
+Velas de 1 h de acciones y ETF (C23), con la misma sintaxis que cripto (`ccxt:<exchange>:1h`; el símbolo va aparte):
+
+```powershell
+python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source yahoo:1h --start 2025-01-01   # ~730 días como máximo
+python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source ibkr:1h --start 2022-01-01    # TWS/Gateway abierto
+```
+
+**Un activo = un marco temporal por almacén**: SPY diario y SPY de 1 h se mezclarían en el mismo archivo. Para 1 h usa otro
+`store_path` (copia `config/data.example.yaml` a otro archivo, cambia `store_path` y pásalo con `--config`).
 
 Los datos quedan en `data_store/bars/` (ignorado por git). Para leerlos desde código:
 
