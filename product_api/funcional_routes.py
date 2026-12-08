@@ -143,7 +143,8 @@ def add_routes(
     @app.post("/validacion", dependencies=guard, status_code=202)
     def lanzar_validacion(body: ValidationIn, request: Request) -> dict[str, Any]:
         try:
-            job: dict[str, Any] = runner.start(download=body.descargar, quick=body.rapido, strategies=body.estrategias).to_dict()
+            started = runner.start(download=body.descargar, quick=body.rapido, strategies=body.estrategias)
+            job: dict[str, Any] = started.to_dict()
         except ValidationProblem as p:
             raise HTTPException(p.status, p.detail) from p
         if log:

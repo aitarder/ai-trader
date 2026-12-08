@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from product_api.equipo import NOTE_KINDS, TeamProblem, TeamService
+from product_api.equipo import NOTE_KINDS, TeamProblemError, TeamService
 
 
 class HeartbeatIn(BaseModel):
@@ -37,7 +37,7 @@ def add_routes(app: FastAPI, team: TeamService, deps: Sequence[Any]) -> None:
     def wrap(fn: Any) -> Any:
         try:
             return fn()
-        except TeamProblem as p:
+        except TeamProblemError as p:
             raise HTTPException(p.status, p.detail) from p
 
     @app.get("/equipo/yo", dependencies=guard)

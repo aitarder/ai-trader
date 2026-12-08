@@ -692,7 +692,8 @@ def create_app(
         if body.hasta is not None and body.hasta < body.desde:
             raise HTTPException(422, "hasta no puede ser anterior a desde")
         job = _job_dict(runner.start(body))
-        note(request, "backtest", {"id": job["id"], "desde": body.desde.isoformat(), "hasta": body.hasta and body.hasta.isoformat()})
+        until = body.hasta.isoformat() if body.hasta else None
+        note(request, "backtest", {"id": job["id"], "desde": body.desde.isoformat(), "hasta": until})
         return job
 
     @app.get("/backtests", dependencies=deps)

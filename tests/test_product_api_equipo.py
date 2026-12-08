@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from product_api import equipo
-from product_api.equipo import TeamProblem, TeamService
+from product_api.equipo import TeamProblemError, TeamService
 
 TC = "c" * 20
 TS = "s" * 20
@@ -105,10 +105,10 @@ def test_notas_crear_editar_archivar(tmp_path: Path) -> None:
 
     edited = t.edit_note("carlos", n["id"], "Stop de SPY revisado", T0 + timedelta(hours=1))
     assert edited["texto"] == "Stop de SPY revisado" and edited["editada"] is not None
-    with pytest.raises(TeamProblem) as e:
+    with pytest.raises(TeamProblemError) as e:
         t.edit_note("sebas", n["id"], "x")
     assert e.value.status == 403
-    with pytest.raises(TeamProblem) as e2:
+    with pytest.raises(TeamProblemError) as e2:
         t.archive_note("sebas", n["id"])
     assert e2.value.status == 403
     t.archive_note("carlos", n["id"])
@@ -124,11 +124,12 @@ def test_notas_crear_editar_archivar(tmp_path: Path) -> None:
 
 def test_notas_validaciones(tmp_path: Path) -> None:
     t = TeamService(tmp_path, enabled=True)
-    for args in (("  ", None, None), ("a", "decision", None), ("a", None, "x"), ("a", "otra", "x"), ("a" * 4001, None, None)):
-        with pytest.raises(TeamProblem) as e:
+    malas = (("  ", None, None), ("a", "decision", None), ("a", None, "x"), ("a", "otra", "x"), ("a" * 4001, None, None))
+    for args in malas:
+        with pytest.raises(TeamProblemError) as e:
             t.add_note("carlos", *args)
         assert e.value.status == 422
-    with pytest.raises(TeamProblem) as e404:
+    with pytest.raises(TeamProblemError) as e404:
         t.edit_note("carlos", "no-existe", "x")
     assert e404.value.status == 404
 
@@ -167,7 +168,8 @@ def test_rutas_exigen_token_de_usuario(tmp_path: Path) -> None:
 def test_sin_equipo_todo_igual_que_antes(tmp_path: Path) -> None:
     c = client(tmp_path, team=None)
     assert c.get("/estado").status_code == 200
-    assert c.get("/equipo/yo").json() == {"usuario": "local", "modo_equipo": False, "equipo": [], "tipos_nota": list(equipo.NOTE_KINDS)}
+    yo = c.get("/equipo/yo").json()
+    assert yo == {"usuario": "local", "modo_equipo": False, "equipo": [], "tipos_nota": list(equipo.NOTE_KINDS)}
     assert c.put("/capital", json={"valor": 5000}).json() == {"enviado": True, "valor": 5000}
     assert not (tmp_path / "equipo_actividad.jsonl").exists()
     c2 = client(tmp_path, team=None, token="viejo")
@@ -198,7 +200,8 @@ def test_actividad_de_acciones_existentes(tmp_path: Path) -> None:
 
 def test_presencia_y_notas_por_rutas(tmp_path: Path) -> None:
     c = client(tmp_path)
-    assert c.post("/equipo/latido", headers=auth(TC), json={"pantalla": "Diario"}).json() == {"ok": True, "usuario": "carlos"}
+    latido = c.post("/equipo/latido", headers=auth(TC), json={"pantalla": "Diario"}).json()
+    assert latido == {"ok": True, "usuario": "carlos"}
     c.post("/equipo/latido", headers=auth(TS), json={})
     con = c.get("/equipo/conectados", headers=auth(TS)).json()["conectados"]
     assert {x["usuario"]: x["pantalla"] for x in con} == {"carlos": "Diario", "sebas": None}

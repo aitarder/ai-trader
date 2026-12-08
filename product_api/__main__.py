@@ -16,7 +16,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m product_api", description="API local de AI Trader (S6)")
     parser.add_argument("--puerto", type=int, default=8765)
     parser.add_argument(
-        "--host", default="127.0.0.1", help="dirección donde escuchar (por defecto 127.0.0.1; para el equipo, la IP de Tailscale)"
+        "--host",
+        default="127.0.0.1",
+        help="dirección donde escuchar (por defecto 127.0.0.1; para el equipo, la IP de Tailscale)",
     )
     args = parser.parse_args()
     try:

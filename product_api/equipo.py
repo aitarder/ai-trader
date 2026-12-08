@@ -34,7 +34,7 @@ ADMIN_USER = "admin"  # entra con el API_TOKEN único estando el modo equipo act
 _SCREEN_RE = re.compile(r"^[A-Za-z0-9_ .áéíóúñÁÉÍÓÚÑ/-]{1,40}$")
 
 
-class TeamProblem(Exception):
+class TeamProblemError(Exception):
     """Algo no válido en una petición del equipo (la ruta lo convierte en HTTP ``status``)."""
 
     def __init__(self, status: int, detail: str) -> None:
@@ -311,23 +311,33 @@ class TeamService:
                 counts[str(n["ref"])] = counts.get(str(n["ref"]), 0) + 1
         return counts
 
-    def add_note(self, user: str, text: str, kind: str | None, ref: str | None, now: datetime | None = None) -> dict[str, Any]:
+    def add_note(
+        self, user: str, text: str, kind: str | None, ref: str | None, now: datetime | None = None
+    ) -> dict[str, Any]:
         text = text.strip()
         if not text:
-            raise TeamProblem(422, "la nota está vacía")
+            raise TeamProblemError(422, "la nota está vacía")
         if len(text) > 4000:
-            raise TeamProblem(422, "la nota es demasiado larga (máximo 4000 caracteres)")
+            raise TeamProblemError(422, "la nota es demasiado larga (máximo 4000 caracteres)")
         if (kind is None) != (ref is None):
-            raise TeamProblem(422, "una nota ligada necesita tipo y referencia a la vez")
+            raise TeamProblemError(422, "una nota ligada necesita tipo y referencia a la vez")
         if kind is not None and kind not in NOTE_KINDS:
-            raise TeamProblem(422, f"tipo debe ser uno de {list(NOTE_KINDS)}")
+            raise TeamProblemError(422, f"tipo debe ser uno de {list(NOTE_KINDS)}")
         if ref is not None and not 0 < len(ref.strip()) <= 200:
-            raise TeamProblem(422, "la referencia no es válida")
+            raise TeamProblemError(422, "la referencia no es válida")
         at = (now or _now()).isoformat()
         nid = uuid.uuid4().hex[:12]
         self._append(
             self.notes_path,
-            {"op": "crear", "id": nid, "at": at, "autor": user, "texto": text, "tipo": kind, "ref": ref.strip() if ref else None},
+            {
+                "op": "crear",
+                "id": nid,
+                "at": at,
+                "autor": user,
+                "texto": text,
+                "tipo": kind,
+                "ref": ref.strip() if ref else None,
+            },
         )
         self.log(user, "nota", {"id": nid, "tipo": kind, "ref": ref, "texto": text[:120]}, now)
         return self._fold_notes()[nid]
@@ -335,16 +345,16 @@ class TeamService:
     def _own_note(self, user: str, nid: str) -> dict[str, Any]:
         note = self._fold_notes().get(nid)
         if note is None:
-            raise TeamProblem(404, "no existe esa nota")
+            raise TeamProblemError(404, "no existe esa nota")
         if note["autor"] != user:
-            raise TeamProblem(403, f"esa nota es de {note['autor']}: solo su autor puede cambiarla")
+            raise TeamProblemError(403, f"esa nota es de {note['autor']}: solo su autor puede cambiarla")
         return note
 
     def edit_note(self, user: str, nid: str, text: str, now: datetime | None = None) -> dict[str, Any]:
         self._own_note(user, nid)
         text = text.strip()
         if not text or len(text) > 4000:
-            raise TeamProblem(422, "el texto de la nota debe tener entre 1 y 4000 caracteres")
+            raise TeamProblemError(422, "el texto de la nota debe tener entre 1 y 4000 caracteres")
         self._append(self.notes_path, {"op": "editar", "id": nid, "at": (now or _now()).isoformat(), "texto": text})
         return self._fold_notes()[nid]
 
