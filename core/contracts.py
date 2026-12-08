@@ -85,6 +85,10 @@ class Instrument:
     asset_class: AssetClass
     currency: str = "USD"
     exchange: str | None = None
+    # Identificador permanente (los tickers se reutilizan; lo da ``data/universe.py``). No participa en la igualdad
+    # ni en el hash: así dos ``Instrument`` iguales de siempre siguen siendo iguales y las claves de diccionario,
+    # el almacén y los tests existentes no cambian.
+    instrument_id: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

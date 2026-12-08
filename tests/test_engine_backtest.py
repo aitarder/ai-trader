@@ -3,6 +3,7 @@ KillSwitch y SimBroker, sobre un almacén point-in-time con datos sintéticos.""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -249,3 +250,33 @@ def test_resumen_con_un_tramo_de_una_hora_y_ganancia_del_10_no_desborda() -> Non
         output_dir=None,
     )
     assert "Equity final 11,000.00" in summary(result)
+
+
+def test_run_backtest_usa_las_estrategias_pasadas() -> None:
+    from core.interfaces import BarReader
+    from engine.backtest import default_strategies
+    from strategies.base_strategy import BaseStrategy
+
+    bars = market()
+    llamadas: list[int] = []
+
+    def solo_la_primera(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
+        llamadas.append(len(universe))
+        return default_strategies(reader, universe)[:1]
+
+    solo = backtest(bars, strategies=solo_la_primera)
+    assert llamadas == [len(UNIVERSE)]
+    por_defecto = backtest(bars)
+    assert solo.daily_equity != por_defecto.daily_equity  # con una estrategia en vez de tres, otro resultado
+
+    # lista ya construida (con el mismo lector que verá el motor no hace falta aquí: solo se comprueba que se usa)
+    reader = memory_reader(bars)
+    lista = backtest(bars, strategies=default_strategies(reader, UNIVERSE)[:1])
+    assert lista.fills is not None
+
+
+def test_run_backtest_estrategias_explicitas_iguales_a_las_de_siempre(result: BacktestResult) -> None:
+    from engine.backtest import default_strategies
+
+    explicit = backtest(market(), strategies=default_strategies)
+    assert explicit.daily_equity == result.daily_equity
