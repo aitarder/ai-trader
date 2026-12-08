@@ -1,0 +1,161 @@
+"""Tests del servidor de la app instalada (S22, ``product_api/sidecar.py``). Sin red ni procesos reales."""
+
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from core.paths import HOME_ENV, REPO_DIR, project_root
+from product_api import sidecar
+
+
+def test_project_root_por_defecto_es_el_repo() -> None:
+    assert project_root({}) == REPO_DIR
+    assert project_root({HOME_ENV: "  "}) == REPO_DIR
+
+
+def test_project_root_con_variable(tmp_path: Path) -> None:
+    assert project_root({HOME_ENV: str(tmp_path)}) == tmp_path.resolve()
+
+
+def test_carpeta_de_usuario_por_sistema() -> None:
+    win = sidecar.user_data_dir({"APPDATA": r"C:\Users\ana\AppData\Roaming"}, "win32")
+    assert str(win).endswith("AI Trader") and "Roaming" in str(win)
+    mac = sidecar.user_data_dir({"HOME": "/Users/ana"}, "darwin")
+    assert mac == Path("/Users/ana/Library/Application Support/AI Trader")
+    linux = sidecar.user_data_dir({"HOME": "/home/ana"}, "linux")
+    assert linux == Path("/home/ana/.local/share/AI Trader")
+
+
+def test_resolve_home_prioridades(tmp_path: Path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    assert sidecar.resolve_home(a, {HOME_ENV: str(b)}) == a.resolve()
+    assert sidecar.resolve_home(None, {HOME_ENV: str(b)}) == b.resolve()
+    assert sidecar.resolve_home(None, {"HOME": str(tmp_path)}) == sidecar.user_data_dir({"HOME": str(tmp_path)})
+
+
+def _bundle(tmp_path: Path) -> Path:
+    bundle = tmp_path / "bundle"
+    (bundle / "config").mkdir(parents=True)
+    (bundle / ".env.example").write_text("API_TOKEN=\n", encoding="utf-8")
+    (bundle / "config" / "risk_limits.example.yaml").write_text("a: 1\n", encoding="utf-8")
+    return bundle
+
+
+def test_prepare_home_crea_y_no_pisa_lo_del_usuario(tmp_path: Path) -> None:
+    bundle, home = _bundle(tmp_path), tmp_path / "home"
+    created = sidecar.prepare_home(home, bundle)
+    assert ".env" in created and "config/risk_limits.example.yaml" in created
+    assert (home / ".env").read_text(encoding="utf-8") == "API_TOKEN=\n"
+    # El usuario edita .env y su propio yaml; una versión nueva cambia el ejemplo.
+    (home / ".env").write_text("API_TOKEN=secreto\n", encoding="utf-8")
+    (home / "config" / "risk_limits.yaml").write_text("a: 9\n", encoding="utf-8")
+    (bundle / "config" / "risk_limits.example.yaml").write_text("a: 2\n", encoding="utf-8")
+    again = sidecar.prepare_home(home, bundle)
+    assert again == ["config/risk_limits.example.yaml"]
+    assert (home / ".env").read_text(encoding="utf-8") == "API_TOKEN=secreto\n"
+    assert (home / "config" / "risk_limits.yaml").read_text(encoding="utf-8") == "a: 9\n"
+    assert (home / "config" / "risk_limits.example.yaml").read_text(encoding="utf-8") == "a: 2\n"
+    assert sidecar.prepare_home(home, bundle) == []
+
+
+def test_prepare_home_en_el_repo_no_copia_nada() -> None:
+    assert sidecar.prepare_home(REPO_DIR, REPO_DIR) == []
+
+
+def test_el_paquete_trae_los_ejemplos() -> None:
+    assert (sidecar.bundle_dir() / ".env.example").exists()
+    assert list((sidecar.bundle_dir() / "config").glob("*.example.yaml"))
+
+
+def test_menos_m_ejecuta_un_modulo(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
+    assert sidecar.main(["-m", "platform", "--terse"]) == 0
+    assert capsys.readouterr().out.strip()
+    assert sidecar.run_module(["-m"]) == 2
+
+
+def test_menos_m_devuelve_el_codigo_de_salida(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "s22_sale_con_3.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    assert sidecar.run_module(["-m", "s22_sale_con_3"]) == 3
+
+
+def test_free_port() -> None:
+    assert sidecar.free_port(8765) == 8765
+    assert 0 < sidecar.free_port(0) < 65536
+
+
+def test_main_prepara_la_carpeta_y_arranca_la_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(HOME_ENV, raising=False)
+    monkeypatch.setattr(sidecar, "bundle_dir", lambda: _bundle(tmp_path))
+    home = tmp_path / "datos"
+    seen: dict[str, object] = {}
+
+    def serve(port: int) -> None:
+        seen["port"] = port
+        seen["cwd"] = Path.cwd()
+        seen["env"] = os.environ[HOME_ENV]
+
+    def no_engine(_home: Path) -> None:
+        raise AssertionError("con --motor no no se arranca el motor")
+
+    try:
+        code = sidecar.main(
+            ["--carpeta", str(home), "--puerto", "9999", "--motor", "no"], serve=serve, start_engine=no_engine
+        )
+    finally:
+        os.environ.pop(HOME_ENV, None)
+    assert code == 0
+    assert seen == {"port": 9999, "cwd": home.resolve(), "env": str(home.resolve())}
+    assert (home / ".env").exists() and (home / "config" / "risk_limits.example.yaml").exists()
+
+
+def test_main_para_el_motor_al_terminar(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sidecar, "bundle_dir", lambda: _bundle(tmp_path))
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        sidecar.main(["--carpeta", str(tmp_path / "d")], serve=lambda _p: None, start_engine=lambda _h: proc)
+    finally:
+        os.environ.pop(HOME_ENV, None)
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.wait(timeout=15) is not None
+
+
+def test_vigilar_entrada_cierra_al_cortarse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sidecar, "bundle_dir", lambda: _bundle(tmp_path))
+    exits: list[int] = []
+
+    def serve(_port: int) -> None:
+        end = time.monotonic() + 5
+        while not exits and time.monotonic() < end:
+            time.sleep(0.01)
+
+    try:
+        sidecar.main(
+            ["--carpeta", str(tmp_path / "d"), "--motor", "no", "--vigilar-entrada"],
+            serve=serve,
+            stdin=io.StringIO("hola\n"),
+            exit_now=exits.append,
+        )
+    finally:
+        os.environ.pop(HOME_ENV, None)
+    assert exits == [0]
+
+
+def test_stop_process_tolera_none_y_terminados() -> None:
+    sidecar.stop_process(None)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait(timeout=15)
+    sidecar.stop_process(proc)

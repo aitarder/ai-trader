@@ -42,6 +42,7 @@ from typing import Any
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
 from core.interfaces import BarReader, CostEstimator
+from core.paths import project_root
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import AdjustedReader, MemoryCorporateActions, load_actions_csv
 from data.exchanges import canonical_exchange
@@ -88,7 +89,7 @@ from validation.walk_forward import (
     walk_forward_windows,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = project_root()  # S22: la carpeta del repo, o AI_TRADER_HOME si está definida
 ENGINE_LOOKBACK_BARS = 400  # velas que ve cada estrategia (cubre momentum con lookback 252 + 20 % + skip)
 STOP_FIXED = "fijo"
 STOP_TRAILING = "trailing"

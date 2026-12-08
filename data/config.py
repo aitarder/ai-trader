@@ -15,10 +15,11 @@ from typing import Any
 import yaml
 
 from core.contracts import AssetClass
+from core.paths import project_root
 from data.sessions import SessionCalendar, SessionClose
 from data.splits import DateSplit
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = project_root()  # S22: la carpeta del repo, o AI_TRADER_HOME si está definida
 DEFAULT_CONFIG = REPO_ROOT / "config" / "data.yaml"
 EXAMPLE_CONFIG = REPO_ROOT / "config" / "data.example.yaml"
 

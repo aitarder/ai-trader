@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import CONFIG_DIR, load_config
+from core.paths import project_root
 from validation.config import ValidationThresholds
 from validation.cpcv import CpcvResult, CpcvSplit, PboResult, Span, probability_of_backtest_overfitting, run_cpcv
 from validation.metrics import EquityCurve
@@ -37,7 +38,7 @@ from validation.robustness import (
 from validation.trial_registry import TrialRegistry
 from validation.walk_forward import WalkForwardResult
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = project_root()  # S22: la carpeta del repo, o AI_TRADER_HOME si está definida
 CHECK_NAMES = ("cpcv_paths", "pbo", "robustness_plateau", "mc_drawdown")
 
 

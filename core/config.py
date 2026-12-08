@@ -15,7 +15,9 @@ from typing import Any
 
 import yaml
 
-CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+from core.paths import project_root
+
+CONFIG_DIR = project_root() / "config"  # S22: AI_TRADER_HOME si está definida
 
 
 def load_config(name: str, config_dir: Path = CONFIG_DIR) -> dict[str, Any]:

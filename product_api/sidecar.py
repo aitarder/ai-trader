@@ -1,0 +1,252 @@
+"""Servidor de la app instalada (bloque S22): ``servidor-app`` dentro del instalador de Mac y Windows.
+
+Es un punto de entrada NUEVO; ``python -m product_api`` y ``tools.arrancar`` siguen igual. Hace lo mismo que
+``Arrancar``, pero pensado para ir empaquetado con PyInstaller y que lo lance la app de escritorio (Tauri):
+
+1. Elige la carpeta de datos del usuario: ``--carpeta``, o la variable ``AI_TRADER_HOME``, o por defecto
+   ``%APPDATA%\\AI Trader`` (Windows), ``~/Library/Application Support/AI Trader`` (Mac) o
+   ``~/.local/share/AI Trader`` (Linux). Fija ``AI_TRADER_HOME`` a esa carpeta (``core/paths.py``) y trabaja
+   dentro de ella: ``.env``, ``config/``, ``data_store``, ``engine_state`` (diario), ``runs`` y ``reports``.
+2. La primera vez la crea, copia ``.env.example`` a ``.env`` (nunca lo sobrescribe) y copia los
+   ``config/*.example.yaml`` (estos se refrescan en cada arranque para que lleguen los valores nuevos de cada
+   versión; los ``config/<nombre>.yaml`` del usuario no se tocan nunca).
+3. Si TWS o IB Gateway en paper responde, arranca el motor (``engine.live --bucle``) como ``tools.arrancar``;
+   ``--motor no`` lo evita.
+4. Arranca la API (``product_api.app``, sin cambios) en ``127.0.0.1`` y el puerto pedido (8765; ``0`` = uno libre).
+
+Uso::
+
+    servidor-app [--puerto 8765] [--carpeta RUTA] [--motor auto|no] [--vigilar-entrada]
+    python -m product_api.sidecar ...          # lo mismo sin empaquetar
+
+La API lanza backtests y validaciones con ``[sys.executable, "-m", "engine.backtest", ...]``. Empaquetado,
+``sys.executable`` es este mismo ejecutable, así que ``servidor-app -m <módulo> [args]`` ejecuta ese módulo como
+haría ``python -m``. ``--vigilar-entrada`` (lo pasa la app): cuando la app se cierra y se corta la entrada estándar,
+el servidor para el motor y se cierra (así no quedan procesos huérfanos).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import runpy
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import IO, Any
+
+from core.paths import HOME_ENV, REPO_DIR
+
+APP_NAME = "AI Trader"
+DEFAULT_PORT = 8765
+
+Serve = Callable[[int], None]
+StartEngine = Callable[[Path], "subprocess.Popen[bytes] | None"]
+
+
+def user_data_dir(env: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
+    """Carpeta de datos del usuario según el sistema (no la crea)."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    home = Path(env.get("USERPROFILE") or env.get("HOME") or Path.home())
+    if platform.startswith("win"):
+        base = env.get("APPDATA") or str(home / "AppData" / "Roaming")
+        return Path(base) / APP_NAME
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / APP_NAME
+    return Path(env.get("XDG_DATA_HOME") or home / ".local" / "share") / APP_NAME
+
+
+def bundle_dir() -> Path:
+    """Donde están los archivos de fábrica (``config/*.example.yaml``, ``.env.example``).
+
+    Empaquetado con PyInstaller es la carpeta temporal del ejecutable (``sys._MEIPASS``); si no, el repositorio.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    return Path(meipass) if meipass else REPO_DIR
+
+
+def prepare_home(home: Path, bundle: Path) -> list[str]:
+    """Crea la carpeta del usuario y copia lo de fábrica. Devuelve lo que ha creado o refrescado (para el log)."""
+    done: list[str] = []
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config").mkdir(exist_ok=True)
+    if bundle.resolve() == home.resolve():
+        return done  # modo repositorio: ya está todo en su sitio
+    env_example = bundle / ".env.example"
+    if env_example.exists():
+        shutil.copyfile(env_example, home / ".env.example")
+        if not (home / ".env").exists():
+            shutil.copyfile(env_example, home / ".env")
+            done.append(".env")
+    for example in sorted((bundle / "config").glob("*.example.yaml")):
+        target = home / "config" / example.name
+        if not target.exists() or target.read_bytes() != example.read_bytes():
+            shutil.copyfile(example, target)
+            done.append(f"config/{example.name}")
+    return done
+
+
+def run_module(argv: Sequence[str]) -> int:
+    """``-m <módulo> [args]``: ejecuta el módulo como ``python -m`` (lo usa la API al lanzar backtests)."""
+    if len(argv) < 2:
+        print("uso: servidor-app -m <módulo> [argumentos]", file=sys.stderr)
+        return 2
+    module = argv[1]
+    sys.argv = [module, *argv[2:]]
+    try:
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        print(code, file=sys.stderr)
+        return 1
+    return 0
+
+
+def free_port(preferred: int) -> int:
+    """``preferred`` tal cual; si es 0, un puerto libre de 127.0.0.1 que elige el sistema."""
+    if preferred:
+        return preferred
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _default_serve(port: int) -> None:
+    import uvicorn  # type: ignore[import-not-found,unused-ignore]
+
+    from product_api.app import create_app
+
+    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_config=None)
+
+
+def _default_start_engine(home: Path) -> subprocess.Popen[bytes] | None:
+    """Arranca ``engine.live --bucle`` si TWS/IB Gateway en paper responde (igual que ``tools.arrancar``)."""
+    from tools.arrancar import ibkr_address, port_open
+
+    host, port = ibkr_address(home)
+    if not port_open(host, port):
+        print(f"TWS / IB Gateway no responde en {host}:{port}: el motor no arranca (la app sí).", flush=True)
+        return None
+    log_path = home / "engine_state" / "motor.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = log_path.open("ab")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "engine.live", "--bucle"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, cwd=home
+    )
+    print(f"Motor en marcha (paper, {host}:{port}). Lo que hace: {log_path}", flush=True)
+    return proc
+
+
+def stop_process(proc: subprocess.Popen[Any] | None, timeout: float = 10.0) -> None:
+    """Para un proceso hijo con educación y, si no responde, a la fuerza."""
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def watch_input(stream: IO[str], on_close: Callable[[], None]) -> threading.Thread:
+    """Llama a ``on_close`` cuando ``stream`` se cierra (la app que nos lanzó se ha ido)."""
+
+    def _loop() -> None:
+        try:
+            while stream.readline():
+                pass
+        except (OSError, ValueError):
+            pass
+        on_close()
+
+    thread = threading.Thread(target=_loop, name="vigilar-entrada", daemon=True)
+    thread.start()
+    return thread
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="servidor-app", description="Servidor local de la app de AI Trader (S22)")
+    parser.add_argument("--puerto", type=int, default=DEFAULT_PORT, help="puerto de la API (0 = uno libre)")
+    parser.add_argument("--carpeta", type=Path, default=None, help="carpeta de datos (por defecto, la del usuario)")
+    parser.add_argument("--motor", choices=("auto", "no"), default="auto", help="auto: si IBKR paper responde")
+    parser.add_argument("--vigilar-entrada", action="store_true", help="cerrarse cuando se corte la entrada")
+    return parser
+
+
+def resolve_home(carpeta: Path | None, env: Mapping[str, str] | None = None) -> Path:
+    """``--carpeta``, si no ``AI_TRADER_HOME``, si no la carpeta de datos del usuario."""
+    env = os.environ if env is None else env
+    if carpeta is not None:
+        return carpeta.expanduser().resolve()
+    value = env.get(HOME_ENV, "").strip()
+    return Path(value).expanduser().resolve() if value else user_data_dir(env)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    serve: Serve | None = None,
+    start_engine: StartEngine | None = None,
+    stdin: IO[str] | None = None,
+    exit_now: Callable[[int], None] = os._exit,
+) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["-m"]:
+        return run_module(argv)
+    args = _parser().parse_args(argv)
+
+    home = resolve_home(args.carpeta)
+    # Antes de importar la API: sus módulos leen AI_TRADER_HOME al importarse (core/paths.py).
+    os.environ[HOME_ENV] = str(home)
+    for line in prepare_home(home, bundle_dir()):
+        print(f"Creado: {home / line}", flush=True)
+    os.chdir(home)
+
+    port = free_port(args.puerto)
+    engine = (start_engine or _default_start_engine)(home) if args.motor == "auto" else None
+
+    def _close() -> None:
+        stop_process(engine)
+        exit_now(0)
+
+    stream = stdin or sys.stdin
+    if args.vigilar_entrada and stream is not None:
+        watch_input(stream, _close)
+
+    print(f"AI_TRADER_CARPETA={home}", flush=True)
+    print(f"AI_TRADER_PUERTO={port}", flush=True)
+    try:
+        (serve or _default_serve)(port)
+    finally:
+        stop_process(engine)
+    return 0
+
+
+def _ensure_streams() -> None:
+    """Empaquetado sin consola, ``sys.stdout``/``stderr`` pueden ser ``None``: los manda a un archivo."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_dir = user_data_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = (log_dir / "servidor.log").open("a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = log
+    if sys.stderr is None:
+        sys.stderr = log
+
+
+if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    _ensure_streams()
+    raise SystemExit(main())
