@@ -20,7 +20,10 @@ export interface Settings {
 /** Si la propia API sirve la app (http://127.0.0.1:8765 en el navegador), la API es ese mismo origen. */
 function defaultApiUrl(): string {
   const loc = typeof window !== "undefined" ? window.location : null;
-  if (loc && loc.protocol.startsWith("http") && loc.port !== "1420") return loc.origin;
+  // En la app de escritorio de Windows la página se sirve desde http://tauri.localhost: eso no es la API (S22).
+  if (loc && loc.protocol.startsWith("http") && loc.port !== "1420" && !loc.hostname.endsWith("tauri.localhost")) {
+    return loc.origin;
+  }
   return "http://127.0.0.1:8765";
 }
 
@@ -43,6 +46,8 @@ function load(): Settings {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
+    // S22: versiones anteriores pudieron guardar la dirección interna de la app de Windows como API.
+    if (parsed.apiUrl && /^https?:\/\/tauri\.localhost/.test(parsed.apiUrl)) delete parsed.apiUrl;
     return { ...DEFAULTS, ...parsed, alerts: mergeAlerts(parsed.alerts) };
   } catch {
     return DEFAULTS;

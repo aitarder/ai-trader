@@ -1,8 +1,13 @@
 name: Instaladores de la app
 # Crea los instaladores de Mac (.dmg) y Windows (.exe y .msi) y los deja en un borrador de Release de GitHub.
 # Se lanza a mano: pestaña Actions → "Instaladores de la app" → Run workflow.
+# S22: el de Windows lleva dentro el servidor (API + motor, hecho con PyInstaller desde product_api/sidecar.py):
+# se instala y se abre desde el menú Inicio sin Python ni comandos. Un push a feat/instalador-windows lo construye
+# para probarlo (sin crear Release) y deja el .exe como artifact del run.
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/instalador-windows]
 permissions:
   contents: write
 jobs:
@@ -14,7 +19,7 @@ jobs:
           - platform: macos-latest
             args: --target universal-apple-darwin
           - platform: windows-latest
-            args: ""
+            args: --config src-tauri/tauri.sidecar.conf.json
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +34,58 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri -> target
+      # --- S22: servidor local dentro del instalador de Windows ----------------------------------------------
+      - uses: actions/setup-python@v5
+        if: matrix.platform == 'windows-latest'
+        with:
+          python-version: "3.12"
+      - name: Servidor de la app (PyInstaller)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[api,sources,ibkr,ai]" pyarrow pyinstaller
+          $root = (Get-Location).Path
+          $paquetes = "core","data","engine","engine_ai","events","execution","portfolio","product_api","risk",
+                      "strategies","validation","backtest_and_sim","tools","uvicorn"
+          $collect = $paquetes | ForEach-Object { "--collect-submodules"; $_ }
+          python -m PyInstaller --noconfirm --onefile --name servidor-app `
+            --paths "$root" `
+            --add-data "$root\config\*.example.yaml;config" `
+            --add-data "$root\.env.example;." `
+            @collect `
+            --distpath "$env:RUNNER_TEMP\pyi-dist" --workpath "$env:RUNNER_TEMP\pyi-build" `
+            --specpath "$env:RUNNER_TEMP" `
+            "$root\product_api\sidecar.py"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $triple = ((rustc -vV | Select-String "^host:").ToString() -split " ")[1]
+          New-Item -ItemType Directory -Force "app\src-tauri\binaries" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\pyi-dist\servidor-app.exe" "app\src-tauri\binaries\servidor-app-$triple.exe"
+          Get-ChildItem "app\src-tauri\binaries"
+      - name: Probar el servidor empaquetado (arranca y responde)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\pyi-dist\servidor-app.exe"
+          $ayuda = & $exe -m engine.backtest --help
+          if ($LASTEXITCODE -ne 0) { throw "servidor-app -m engine.backtest no funciona" }
+          $ayuda | Select-Object -First 2
+          $datos = "$env:RUNNER_TEMP\datos-prueba"
+          $out = "$env:RUNNER_TEMP\servidor.out"; $err = "$env:RUNNER_TEMP\servidor.err"
+          $p = Start-Process -FilePath $exe -ArgumentList "--carpeta", "`"$datos`"", "--motor", "no" `
+            -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            try { $r = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:8765/estado" -TimeoutSec 3; $ok = $true; break }
+            catch { if ($_.Exception.Response) { $ok = $true; break }; Start-Sleep -Seconds 2 }
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process servidor-app -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Content $out -ErrorAction SilentlyContinue; Get-Content $err -ErrorAction SilentlyContinue
+          Get-ChildItem -Recurse $datos | Select-Object -First 30 FullName
+          if (-not $ok) { throw "la API empaquetada no ha respondido en 127.0.0.1:8765" }
+          Write-Host "La API empaquetada responde."
+      # ---------------------------------------------------------------------------------------------------------
       - run: npm ci
         working-directory: app
       - uses: tauri-apps/tauri-action@v0
@@ -36,8 +93,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: app
-          tagName: app-v__VERSION__
-          releaseName: AI Trader __VERSION__
-          releaseBody: "Instaladores de la app de escritorio. Mac: AI.Trader_..._universal.dmg · Windows: AI.Trader_..._x64-setup.exe"
+          # Solo el lanzamiento a mano crea el borrador de Release; el push de prueba solo construye.
+          tagName: ${{ github.event_name == 'workflow_dispatch' && 'app-v__VERSION__' || '' }}
+          releaseName: ${{ github.event_name == 'workflow_dispatch' && 'AI Trader __VERSION__' || '' }}
+          releaseBody: "Instaladores de la app de escritorio. Mac: AI.Trader_..._universal.dmg · Windows: AI.Trader_..._x64-setup.exe (con el servidor dentro: no hace falta Python)"
           releaseDraft: true
           args: ${{ matrix.args }}
+      - name: Subir el instalador de Windows como artifact
+        if: matrix.platform == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Trader-Windows-instalador
+          path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

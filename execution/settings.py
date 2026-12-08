@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
+from core.paths import project_root
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = project_root()  # S22: la carpeta del repo, o AI_TRADER_HOME si está definida
 
 # Guardas fijas de dinero real: la config solo puede AÑADIR puertos prohibidos o RESTRINGIR prefijos, nunca
 # quitarlas (un YAML mal copiado no debe poder abrir la puerta a la cuenta real).
