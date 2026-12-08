@@ -9,6 +9,15 @@
 > Dentro de tu módulo puedes crear los archivos auxiliares que necesites aunque no aparezcan aquí.
 
 
+
+## Estado a 8 de diciembre (manda sobre las secciones de estado más antiguas)
+
+- **Todo el código planificado está en `main`** salvo lo de abajo: C1–C23, I1–I5, S1–S21 (con S15b), S6, S7, S7b–S7e, V1 y X1 (`run_backtest(strategies=…)` e `Instrument.instrument_id`). PR 90 (servidor en casa) y 92 (precios en vivo gratis) fusionados. No queda ningún PR abierto.
+- **Pendiente de hacer (personas, no código):** ejecutar la validación con datos reales (`python -m tools.validar_todo --descargar --estrategias trend_v1 --rapido`); datos en vivo para la cuenta paper (compartir datos de mercado con la paper o cerrar la sesión real en otros dispositivos); repetir el STP LMT en cripto; probar `ibkr:1h` (C23) contra la paper; probar en la app de escritorio S7d y S7e (exportar CSV dentro de Tauri).
+- **Propuestas sin bloque:** C24 validación en 1 h (antes de operar con velas de 1 h); aprobación conjunta de las dos patas de pares (`core/`, solo si se permiten cortos); calendario de festivos y cierres anticipados; guardar en el diario la probabilidad de votación y de Monte Carlo como campos propios (hoy la app las saca del texto).
+- **Decisiones abiertas:** cómo funcionan los modos *semiautomático* y *automático* de la app (hoy solo se aplica *simulación*); cortos sí/no (desbloquea C22); capital orientativo y pérdida máxima; umbrales de aprobado de `validation/`; nube; Kraken.
+- **Periodo de paper:** en marcha desde el 7 dic en el Mac de Sebastián; 3 meses → hacia el 7 de marzo de 2027. Después, real con poco capital.
+
 ## Estado a 7 de diciembre por la noche (manda sobre las secciones de estado más antiguas)
 
 > Para el Claude de Carlos y el de Sebastián: esto es lo que hay **en `main`** ahora. Lo que manda sigue siendo
