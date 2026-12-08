@@ -16,6 +16,17 @@ import type {
   Status,
   Strategy,
 } from "./types";
+import type { ExportKind } from "./typesFuncional";
+import {
+  demoCompare,
+  demoCsv,
+  demoDecisionDetail,
+  demoHealth,
+  demoStartValidation,
+  demoValidation,
+  demoValidations,
+  demoWeekly,
+} from "./demoFuncional";
 import { demoLearning, demoModels, demoProposals, demoTrials } from "./demoAprendizaje";
 import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
@@ -356,6 +367,15 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   const route = `${method} ${url.pathname}`;
   const b = (body ?? {}) as Record<string, unknown>;
 
+  if (route.startsWith("GET /validacion/")) {
+    const job = demoValidation(decodeURIComponent(url.pathname.slice("/validacion/".length)), now);
+    if (!job) throw new Error("No existe esa validación");
+    return job as T;
+  }
+  if (route.startsWith("GET /exportar/")) {
+    const kind = url.pathname.slice("/exportar/".length) as ExportKind;
+    return demoCsv(kind, buildJournal(now).filter((e) => e.tipo !== "equity"), buildTrades(now), demoStats(now, url.searchParams.get("desde"))) as T;
+  }
   if (route.startsWith("GET /informes/")) {
     const name = decodeURIComponent(url.pathname.slice("/informes/".length));
     const rep = DEMO_REPORTS.find((r) => r.nombre === name);
@@ -399,11 +419,56 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
       const tipo = url.searchParams.get("tipo");
       const simbolo = url.searchParams.get("simbolo");
       const limite = Number(url.searchParams.get("limite") ?? 100);
-      const rows = buildJournal(now).filter(
-        (e) => (!tipo || tipo.split(",").includes(e.tipo)) && (!simbolo || e.simbolo === simbolo),
-      );
+      const desde = url.searchParams.get("desde");
+      const hasta = url.searchParams.get("hasta");
+      const estrategia = url.searchParams.get("estrategia");
+      const veredicto = url.searchParams.get("veredicto");
+      const resultado = url.searchParams.get("resultado");
+      const rows = buildJournal(now).filter((e) => {
+        if (tipo && !tipo.split(",").includes(e.tipo)) return false;
+        if (simbolo && e.simbolo !== simbolo) return false;
+        if (desde && e.at.slice(0, 10) < desde) return false;
+        if (hasta && e.at.slice(0, 10) > hasta) return false;
+        if (estrategia || veredicto || resultado) {
+          if (e.tipo !== "decision") return false;
+          if (estrategia && !e.verdict.proposal.contributing_signals.some((s) => s.strategy_id === estrategia)) return false;
+          if (veredicto && e.verdict.decision !== veredicto) return false;
+          if (resultado) {
+            // ficticio y estable: depende de la decisión, no del momento
+            const traded = e.verdict.decision !== "block" && e.verdict.proposal.direction !== "flat";
+            const kind = !traded ? "sin_resultado" : e.verdict.estimated_costs * 100 % 3 < 1.7 ? "ganadora" : "perdedora";
+            if (kind !== resultado) return false;
+          }
+        }
+        return true;
+      });
       return { total: rows.length, entradas: rows.slice(0, limite) } as T;
     }
+    case "GET /salud": {
+      const m = status(now).motor;
+      return demoHealth(now, m?.as_of ?? new Date(now).toISOString(), state.killActive, state.killReason) as T;
+    }
+    case "GET /diario/decision":
+      return demoDecisionDetail(buildJournal(now), url.searchParams.get("at") ?? "", url.searchParams.get("simbolo") ?? "SPY") as T;
+    case "GET /backtests/comparar":
+      return demoCompare((url.searchParams.get("runs") ?? "").split(",").filter(Boolean), now) as T;
+    case "GET /informe-semanal":
+      return demoWeekly(url.searchParams.get("hasta") ?? new Date(now).toISOString().slice(0, 10)) as T;
+    case "POST /informe-semanal/explicar": {
+      await sleep(900);
+      const reply: ChatReply = {
+        respuesta: "Esto es una **demostración**: aquí el agente explicaría la semana con tus datos reales.\n\n- Qué pasó y qué fue bien.\n- Qué fue mal.\n- Qué mirar la semana siguiente.\n\nCon pocas operaciones, casi todo es ruido.",
+        modelo: "demostración",
+        coste_usd: 0,
+        gastado_mes: 0,
+        presupuesto_mes: 0,
+      };
+      return reply as T;
+    }
+    case "POST /validacion":
+      return demoStartValidation(now, Boolean(b.descargar), Boolean(b.rapido)) as T;
+    case "GET /validacion":
+      return demoValidations(now) as T;
     case "GET /estadisticas":
       return demoStats(now, url.searchParams.get("desde")) as T;
     case "GET /chat":

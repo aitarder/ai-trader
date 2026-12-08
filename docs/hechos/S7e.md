@@ -1,0 +1,1 @@
+S7e: la app es más funcional (salud del sistema en el Panel, alertas configurables, exportar a CSV, validar desde la app, comparar backtests, detalle de una decisión, filtros del diario e informe semanal) con rutas nuevas en `product_api/`; se prueba con `python -m pytest tests/test_product_api_funcional.py` y, en la app, con el modo demostración.

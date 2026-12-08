@@ -28,6 +28,8 @@ Rutas (JSON):
 - ``GET /informes`` y ``GET /informes/{nombre}``: informes de validación de ``reports/`` (``tools.validar_todo``).
 - Si existe ``app/dist`` (``npm run build``), la app entera se sirve en ``http://127.0.0.1:8765/``: basta un
   navegador, sin instalar la app de escritorio.
+- S7e (``product_api/funcional.py``): ``/salud``, ``/exportar/{diario|operaciones|estadisticas}`` (CSV),
+  ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal`` y ``/validacion``; ``/diario`` admite más filtros.
 - ``GET /aprendizaje`` (resumen), ``/aprendizaje/modelos``, ``/aprendizaje/pruebas``, ``/aprendizaje/propuestas``:
   cómo aprende el bot, solo lectura (``product_api/aprendizaje.py``, bloque S7d).
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
@@ -73,10 +75,11 @@ from engine.journal import (
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
 from portfolio.ml_weights import MLConfig
-from product_api import aprendizaje
+from product_api import aprendizaje, funcional, funcional_routes
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
+from product_api.validacion import ValidationRunner
 from risk.limits import load_risk_limits
 from validation.metrics import build_trade_book
 
@@ -92,6 +95,8 @@ class ApiSettings:
     token: str | None = None
     store_path: Path | None = None  # velas de data/ (None = la de config/data)
     reports_dir: Path = Path("reports")
+    model_path: Path | None = None  # S7e: ml_model.json (None = el de config/ml)
+    health_inputs: Callable[[], Any] | None = None  # S7e: tests de /salud (None = config real)
     web_dir: Path | None = None  # app ya compilada que se sirve en / (None = no servir)
     ml_config: MLConfig | None = None  # S7d: None = config/ml
     proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
@@ -435,6 +440,7 @@ def create_app(
     *,
     chat_factory: ClientFactory | None = None,
     lab_config: LabConfig | None = None,
+    validation_runner: ValidationRunner | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
@@ -471,7 +477,16 @@ def create_app(
         return {"posiciones": status.get("positions", []), "pendientes": status.get("pending_orders", [])}
 
     @app.get("/diario", dependencies=deps)
-    def diario(tipo: str | None = None, simbolo: str | None = None, limite: int = 100) -> dict[str, Any]:
+    def diario(
+        tipo: str | None = None,
+        simbolo: str | None = None,
+        limite: int = 100,
+        desde: date | None = None,
+        hasta: date | None = None,
+        estrategia: str | None = None,
+        veredicto: str | None = None,
+        resultado: str | None = None,
+    ) -> dict[str, Any]:
         kinds = None if tipo is None else {t.strip() for t in tipo.split(",") if t.strip()}
         if kinds is not None and (not kinds or not kinds <= {"decision", "fill", "note", "equity"}):
             raise HTTPException(422, "tipo debe ser decision, fill, note o equity (o varios separados por comas)")
@@ -481,6 +496,18 @@ def create_app(
             for e in _journal_entries(settings)
             if (kinds is None or e["tipo"] in kinds) and (simbolo is None or e["simbolo"] == simbolo)
         ]
+        try:  # S7e: fechas, estrategia, veredicto y resultado
+            rows = funcional.refine_entries(
+                rows,
+                settings.journal_path,
+                since=desde,
+                until=hasta,
+                strategy=estrategia,
+                verdict=veredicto,
+                outcome=resultado,
+            )
+        except funcional.Problem as p:
+            raise HTTPException(p.status, p.detail) from p
         return {"total": len(rows), "entradas": rows[:limit]}
 
     @app.get("/curva", dependencies=deps)
@@ -607,6 +634,22 @@ def create_app(
         except LabUnavailableError as exc:
             raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
 
+    def _explain(question: str, context: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return ask(question, [], context, config=_lab(), factory=chat_factory or _default_factory)
+        except LabUnavailableError as exc:
+            raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
+
+    funcional_routes.add_routes(
+        app,
+        settings,
+        deps,
+        entries=lambda: _journal_entries(settings),
+        runner=validation_runner
+        or ValidationRunner(settings.reports_dir, strategy_count=lambda: len(load_config("strategies"))),
+        explain=_explain,
+        inputs=settings.health_inputs,
+    )
     aprendizaje.add_routes(app, settings, deps)
 
     @app.get("/estrategias", dependencies=deps)

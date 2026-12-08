@@ -1,11 +1,13 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { BrandMark, Icon, type IconName } from "./components/Icon";
 import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
+import { activeAlerts, newBlocked } from "./lib/alerts";
 import { useResource } from "./lib/api";
 import { ago } from "./lib/format";
 import { notify } from "./lib/notify";
-import { useSettings } from "./lib/settings";
+import { useSettings, type Settings } from "./lib/settings";
 import type { Status } from "./lib/types";
+import type { Health } from "./lib/typesFuncional";
 import { Ajustes } from "./views/Ajustes";
 import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
@@ -63,6 +65,9 @@ export function App() {
   const motor = s?.motor ?? null;
   const online = status.data !== null && status.error === null;
   useNotifications(status.data, status.error !== null, settings.notifications);
+  // S7e: alertas configurables (solo si hay notificaciones; el Panel enseña las activas aunque no)
+  const health = useResource<Health>(settings.notifications ? "/salud" : null, 30_000);
+  useAlertNotifications(status.data, health.data, settings.alerts, settings.notifications);
 
   // Atajos: ⌘/Ctrl + 1…9 y 0 cambian de sección.
   useEffect(() => {
@@ -276,4 +281,32 @@ function useNotifications(status: Status | null, failing: boolean, enabled: bool
       void notify("Operación ejecutada", `${motor.last_step.fills} ejecución(es) en el último paso. Detalle en el Diario.`);
     }
   }, [status, failing, enabled]);
+}
+
+/** Alertas configurables (S7e): una notificación al cumplirse la condición; vuelve a avisar cuando deja de cumplirse
+ *  y se repite. Solo avisan, no cambian nada del motor. */
+function useAlertNotifications(
+  status: Status | null,
+  health: Health | null,
+  cfg: Settings["alerts"],
+  enabled: boolean,
+) {
+  const fired = useRef<Set<string>>(new Set());
+  const seenBlocked = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!enabled || (!status && !health)) return;
+    const active = activeAlerts(cfg, status, health);
+    const keys = new Set(active.map((a) => a.key));
+    for (const k of [...fired.current]) if (!keys.has(k)) fired.current.delete(k);
+    for (const a of active) {
+      if (fired.current.has(a.key)) continue;
+      fired.current.add(a.key);
+      void notify(`AI Trader · ${a.title}`, a.body);
+    }
+    const blocked = newBlocked(cfg, health, seenBlocked.current);
+    if (blocked) {
+      seenBlocked.current.add(blocked.key);
+      void notify(`AI Trader · ${blocked.title}`, blocked.body);
+    }
+  }, [status, health, cfg, enabled]);
 }

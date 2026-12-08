@@ -1,3 +1,4 @@
+import { DEFAULT_ALERTS, mergeAlerts, type AlertSettings } from "./alerts";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 // Preferencias de esta app en este ordenador (no se suben a ningún sitio). El token de la API se guarda aquí
@@ -10,6 +11,7 @@ export interface Settings {
   token: string;
   theme: Theme;
   notifications: boolean;
+  alerts: AlertSettings;
   demo: boolean;
 }
 
@@ -27,6 +29,7 @@ const DEFAULTS: Settings = {
   token: "",
   theme: "sistema",
   notifications: true,
+  alerts: DEFAULT_ALERTS,
   demo: false,
 };
 
@@ -37,7 +40,7 @@ function load(): Settings {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    return { ...DEFAULTS, ...parsed };
+    return { ...DEFAULTS, ...parsed, alerts: mergeAlerts(parsed.alerts) };
   } catch {
     return DEFAULTS;
   }
