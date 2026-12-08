@@ -97,3 +97,15 @@ Pendiente (preguntar al equipo antes de asumir nada):
   nada de bitácora ni comandos obligatorios. **Nuevo reparto (DECISIONES #18):** el motor a medias (Carlos: data,
   strategies, validation, events; Sebastián: risk, portfolio, backtest_and_sim, execution); luego Sebastián integra
   y hace la interfaz y Carlos investiga. Sebastián se llama Sebastián (usuario GitHub sebastianciobota75-glitch).
+- **2026-12-07 (noche):** Sebastián quiere que el motor opere en paper con el Mac apagado. Se prepara `servidor/`
+  (PR 90): IB Gateway + IBC + motor en Docker para un servidor Linux (Hetzner de pago u Oracle Always Free gratis),
+  con instalador, orden `bot` y guía. Oracle le rechazó el registro, así que se añade la guía para un ordenador viejo
+  de casa con Ubuntu Server. Las 1000 NVDA previas de la paper se **ignoran** (`IBKR_IGNORAR=NVDA`, PR 89), no se
+  adoptan.
+- **2026-12-08:** el ordenador de casa es una **Surface Pro 7** (i5-1035G4, 8 GB, Windows 11 Home) y Sebastián no
+  quiere borrarla. Se hace la variante Windows (PR 101, `servidor/GUIA_WINDOWS.md`): Python 3.12 (con el *Python
+  Install Manager*: `py install 3.12`), IB Gateway Stable + IBC, tareas «AI Trader - IB Gateway» y «AI Trader -
+  Motor» al iniciar sesión, sin reposo enchufada. Montada y comprobada tras reiniciar; el bot del Mac se paró. Al
+  arrancar, IB Gateway tardaba más de 10 s en sincronizar → `connect_timeout_s` a 30 s (PR 102). Tras reiniciar, la
+  wifi no conectaba sola (perfiles en «manual», puestos en automático) y se abría un navegador (OneStart, adware
+  instalado en 2025, desinstalado). Detalle en `docs/pruebas/2026-12-08_surface.md`.

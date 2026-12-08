@@ -12,11 +12,12 @@
 
 ## Estado a 8 de diciembre (manda sobre las secciones de estado más antiguas)
 
-- **Todo el código planificado está en `main`** salvo lo de abajo: C1–C23, I1–I5, S1–S21 (con S15b), S6, S7, S7b–S7e, V1 y X1 (`run_backtest(strategies=…)` e `Instrument.instrument_id`). PR 90 (servidor en casa) y 92 (precios en vivo gratis) fusionados. No queda ningún PR abierto.
+- **Todo el código planificado está en `main`** salvo lo de abajo: C1–C23, I1–I5, S1–S21 (con S15b), S6, S7, S7b–S7e, V1 y X1 (`run_backtest(strategies=…)` e `Instrument.instrument_id`). PR 90 (servidor en casa), 92 (precios en vivo gratis) y 101 (bot en Windows sin borrar nada) fusionados. Abierto: PR 102 (30 s para conectar con IB Gateway; pulsar Merge).
 - **Pendiente de hacer (personas, no código):** ejecutar la validación con datos reales (`python -m tools.validar_todo --descargar --estrategias trend_v1 --rapido`); datos en vivo para la cuenta paper (compartir datos de mercado con la paper o cerrar la sesión real en otros dispositivos); repetir el STP LMT en cripto; probar `ibkr:1h` (C23) contra la paper; probar en la app de escritorio S7d y S7e (exportar CSV dentro de Tauri).
 - **Propuestas sin bloque:** C24 validación en 1 h (antes de operar con velas de 1 h); aprobación conjunta de las dos patas de pares (`core/`, solo si se permiten cortos); calendario de festivos y cierres anticipados; guardar en el diario la probabilidad de votación y de Monte Carlo como campos propios (hoy la app las saca del texto).
 - **Decisiones abiertas:** cómo funcionan los modos *semiautomático* y *automático* de la app (hoy solo se aplica *simulación*); cortos sí/no (desbloquea C22); capital orientativo y pérdida máxima; umbrales de aprobado de `validation/`; nube; Kraken.
-- **Periodo de paper:** en marcha desde el 7 dic en el Mac de Sebastián; 3 meses → hacia el 7 de marzo de 2027. Después, real con poco capital.
+- **Periodo de paper:** en marcha desde el 7 dic; 3 meses → hacia el 7 de marzo de 2027. Después, real con poco capital.
+- **Dónde corre el motor (desde el 8 dic):** en la **Surface Pro 7 de Sebastián**, siempre encendida y con Windows, siguiendo `servidor/GUIA_WINDOWS.md` (IB Gateway + IBC + motor como tareas al iniciar sesión). El bot del Mac está parado: **solo debe operar la Surface**. Detalle del montaje en `docs/pruebas/2026-12-08_surface.md`. (Oracle Cloud gratis rechazó el registro; Hetzner y Ubuntu en casa quedan como alternativas en `servidor/`.)
 
 
 ### Bloques nuevos del 8 de diciembre (pedidos por Carlos; regla: **no borrar nada de lo hecho, solo añadir**)
