@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from engine.journal import read_journal
@@ -52,6 +52,7 @@ def add_routes(
     runner: Any,
     explain: Callable[[str, dict[str, Any]], dict[str, Any]],
     inputs: Callable[[], HealthInputs | None] | None = None,
+    log: Callable[[Request, str, dict[str, Any]], None] | None = None,
 ) -> None:
     """Registra las rutas de S7e. ``entries`` da las entradas del diario; ``explain`` pregunta al agente."""
     guard = list(deps)
@@ -128,7 +129,9 @@ def add_routes(
         return weekly_report(settings.journal_path, hasta or datetime.now(UTC).date(), settings.model_path)
 
     @app.post("/informe-semanal/explicar", dependencies=guard)
-    def explicar(body: ExplainIn) -> dict[str, Any]:
+    def explicar(body: ExplainIn, request: Request) -> dict[str, Any]:
+        if log:
+            log(request, "chat", {"pregunta": "explicar el informe semanal"})
         report = weekly_report(settings.journal_path, body.hasta or datetime.now(UTC).date(), settings.model_path)
         return explain(
             "Explica este informe semanal a alguien que empieza: qué pasó, qué fue bien, qué fue mal y qué mirar la "
@@ -138,11 +141,14 @@ def add_routes(
         )
 
     @app.post("/validacion", dependencies=guard, status_code=202)
-    def lanzar_validacion(body: ValidationIn) -> dict[str, Any]:
+    def lanzar_validacion(body: ValidationIn, request: Request) -> dict[str, Any]:
         try:
-            return runner.start(download=body.descargar, quick=body.rapido, strategies=body.estrategias).to_dict()  # type: ignore[no-any-return]
+            job: dict[str, Any] = runner.start(download=body.descargar, quick=body.rapido, strategies=body.estrategias).to_dict()
         except ValidationProblem as p:
             raise HTTPException(p.status, p.detail) from p
+        if log:
+            log(request, "validacion", {"rapido": body.rapido, "descargar": body.descargar})
+        return job
 
     @app.get("/validacion", dependencies=guard)
     def validaciones() -> dict[str, Any]:

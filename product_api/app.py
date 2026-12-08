@@ -39,6 +39,9 @@ Rutas (JSON):
 - ``GET|PUT /modo`` ``{"modo": "simulacion|semiautomatico|automatico"}``: se guarda; hoy el motor solo opera en
   simulación (paper), así que los otros dos se guardan pero aún no se aplican (``aplicado: false``).
 - ``POST /kill-switch`` ``{"motivo": "..."}`` · ``POST /kill-switch/desactivar`` ``{"quien": "sebas"}``.
+- S23 (``product_api/equipo.py``): modo equipo con ``TEAM_USERS`` en ``.env``; ``/equipo/yo``, ``/equipo/conectados``,
+  ``/equipo/latido``, ``/equipo/actividad`` y ``/equipo/notas``. ``python -m product_api --host <ip>`` para escuchar
+  en otra dirección (exige tokens).
 """
 
 from __future__ import annotations
@@ -75,7 +78,7 @@ from engine.journal import (
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
 from portfolio.ml_weights import MLConfig
-from product_api import aprendizaje, funcional, funcional_routes
+from product_api import aprendizaje, equipo, equipo_routes, funcional, funcional_routes
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
@@ -100,6 +103,7 @@ class ApiSettings:
     web_dir: Path | None = None  # app ya compilada que se sirve en / (None = no servir)
     ml_config: MLConfig | None = None  # S7d: None = config/ml
     proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
+    team_users: tuple[equipo.TeamUser, ...] = ()  # S23: modo equipo (vacío = como siempre)
 
     @property
     def status_path(self) -> Path:
@@ -118,16 +122,28 @@ class ApiSettings:
         engine = load_config("engine")
         journal = Path(str(engine.get("journal_path") or "engine_state/journal.jsonl"))
         state = Path(str(engine.get("state_path") or "engine_state/engine_state.json")).parent
-        token = read_dotenv(root / ".env").get("API_TOKEN") or None
+        env = read_dotenv(root / ".env")
+        token = env.get("API_TOKEN") or None
+        team = equipo.merge_users(
+            equipo.parse_team_users(env.get("TEAM_USERS")), equipo.users_from_config(_team_config(), env)
+        )
         web = root / "app" / "dist"
         return cls(
             state_dir=state,
             journal_path=journal,
             token=token,
+            team_users=team,
             runs_dir=root / "runs",
             reports_dir=root / "reports",
             web_dir=web if (web / "index.html").exists() else None,
         )
+
+
+def _team_config() -> dict[str, Any]:
+    try:
+        return load_config("equipo")
+    except FileNotFoundError:
+        return {}
 
 
 # --- cuerpos de las peticiones --------------------------------------------------------------------------------
@@ -454,9 +470,21 @@ def create_app(
         allow_headers=["*"],
     )
 
+    team = equipo.TeamService(
+        settings.journal_path.parent, enabled=bool(settings.team_users), users=settings.team_users
+    )
+
     def auth(request: Request) -> None:
-        if settings.token and request.headers.get("authorization") != f"Bearer {settings.token}":
+        user = equipo.identify(
+            request.headers.get("authorization"), users=settings.team_users, api_token=settings.token
+        )
+        if user is None:
             raise HTTPException(401, "falta el token de la API")
+        request.state.usuario = user
+
+    def note(request: Request, action: str, detail: Mapping[str, Any] | None = None) -> None:
+        """S23: apunta quién hizo qué (solo con el modo equipo activo; nunca cambia la respuesta)."""
+        team.log(equipo_routes.who(request), action, detail)
 
     deps = [Depends(auth)]
 
@@ -621,7 +649,8 @@ def create_app(
         return availability(_lab())
 
     @app.post("/chat", dependencies=deps)
-    def chat(body: ChatIn) -> dict[str, Any]:
+    def chat(body: ChatIn, request: Request) -> dict[str, Any]:
+        note(request, "chat", {"pregunta": body.pregunta[:200]})
         history = [ChatTurn("usuario" if t.rol == "usuario" else "agente", t.texto) for t in body.historial]
         try:
             return ask(
@@ -649,7 +678,9 @@ def create_app(
         or ValidationRunner(settings.reports_dir, strategy_count=lambda: len(load_config("strategies"))),
         explain=_explain,
         inputs=settings.health_inputs,
+        log=note,
     )
+    equipo_routes.add_routes(app, team, deps)
     aprendizaje.add_routes(app, settings, deps)
 
     @app.get("/estrategias", dependencies=deps)
@@ -657,10 +688,12 @@ def create_app(
         return {"estrategias": _strategies()}
 
     @app.post("/backtests", dependencies=deps, status_code=202)
-    def lanzar_backtest(body: BacktestIn) -> dict[str, Any]:
+    def lanzar_backtest(body: BacktestIn, request: Request) -> dict[str, Any]:
         if body.hasta is not None and body.hasta < body.desde:
             raise HTTPException(422, "hasta no puede ser anterior a desde")
-        return _job_dict(runner.start(body))
+        job = _job_dict(runner.start(body))
+        note(request, "backtest", {"id": job["id"], "desde": body.desde.isoformat(), "hasta": body.hasta and body.hasta.isoformat()})
+        return job
 
     @app.get("/backtests", dependencies=deps)
     def backtests() -> dict[str, Any]:
@@ -679,10 +712,11 @@ def create_app(
         return {"valor": status.get("allocated_capital")}
 
     @app.put("/capital", dependencies=deps)
-    def cambiar_capital(body: CapitalIn) -> dict[str, Any]:
+    def cambiar_capital(body: CapitalIn, request: Request) -> dict[str, Any]:
         if not math.isfinite(body.valor):
             raise HTTPException(422, "valor no válido")
         inbox.send("set_capital", {"value": body.valor})
+        note(request, "capital", {"valor": body.valor})
         return {"enviado": True, "valor": body.valor}
 
     @app.get("/modo", dependencies=deps)
@@ -691,22 +725,25 @@ def create_app(
         return {"modo": current, "aplicado": current in APPLIED_MODES, "modos": list(MODES)}
 
     @app.put("/modo", dependencies=deps)
-    def cambiar_modo(body: ModeIn) -> dict[str, Any]:
+    def cambiar_modo(body: ModeIn, request: Request) -> dict[str, Any]:
         if body.modo not in MODES:
             raise HTTPException(422, f"modo debe ser uno de {list(MODES)}")
         data = _read_settings(settings.settings_path)
         data["modo"] = body.modo
         _write_settings(settings.settings_path, data)
+        note(request, "modo", {"modo": body.modo})
         return {"modo": body.modo, "aplicado": body.modo in APPLIED_MODES}
 
     @app.post("/kill-switch", dependencies=deps)
-    def parar(body: KillIn) -> dict[str, Any]:
+    def parar(body: KillIn, request: Request) -> dict[str, Any]:
         inbox.send("kill_switch_on", {"reason": body.motivo})
+        note(request, "kill_switch_on", {"motivo": body.motivo})
         return {"enviado": True, "mensaje": "el motor bloquea entradas y cierra posiciones en segundos"}
 
     @app.post("/kill-switch/desactivar", dependencies=deps)
-    def reanudar(body: ResumeIn) -> dict[str, Any]:
+    def reanudar(body: ResumeIn, request: Request) -> dict[str, Any]:
         inbox.send("kill_switch_off", {"who": body.quien})
+        note(request, "kill_switch_off", {"quien": body.quien})
         return {"enviado": True}
 
     # La app compilada, en la raíz (después de las rutas de la API para no taparlas).
