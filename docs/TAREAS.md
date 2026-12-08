@@ -18,6 +18,16 @@
 - **Decisiones abiertas:** cómo funcionan los modos *semiautomático* y *automático* de la app (hoy solo se aplica *simulación*); cortos sí/no (desbloquea C22); capital orientativo y pérdida máxima; umbrales de aprobado de `validation/`; nube; Kraken.
 - **Periodo de paper:** en marcha desde el 7 dic en el Mac de Sebastián; 3 meses → hacia el 7 de marzo de 2027. Después, real con poco capital.
 
+
+### Bloques nuevos del 8 de diciembre (pedidos por Carlos; regla: **no borrar nada de lo hecho, solo añadir**)
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S22 | Instalador `.exe` de Windows con todo dentro | `feat/instalador-windows` | Un solo instalador: app Tauri + API y motor Python empaquetados con PyInstaller como *sidecar*; al abrir la app arranca la API por detrás y muestra la app directamente (sin carpetas ni Python). Datos del usuario en `%APPDATA%\AI Trader`. Construido y probado en GitHub Actions. Los instaladores y scripts actuales se mantienen |
+| S23 | Modo equipo | `feat/equipo` | Un motor compartido y los dos conectados a la vez desde su app vía **Tailscale**: usuarios con token (`TEAM_USERS`), `python -m product_api --host`, presencia (quién está conectado), registro de actividad (quién hizo qué), notas compartidas ligadas a decisiones, backtests, estrategias o activos; pantalla "Equipo", "Servidor del equipo" en Ajustes y botón "Nota". Guía `servidor/GUIA_EQUIPO.md`. Sin configurar, todo igual que hoy |
+
+Si una conversación se corta a medias: la rama de cada bloque tiene el trabajo subido commit a commit; seguir desde su `git log`.
+
 ## Estado a 7 de diciembre por la noche (manda sobre las secciones de estado más antiguas)
 
 > Para el Claude de Carlos y el de Sebastián: esto es lo que hay **en `main`** ahora. Lo que manda sigue siendo
