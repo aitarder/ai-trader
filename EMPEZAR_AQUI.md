@@ -108,7 +108,21 @@ Descarga gratis (Yahoo, CCXT) ETF, índices y cripto. Después: *Backtests → L
 - **El motor no arranca**: TWS no está abierto en paper o la API no está activada en el puerto de `.env`.
 - **Error 10197 "No hay datos de mercado durante sesiones competidoras en directo"**: tienes la cuenta REAL abierta
   en otro sitio (TWS, web o la app del móvil) y IBKR no da datos a la paper. Cierra esa sesión, o sigue igual: el
-  sistema usa entonces el último cierre del histórico.
+  sistema usa entonces el último cierre del histórico (la cripto, el precio en vivo gratis de Coinbase/Kraken).
+
+## Precios en vivo gratis
+
+- **Cripto:** sin hacer nada. El sistema valora la cripto con el precio en vivo de las APIs públicas de Coinbase
+  (y Kraken si Coinbase falla), sin clave ni coste. Las órdenes siguen yendo por IBKR. Para apagarlo:
+  `PRECIOS_CRIPTO_PUBLICOS=0` en `.env`.
+- **Bolsa de EE. UU.:** con una cuenta IBKR **Pro**, la suscripción gratuita *US Real-Time Non Consolidated
+  Streaming Quotes (IBKR-PRO)* (Cboe One + IEX) da precio en vivo. Para que llegue a la paper: en el Portal del
+  Cliente, (1) *Ajustes → Suscripciones de datos de mercado*, activa esa suscripción (0 USD) en la cuenta real;
+  (2) *Ajustes → Cuenta paper*, marca *Compartir datos de mercado en tiempo real con la cuenta paper* (tarda
+  hasta 24 h); (3) no tengas la cuenta real abierta en otro sitio mientras corre el bot (si no, error 10197 y no
+  llega nada). Si no hay datos en vivo, el sistema usa los diferidos y, si tampoco, el último cierre, solo.
+- El diario apunta de dónde sale el precio de cada posición cuando cambia, p. ej. `precio de BTC/USD: coinbase`,
+  `precio de SPY: ibkr_vivo`, `ibkr_diferido` o `ibkr_ultimo_cierre`.
 - **"descuadre de posiciones con IBKR … libro 0 vs IBKR 1000"**: la cuenta paper ya tenía acciones de antes que el
   sistema no compró. Si no son suyas, ponlas en `.env` (`IBKR_IGNORAR=NVDA`) o arranca con
   `python3 -m engine.live --bucle --ignorar NVDA`: el sistema no las toca ni cuentan en su capital. Si quieres que

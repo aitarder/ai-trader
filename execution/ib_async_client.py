@@ -33,10 +33,17 @@ from execution.ibkr_client import (
     SecType,
     normalize_ib_status,
 )
+from execution.public_prices import PublicCryptoPrices
 
 _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
 _HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
+
+# Fuente del último precio de cada contrato (se apunta en el diario). ``Ticker.marketDataType`` de IBKR:
+# 1 en vivo, 2 congelado (último en vivo con el mercado cerrado), 3 diferido, 4 diferido congelado.
+SOURCE_PORTFOLIO = "ibkr_cartera"
+SOURCE_HISTORY = "ibkr_ultimo_cierre"
+_IB_DATA_TYPES = {1: "ibkr_vivo", 2: "ibkr_congelado", 3: "ibkr_diferido", 4: "ibkr_diferido_congelado"}
 
 
 def _num(value: object) -> float | None:
@@ -61,7 +68,9 @@ def _utc(value: object) -> datetime:
 class IbAsyncClient:
     """Implementa ``execution.ibkr_client.IbkrClient`` con ``ib_async`` (modo síncrono)."""
 
-    def __init__(self) -> None:
+    def __init__(self, public_prices: PublicCryptoPrices | None = None) -> None:
+        """``public_prices``: si se da, la cripto se valora primero con el precio en vivo gratis de Coinbase/Kraken
+        (IBKR no da datos a la paper mientras la cuenta real tenga otra sesión abierta)."""
         try:
             self._lib: Any = importlib.import_module("ib_async")
         except ImportError as exc:  # pragma: no cover - depende del entorno
@@ -69,6 +78,8 @@ class IbAsyncClient:
         self._ib: Any = self._lib.IB()
         self._contracts: dict[str, Any] = {}
         self._min_ticks: dict[str, float] = {}
+        self._public = public_prices
+        self._sources: dict[str, str] = {}
 
     # --- Conexión -----------------------------------------------------------------------------------------
 
@@ -194,33 +205,53 @@ class IbAsyncClient:
         return out
 
     def market_price(self, contract: ContractSpec) -> float | None:
+        price, source = self._find_price(contract)
+        if source is not None:
+            self._sources[contract.key] = source
+        return price
+
+    def price_source(self, contract: ContractSpec) -> str | None:
+        return self._sources.get(contract.key)
+
+    def _find_price(self, contract: ContractSpec) -> tuple[float | None, str | None]:
+        """Precio y fuente. Cripto: API pública en vivo (si está activada) → IBKR. Bolsa: IBKR.
+
+        En IBKR (``reqMarketDataType(4)``): en vivo si la cuenta tiene datos (p. ej. las cotizaciones gratuitas no
+        consolidadas de EE. UU. de IBKR Pro, compartidas con la paper), si no diferido y, si tampoco, último cierre."""
+        if contract.sec_type is SecType.CRYPTO and self._public is not None:
+            quote = self._public.quote(contract.symbol, contract.currency)
+            if quote is not None:
+                return quote.price, quote.source
         for item in self._ib.portfolio():
             spec = self._spec(item.contract)
             if spec is not None and spec.key == contract.key:
                 price = _num(item.marketPrice)
                 if price is not None and price > 0:
-                    return price
+                    return price, SOURCE_PORTFOLIO
         qualified = self._qualified(contract)
-        price = self._snapshot_price(qualified)
-        if price is None:
-            # Sin precio en vivo ni diferido (p. ej. error 10197: la misma usuaria tiene una sesión real abierta en
-            # otro sitio y IBKR no da datos a la paper): último cierre del histórico.
-            price = self._historical_close(qualified, contract.sec_type)
-        return price
+        price, source = self._snapshot_price(qualified)
+        if price is not None:
+            return price, source
+        # Sin precio en vivo ni diferido (p. ej. error 10197: la misma usuaria tiene una sesión real abierta en
+        # otro sitio y IBKR no da datos a la paper): último cierre del histórico.
+        price = self._historical_close(qualified, contract.sec_type)
+        return price, (SOURCE_HISTORY if price is not None else None)
 
-    def _snapshot_price(self, qualified: Any) -> float | None:
+    def _snapshot_price(self, qualified: Any) -> tuple[float | None, str]:
         try:
             tickers = self._ib.reqTickers(qualified)
         except Exception:
-            return None
+            return None, ""
         if not tickers:
-            return None
+            return None, ""
         ticker = tickers[0]
+        data_type = getattr(ticker, "marketDataType", None)
+        source = _IB_DATA_TYPES.get(data_type, "ibkr") if isinstance(data_type, int) else "ibkr"
         for candidate in (ticker.marketPrice(), getattr(ticker, "close", None)):
             price = _num(candidate)
             if price is not None and price > 0:
-                return price
-        return None
+                return price, source
+        return None, ""
 
     def _historical_close(self, qualified: Any, sec_type: SecType) -> float | None:
         kinds = ("AGGTRADES", "MIDPOINT") if sec_type is SecType.CRYPTO else ("TRADES", "MIDPOINT")

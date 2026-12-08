@@ -173,6 +173,7 @@ class IbkrBroker:
         self._foreign_execs: set[str] = set()
         self._redelivered = False  # el lote sin confirmar de un proceso anterior ya se volvió a entregar
         self.last_reconciliation: ReconciliationReport | None = None
+        self._price_sources: dict[Instrument, str] = {}
 
     # --- Broker -------------------------------------------------------------------------------------------
 
@@ -409,6 +410,9 @@ class IbkrBroker:
             price = self._client.market_price(pos.contract)
             if price is not None and _valid_number(price) and price > 0:
                 pos.last_price = price
+                self._price_sources[pos.instrument] = self._client.price_source(pos.contract) or "ibkr"
+            else:
+                self._price_sources[pos.instrument] = "ultimo_conocido"  # se mantiene el último precio del libro
             positions.append(Position(pos.instrument, pos.quantity, pos.avg_price, pos.last_price))
         equity = ledger.cash + sum(p.quantity * p.last_price for p in positions)
         day = now.astimezone(UTC).date().isoformat()
@@ -436,6 +440,12 @@ class IbkrBroker:
         )
 
     # --- Extras para el motor y la app ---------------------------------------------------------------------
+
+    @property
+    def price_sources(self) -> dict[Instrument, str]:
+        """Fuente del precio con el que se valoró cada posición en el último ``state`` (``coinbase``,
+        ``ibkr_vivo``, ``ibkr_diferido``, ``ibkr_ultimo_cierre``...). El motor la apunta en el diario."""
+        return dict(self._price_sources)
 
     @property
     def halted_reason(self) -> str | None:

@@ -76,6 +76,7 @@ class FakeIbkrClient:
     confirm_cancels: bool = True  # False = IBKR tarda en confirmar (queda PendingCancel)
     cancel_requests: list[str] = field(default_factory=list)
     prices: dict[str, float] = field(default_factory=dict)
+    price_sources: dict[str, str] = field(default_factory=dict)
     ticks: dict[str, float] = field(default_factory=dict)
     orders: dict[str, _Order] = field(default_factory=dict)
     execs: list[ExecutionReport] = field(default_factory=list)
@@ -153,6 +154,9 @@ class FakeIbkrClient:
     def market_price(self, contract: ContractSpec) -> float | None:
         self._need()
         return self.prices.get(contract.key)
+
+    def price_source(self, contract: ContractSpec) -> str | None:
+        return self.price_sources.get(contract.key)
 
     def min_tick(self, contract: ContractSpec) -> float:
         return self.ticks.get(contract.key, 0.01)
