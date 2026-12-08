@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
+tauri-plugin-shell = "2"  # S22: arrancar el servidor local (sidecar) desde Rust
 
 [profile.release]
 codegen-units = 1
