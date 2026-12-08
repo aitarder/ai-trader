@@ -1,0 +1,1 @@
+S7d: pantalla «Aprendizaje» de la app (versiones del modelo, pesos, próximo reentreno, acierto mensual, registro de pruebas y propuestas) y rutas `GET /aprendizaje*` de solo lectura; se prueba con `python -m pytest tests/test_product_api_aprendizaje.py` y, en la app, con el modo demostración (Aprendizaje).

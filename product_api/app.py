@@ -28,6 +28,8 @@ Rutas (JSON):
 - ``GET /informes`` y ``GET /informes/{nombre}``: informes de validación de ``reports/`` (``tools.validar_todo``).
 - Si existe ``app/dist`` (``npm run build``), la app entera se sirve en ``http://127.0.0.1:8765/``: basta un
   navegador, sin instalar la app de escritorio.
+- ``GET /aprendizaje`` (resumen), ``/aprendizaje/modelos``, ``/aprendizaje/pruebas``, ``/aprendizaje/propuestas``:
+  cómo aprende el bot, solo lectura (``product_api/aprendizaje.py``, bloque S7d).
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
 - ``POST /backtests`` ``{"desde": "2015-01-01", "hasta": null, "simbolos": null, "capital": null}`` →
   ``GET /backtests/{id}``: lanza ``engine.backtest`` en otro proceso y devuelve su informe al terminar.
@@ -70,6 +72,8 @@ from engine.journal import (
 )
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
+from portfolio.ml_weights import MLConfig
+from product_api import aprendizaje
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
@@ -89,6 +93,8 @@ class ApiSettings:
     store_path: Path | None = None  # velas de data/ (None = la de config/data)
     reports_dir: Path = Path("reports")
     web_dir: Path | None = None  # app ya compilada que se sirve en / (None = no servir)
+    ml_config: MLConfig | None = None  # S7d: None = config/ml
+    proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
 
     @property
     def status_path(self) -> Path:
@@ -600,6 +606,8 @@ def create_app(
             )
         except LabUnavailableError as exc:
             raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
+
+    aprendizaje.add_routes(app, settings, deps)
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:
