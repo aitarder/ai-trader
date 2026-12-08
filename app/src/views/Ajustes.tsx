@@ -6,6 +6,7 @@ import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
 import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
 import type { Mode, Status } from "../lib/types";
+import { Alertas } from "./Alertas";
 
 const MODES: { value: Mode; label: string; text: string }[] = [
   { value: "simulacion", label: "Simulación", text: "Opera en la cuenta paper de IBKR. Es lo único que el motor aplica hoy." },
@@ -20,6 +21,7 @@ export function Ajustes({ status }: { status: Resource<Status> }) {
       <Capital status={status} />
       <ModeCard status={status} />
       <Preferences />
+      <Alertas />
       <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>
         AI Trader 0.1 · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
       </p>

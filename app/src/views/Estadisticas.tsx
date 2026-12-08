@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
 import { BarChart } from "../components/BarChart";
+import { ExportButton } from "../components/ExportButton";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
 import { compactNumber, dateShort, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { StatGroup, Stats } from "../lib/types";
+import { InformeSemanal } from "./InformeSemanal";
 
 type Range = "1m" | "3m" | "1a" | "todo";
 const RANGES: { value: Range; label: string; days: number | null }[] = [
@@ -49,7 +51,11 @@ export function Estadisticas() {
       <span className="muted" style={{ fontSize: 12.5 }}>
         Todo neto de costes{s?.cuenta.desde ? ` · desde ${dateShort(s.cuenta.desde)}` : ""}
       </span>
-      <button className="btn small ghost" style={{ marginLeft: "auto" }} onClick={res.refresh} title="Actualizar">
+      <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8 }}>
+        <ExportButton kind="operaciones" label="Exportar operaciones" />
+        <ExportButton kind="estadisticas" label="Exportar estadísticas" params={since ? { desde: since } : undefined} />
+      </span>
+      <button className="btn small ghost" onClick={res.refresh} title="Actualizar">
         <Icon name="refresh" size={13} />
       </button>
     </div>
@@ -58,12 +64,15 @@ export function Estadisticas() {
   if (res.error && !s) return <>{header}<Card><ErrorState error={res.error} onRetry={res.refresh} /></Card></>;
   if (!s) return <>{header}<Card><Empty title="Cargando…" /></Card></>;
 
+
   const r = s.resumen;
   const few = r.operaciones > 0 && r.operaciones < 30;
 
   return (
     <div className={res.loading ? "loading" : ""} style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       {header}
+
+      <InformeSemanal />
 
       {r.operaciones === 0 ? (
         <Card>

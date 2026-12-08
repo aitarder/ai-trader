@@ -6,6 +6,8 @@ import { LineChart } from "../components/LineChart";
 import { ago, compactNumber, dateTime, money, num, pct, signedMoney } from "../lib/format";
 import type { BacktestJob, BacktestRequest, Curve, SavedRun, Stats } from "../lib/types";
 import { Markdown } from "./Chat";
+import { Comparar } from "./Comparar";
+import { Validacion } from "./Validacion";
 
 const STATE: Record<BacktestJob["estado"], { label: string; tone: string }> = {
   en_marcha: { label: "En marcha", tone: "accent" },
@@ -67,6 +69,8 @@ export function Backtests() {
       </div>
     </div>
     <SavedRuns />
+    <Comparar />
+    <Validacion />
     <Reports />
     </>
   );

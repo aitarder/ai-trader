@@ -7,6 +7,7 @@ import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../l
 import { useSettings } from "../lib/settings";
 import type { Curve, Journal, Status } from "../lib/types";
 import { entrySummary } from "./Diario";
+import { Salud } from "./Salud";
 
 type Range = "1s" | "1m" | "3m" | "1a" | "todo";
 
@@ -44,12 +45,15 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
   if (!status.data) return <Card><Empty title="Cargando…" /></Card>;
   if (!motor) {
     return (
-      <Card>
-        <Empty icon="play" title="El motor aún no ha dado ningún paso">
-          La API está conectada, pero no hay foto del motor. Arráncalo con «python -m engine.live --bucle» en el
-          ordenador del motor; en cuanto dé su primer paso aparecerá aquí la cuenta.
-        </Empty>
-      </Card>
+      <>
+        <Card>
+          <Empty icon="play" title="El motor aún no ha dado ningún paso">
+            La API está conectada, pero no hay foto del motor. Arráncalo con «python -m engine.live --bucle» en el
+            ordenador del motor; en cuanto dé su primer paso aparecerá aquí la cuenta.
+          </Empty>
+        </Card>
+        <Salud status={null} />
+      </>
     );
   }
 
@@ -182,6 +186,8 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
           )}
         </Card>
       </div>
+
+      <Salud status={status.data} />
     </>
   );
 }

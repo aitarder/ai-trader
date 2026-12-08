@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
+import { ExportButton } from "../components/ExportButton";
 import { Card, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
 import { DIRECTION, HORIZON, VERDICT, dateTime, money, num, pct, strategyName } from "../lib/format";
-import type { DecisionEntry, Journal, JournalEntry } from "../lib/types";
+import type { DecisionEntry, Journal, JournalEntry, Strategy } from "../lib/types";
+import { DecisionExtra } from "./DecisionExtra";
 
 type Filter = "todo" | "decision" | "fill" | "note";
 
@@ -60,6 +62,13 @@ export function Diario() {
   const [symbol, setSymbol] = useState("");
   const [limit, setLimit] = useState(100);
   const [open, setOpen] = useState<string | null>(null);
+  // S7e: búsqueda y filtros extra (fechas, estrategia, veredicto de riesgo y resultado de la operación)
+  const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
+  const [strategy, setStrategy] = useState("");
+  const [verdict, setVerdict] = useState("");
+  const [outcome, setOutcome] = useState("");
+  const strategies = useResource<{ estrategias: Strategy[] }>("/estrategias");
 
   // espera a que se deje de escribir para filtrar
   useEffect(() => {
@@ -70,6 +79,19 @@ export function Diario() {
   const params = new URLSearchParams({ limite: String(limit) });
   params.set("tipo", filter === "todo" ? "decision,fill,note" : filter);
   if (symbol) params.set("simbolo", symbol);
+  const extra: Record<string, string> = {};
+  if (since) extra.desde = since;
+  if (until) extra.hasta = until;
+  if (strategy) extra.estrategia = strategy;
+  if (verdict) extra.veredicto = verdict;
+  if (outcome) extra.resultado = outcome;
+  // estrategia, veredicto y resultado solo existen en las decisiones: dejan fuera ejecuciones y avisos
+  const onlyDecisions = Boolean(strategy || verdict || outcome);
+  if (onlyDecisions) params.set("tipo", "decision");
+  for (const [k, v] of Object.entries(extra)) params.set(k, v);
+  const exportParams: Record<string, string> = { ...extra, tipo: params.get("tipo") ?? "decision,fill,note" };
+  if (symbol) exportParams.simbolo = symbol;
+  const filtered = Object.keys(extra).length > 0;
   const journal = useResource<Journal>(`/diario?${params.toString()}`, 15_000);
   const entries = journal.data?.entradas ?? [];
   const total = journal.data?.total ?? 0;
@@ -89,9 +111,44 @@ export function Diario() {
         <span className="muted" style={{ marginLeft: "auto", fontSize: 12.5 }}>
           {journal.data ? `${entries.length} de ${total} entradas` : ""}
         </span>
+        <ExportButton kind="diario" params={exportParams} />
         <button className="btn small ghost" onClick={journal.refresh} title="Actualizar">
           <Icon name="refresh" size={13} />
         </button>
+      </div>
+      <div className="toolbar" style={{ flexWrap: "wrap" }}>
+        <label className="muted" style={{ fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 6 }}>
+          Desde
+          <input className="input" type="date" style={{ height: 30 }} value={since} max={until || undefined} onChange={(e) => setSince(e.target.value)} />
+        </label>
+        <label className="muted" style={{ fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 6 }}>
+          Hasta
+          <input className="input" type="date" style={{ height: 30 }} value={until} min={since || undefined} onChange={(e) => setUntil(e.target.value)} />
+        </label>
+        <select className="input" style={{ height: 30, width: 190 }} aria-label="Estrategia" value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+          <option value="">Cualquier estrategia</option>
+          {(strategies.data?.estrategias ?? []).map((x) => (
+            <option key={x.id} value={x.id}>{strategyName(x.id)}</option>
+          ))}
+        </select>
+        <select className="input" style={{ height: 30, width: 170 }} aria-label="Veredicto de riesgo" value={verdict} onChange={(e) => setVerdict(e.target.value)}>
+          <option value="">Cualquier veredicto</option>
+          <option value="approve">Aprobada</option>
+          <option value="reduce">Reducida</option>
+          <option value="block">Bloqueada</option>
+        </select>
+        <select className="input" style={{ height: 30, width: 190 }} aria-label="Resultado de la operación" value={outcome} onChange={(e) => setOutcome(e.target.value)}>
+          <option value="">Cualquier resultado</option>
+          <option value="ganadora">Operación ganadora</option>
+          <option value="perdedora">Operación perdedora</option>
+          <option value="sin_resultado">Sin resultado aún</option>
+        </select>
+        {filtered ? (
+          <button className="btn small ghost" onClick={() => { setSince(""); setUntil(""); setStrategy(""); setVerdict(""); setOutcome(""); }}>
+            Quitar filtros
+          </button>
+        ) : null}
+        {onlyDecisions ? <span className="muted" style={{ fontSize: 12 }}>Estos filtros solo miran decisiones.</span> : null}
       </div>
 
       <Card flush>
@@ -102,7 +159,7 @@ export function Diario() {
             <Empty title="Cargando…" />
           ) : entries.length === 0 ? (
             <Empty icon="diario" title="Nada que mostrar">
-              {symbol || filter !== "todo"
+              {symbol || filter !== "todo" || filtered
                 ? "No hay entradas con estos filtros."
                 : "Aquí aparecerá cada decisión del motor con su motivo, cada ejecución y cada aviso."}
             </Empty>
@@ -148,6 +205,7 @@ export function Diario() {
                       {isOpen && e.tipo === "decision" ? (
                         <div className="entry-detail" onClick={(ev) => ev.stopPropagation()}>
                           <DecisionDetail e={e} />
+                          <DecisionExtra e={e} />
                         </div>
                       ) : null}
                     </div>
