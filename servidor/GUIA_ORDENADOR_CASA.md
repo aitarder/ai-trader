@@ -7,6 +7,9 @@ Le vas a instalar **Ubuntu Server 24.04 LTS**: es gratis, no tiene escritorio (o
 para el que están hechos los scripts de `servidor/`. Funciona igual que un servidor en la nube.
 
 > **Se borra todo el disco de ese ordenador.** Si tiene fotos o documentos, cópialos antes.
+>
+> **¿Prefieres no borrar nada?** Si el ordenador tiene Windows, el bot puede funcionar dentro de Windows:
+> [`GUIA_WINDOWS.md`](GUIA_WINDOWS.md).
 
 Tiempo: 1 hora la primera vez.
 

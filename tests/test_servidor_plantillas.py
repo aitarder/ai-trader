@@ -108,3 +108,33 @@ def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     assert "no es una cuenta paper" in result.stderr
     assert "DORMIDO" in result.stdout
     assert "ARGS:" not in result.stdout
+
+
+WINDOWS = SERVIDOR / "windows"
+
+
+@pytest.mark.parametrize("name", ["motor.bat", "Preparar_servidor_Windows.bat", "Ver_panel.bat"])
+def test_bat_de_windows_en_ascii_y_crlf(name: str) -> None:
+    raw = (WINDOWS / name).read_bytes()
+    raw.decode("ascii")  # cmd.exe no lee bien UTF-8: nada de tildes en los .bat
+    assert b"\n" not in raw.replace(b"\r\n", b""), "los .bat deben ir con saltos CRLF"
+
+
+def test_preparador_windows_fija_paper_y_puerto_4002() -> None:
+    raw = (WINDOWS / "preparar_windows.ps1").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "Windows PowerShell 5.1 necesita BOM para leer las tildes"
+    text = raw.decode("utf-8-sig")
+    assert "'TradingMode' = 'paper'" in text
+    assert "set TRADING_MODE=paper" in text
+    assert "'OverrideTwsApiPort' = '4002'" in text
+    assert "Fijar-Clave $EnvFile 'IBKR_PORT' '4002'" in text
+    assert "^(DU|DF)" in text  # solo cuentas paper
+    assert "'IBKR_IGNORAR' 'NVDA'" in text
+    IbkrSettings(port=4002)  # puerto paper aceptado por las guardas
+
+
+def test_motor_windows_no_se_relanza_con_codigo_2_o_4() -> None:
+    text = (WINDOWS / "motor.bat").read_text(encoding="ascii")
+    assert "-m engine.live --bucle" in text
+    assert '"%CODIGO%"=="2" goto parado' in text
+    assert '"%CODIGO%"=="4" goto parado' in text
