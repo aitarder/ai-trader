@@ -29,11 +29,22 @@ Tiempo: unos 45 minutos la primera vez.
 
 ---
 
-## 1. Instalar Python (5 minutos)
+## 1. Instalar Python 3.12 (5 minutos)
 
-1. Entra en <https://www.python.org/downloads/> y descarga **Python 3.12** o más nuevo para Windows.
-2. Ábrelo y, **antes de pulsar *Install Now***, marca abajo la casilla **"Add python.exe to PATH"**.
-3. *Install Now* → espera → *Close*.
+La web de Python ofrece ahora dos cosas; cualquiera de las dos vale:
+
+- **Python Install Manager** (lo que sale primero, `python-manager-….msix`): instálalo. Luego abre **PowerShell**
+  (botón Inicio, escribe *PowerShell*, Intro) y escribe:
+
+  ```powershell
+  py install 3.12
+  ```
+
+  Si pregunta algo, contesta `y`. (Aunque el gestor traiga una versión más nueva, el bot usa la 3.12: es la que
+  tiene todas las librerías.)
+- **Instalador clásico** de Python 3.12 (en <https://www.python.org/downloads/windows/>, *Windows installer
+  (64-bit)* de una versión 3.12.x): ábrelo y, **antes de pulsar *Install Now***, marca abajo
+  **"Add python.exe to PATH"**.
 
 ## 2. Instalar IB Gateway (5 minutos)
 
@@ -139,7 +150,7 @@ Programador de tareas → borra "AI Trader - IB Gateway" y "AI Trader - Motor"; 
 
 | Lo que ves | Qué hacer |
 | --- | --- |
-| El preparador dice que no hay Python o no crea `.venv` | Reinstala Python marcando **"Add python.exe to PATH"** y repite. |
+| El preparador dice que no hay Python o no crea `.venv` | En PowerShell: `py install 3.12` (o reinstala Python 3.12 marcando **"Add python.exe to PATH"**) y repite. |
 | *No encuentro IB Gateway en C:\Jts\ibgateway* | Instala IB Gateway **Stable** para Windows (paso 2) con la ruta por defecto. |
 | IB Gateway pide usuario y contraseña a mano | Usuario o contraseña de la **paper** mal: ver "Cambiar la contraseña de la paper". |
 | IB Gateway espera el 2FA | Aprueba en IBKR Mobile. |

@@ -40,8 +40,9 @@ if (-not (Test-Path $Py)) {
     # el lanzador py puede elegir una versión más nueva por defecto, así que se le pide la 3.12 expresamente.
     $py312 = $false
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        & py -3.12 -c "import sys" 2>$null
-        $py312 = ($LASTEXITCODE -eq 0)
+        $antes = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { & py -3.12 -c "import sys" 2>&1 | Out-Null; $py312 = ($LASTEXITCODE -eq 0) } catch { $py312 = $false }
+        $ErrorActionPreference = $antes
     }
     if ($py312) {
         & py -3.12 (Join-Path $Repo 'tools\instalar.py')
