@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -55,7 +56,7 @@ from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.runner import Engine, EngineConfig, StepResult
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
-from execution.settings import IbkrSettings, parse_symbols
+from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
 from portfolio.params import load_params
@@ -259,6 +260,7 @@ class LiveSession:
     raw_reader: PointInTimeReader
     source_factory: Callable[[str, DataConfig], DataSource] = build_source
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
+    price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -292,9 +294,19 @@ class LiveSession:
             for text in notes:
                 self.journal.record_note(Note(now, text), MODE)
             result = self.engine.step(now)
+            self._note_price_sources(now)
             if self.state_dir is not None:
                 write_status(self.state_dir / "status.json", self.engine, result)
             return result
+
+    def _note_price_sources(self, now: datetime) -> None:
+        """Apunta en el diario de dónde sale el precio de cada posición, solo cuando cambia (no en cada paso)."""
+        current = self.broker.price_sources
+        for instrument, source in sorted(current.items(), key=lambda kv: kv[0].symbol):
+            if self.price_sources.get(instrument) != source:
+                text = f"precio de {instrument.symbol}: {source}"
+                self.journal.record_note(Note(now, text, instrument), MODE)
+        self.price_sources = current
 
 
 def build_session(
@@ -430,8 +442,12 @@ def main(
         store = BarStore(ParquetBackend(data_config.store_path))
         if client_factory is None:
             from execution.ib_async_client import IbAsyncClient
+            from execution.public_prices import PublicCryptoPrices
 
-            client_factory = IbAsyncClient
+            # Cripto valorada con el precio en vivo gratis de Coinbase/Kraken; PRECIOS_CRIPTO_PUBLICOS=0 lo apaga.
+            env = {**read_dotenv(ROOT / ".env"), **os.environ}
+            public = None if env.get("PRECIOS_CRIPTO_PUBLICOS", "1").strip() == "0" else PublicCryptoPrices()
+            client_factory = partial(IbAsyncClient, public_prices=public)
         journal_path = engine_config.journal_path or Path("engine_state/journal.jsonl")
         journal_path.parent.mkdir(parents=True, exist_ok=True)
         journal = JsonlJournal(journal_path)

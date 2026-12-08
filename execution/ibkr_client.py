@@ -200,6 +200,10 @@ class IbkrClient(Protocol):
         """Último precio conocido (None si IBKR no lo da)."""
         ...
 
+    def price_source(self, contract: ContractSpec) -> str | None:
+        """De dónde salió el último ``market_price`` del contrato (``ibkr_vivo``, ``coinbase``...), o None."""
+        ...
+
     def min_tick(self, contract: ContractSpec) -> float:
         """Tick mínimo de precio del contrato."""
         ...

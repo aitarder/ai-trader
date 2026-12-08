@@ -373,3 +373,53 @@ def test_ignorar_simbolos_desde_env_y_config() -> None:
     )
     assert s.ignore_symbols == frozenset({"NVDA", "AAPL", "TSLA"})
     assert parse_symbols("") == frozenset()
+
+
+def test_cripto_usa_precio_publico_en_vivo_y_apunta_la_fuente(monkeypatch: pytest.MonkeyPatch) -> None:
+    from execution.public_prices import PublicCryptoPrices
+
+    monkeypatch.setitem(sys.modules, "ib_async", _fake_lib())
+    public = PublicCryptoPrices(lambda url: {"price": "92000"})
+    client = IbAsyncClient(public_prices=public)
+    ib: _FakeIB = client._ib
+    ib.reqTickers = lambda *c: (_ for _ in ()).throw(AssertionError("no debe pedir a IBKR"))  # type: ignore[attr-defined]
+    btc = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
+    assert client.market_price(btc) == 92_000.0
+    assert client.price_source(btc) == "coinbase"
+
+
+def test_cripto_sin_api_publica_vuelve_a_ibkr(monkeypatch: pytest.MonkeyPatch) -> None:
+    from execution.public_prices import PublicCryptoPrices
+
+    def offline(url: str) -> Any:
+        raise OSError("sin red")
+
+    monkeypatch.setitem(sys.modules, "ib_async", _fake_lib())
+    client = IbAsyncClient(public_prices=PublicCryptoPrices(offline))
+    ib: _FakeIB = client._ib
+    ticker = SimpleNamespace(marketPrice=lambda: 91_000.0, close=None, marketDataType=3)
+    ib.reqTickers = lambda *c: [ticker]  # type: ignore[attr-defined]
+    btc = ContractSpec(SecType.CRYPTO, "BTC", "USD", "PAXOS")
+    assert client.market_price(btc) == 91_000.0
+    assert client.price_source(btc) == "ibkr_diferido"
+
+
+@pytest.mark.parametrize("data_type,source", [(1, "ibkr_vivo"), (2, "ibkr_congelado"), (4, "ibkr_diferido_congelado")])
+def test_bolsa_apunta_si_ibkr_dio_vivo_o_diferido(
+    ib_client: tuple[IbAsyncClient, _FakeIB], data_type: int, source: str
+) -> None:
+    client, ib = ib_client
+    ticker = SimpleNamespace(marketPrice=lambda: 230.5, close=None, marketDataType=data_type)
+    ib.reqTickers = lambda *c: [ticker]  # type: ignore[attr-defined]
+    aapl = ContractSpec(SecType.STOCK, "AAPL", "USD", "SMART")
+    assert client.market_price(aapl) == 230.5
+    assert client.price_source(aapl) == source
+
+
+def test_sin_datos_la_fuente_es_el_ultimo_cierre(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    ib.reqTickers = lambda *c: []  # type: ignore[attr-defined]
+    ib.reqHistoricalData = lambda contract, **kw: [SimpleNamespace(close=229.0)]  # type: ignore[attr-defined]
+    aapl = ContractSpec(SecType.STOCK, "AAPL", "USD", "SMART")
+    assert client.market_price(aapl) == 229.0
+    assert client.price_source(aapl) == "ibkr_ultimo_cierre"

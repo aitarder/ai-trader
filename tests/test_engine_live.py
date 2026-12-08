@@ -329,3 +329,22 @@ def test_crea_el_csv_de_acciones_corporativas_vacio(tmp_path: Path) -> None:
     actions = live._load_actions(cfg, BarStore(MemoryBackend()))
     assert path.read_text(encoding="utf-8").startswith("symbol,ex_date,kind,value")
     assert actions is not None
+
+
+def test_diario_apunta_la_fuente_del_precio_solo_cuando_cambia(tmp_path: Path) -> None:
+    source = FakeSource()
+    s, client, journal, _ = session(tmp_path, source)
+    i = 380
+    while not client.placed:
+        s.run_once(day(i) + timedelta(hours=3))  # type: ignore[attr-defined]
+        i += 1
+    client.execute(client.last_ref(), price=CLOSES[-1], at=day(i) + timedelta(hours=1))
+    client.prices["STK:SPY:USD"] = CLOSES[-1]
+    client.price_sources["STK:SPY:USD"] = "ibkr_vivo"
+    for k in range(3):
+        s.run_once(day(i + k) + timedelta(hours=3))  # type: ignore[attr-defined]
+    client.price_sources["STK:SPY:USD"] = "ibkr_ultimo_cierre"
+    s.run_once(day(i + 3) + timedelta(hours=3))  # type: ignore[attr-defined]
+    texts = [n.message for n in journal.notes if n.message.startswith("precio de SPY")]
+    assert texts.count("precio de SPY: ibkr_vivo") == 1
+    assert texts[-1] == "precio de SPY: ibkr_ultimo_cierre"
