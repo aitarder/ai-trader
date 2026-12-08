@@ -9,6 +9,8 @@ export type Theme = "sistema" | "claro" | "oscuro";
 export interface Settings {
   apiUrl: string;
   token: string;
+  /** S23: tu nombre en el equipo (solo para comprobar que el token es el tuyo; el servidor te identifica por el token). */
+  user: string;
   theme: Theme;
   notifications: boolean;
   alerts: AlertSettings;
@@ -27,6 +29,7 @@ export const DEFAULT_API_URL = defaultApiUrl();
 const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
   token: "",
+  user: "",
   theme: "sistema",
   notifications: true,
   alerts: DEFAULT_ALERTS,

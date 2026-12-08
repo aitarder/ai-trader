@@ -1,0 +1,9 @@
+# Modo equipo (S23). Copia este archivo a config/equipo.yaml (no se sube a GitHub) y pon los nombres del equipo.
+# Los tokens NO van aquí: cada usuario apunta a una variable del .env (token_env).
+# Alternativa más corta: en el .env, TEAM_USERS=carlos:<token>,sebas:<token>  (las dos formas se pueden mezclar).
+# Un token: 32 letras/números al azar; la guía servidor/GUIA_EQUIPO.md explica cómo crearlo.
+usuarios:
+  - nombre: carlos          # minúsculas, números, - o _
+    token_env: TEAM_TOKEN_CARLOS
+  - nombre: sebas
+    token_env: TEAM_TOKEN_SEBAS

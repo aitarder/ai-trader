@@ -27,6 +27,7 @@ import {
   demoValidations,
   demoWeekly,
 } from "./demoFuncional";
+import { demoEquipoRequest } from "./demoEquipo";
 import { demoLearning, demoModels, demoProposals, demoTrials } from "./demoAprendizaje";
 import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
@@ -366,6 +367,11 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   const url = new URL(path, "http://demo");
   const route = `${method} ${url.pathname}`;
   const b = (body ?? {}) as Record<string, unknown>;
+
+  if (url.pathname.startsWith("/equipo/")) {
+    const team = demoEquipoRequest(method, url, b, now);
+    if (team !== undefined) return team as T;
+  }
 
   if (route.startsWith("GET /validacion/")) {
     const job = demoValidation(decodeURIComponent(url.pathname.slice("/validacion/".length)), now);

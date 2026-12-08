@@ -26,6 +26,9 @@ const PATHS = {
   chart: "M2.5 12.5l3.5-4 3 2.5 4.5-6",
   estadisticas: "M8 2.5a5.5 5.5 0 1 0 5.5 5.5H8zM10 1.8A4.5 4.5 0 0 1 14.2 6H10z",
   chat: "M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1zM5.5 7.5h.01M8 7.5h.01M10.5 7.5h.01",
+  equipo:
+    "M5.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM1.5 13c0-2.2 1.8-4 4-4s4 1.8 4 4M11 7a1.7 1.7 0 1 0 0-3.4M11.5 9.2c1.8.3 3 1.8 3 3.8",
+  nota: "M3 2.5h10v8l-3 3H3zM10 13.5v-3h3M5.5 6h5M5.5 8.5h3",
 } as const;
 
 export type IconName = keyof typeof PATHS;

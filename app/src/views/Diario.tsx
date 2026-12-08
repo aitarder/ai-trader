@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { ExportButton } from "../components/ExportButton";
+import { NoteButton } from "../components/Nota";
+import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
 import { DIRECTION, HORIZON, VERDICT, dateTime, money, num, pct, strategyName } from "../lib/format";
@@ -69,6 +71,7 @@ export function Diario() {
   const [verdict, setVerdict] = useState("");
   const [outcome, setOutcome] = useState("");
   const strategies = useResource<{ estrategias: Strategy[] }>("/estrategias");
+  const noteCounts = useNoteCounts("decision"); // S23: «Nota (n)» en cada decisión
 
   // espera a que se deje de escribir para filtrar
   useEffect(() => {
@@ -196,6 +199,9 @@ export function Diario() {
                       <span className="entry-title">{s.title}</span>
                       <span className="muted">
                         {e.tipo === "fill" ? `costes ${money(e.costs)}` : null}
+                        {e.tipo === "decision" ? (
+                          <NoteButton kind="decision" refId={`${e.at}|${e.simbolo}`} label={`${e.simbolo} · ${dateTime(e.at)}`} counts={noteCounts} />
+                        ) : null}
                         {expandable ? (
                           <span style={{ display: "inline-flex", transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }}>
                             <Icon name="chevron" size={14} />
