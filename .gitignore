@@ -43,3 +43,7 @@ var/
 # Informes de la validación con datos reales (tools/validar_todo.py)
 reports/
 app/*.tsbuildinfo
+
+# Servidor en la nube (servidor/): datos de IBKR paper del servidor (nunca se suben)
+servidor/.env
+servidor/ib_password.txt
