@@ -35,6 +35,9 @@ class DataConfig:
     corporate_actions_path: Path | None = None  # CSV de splits/dividendos (C3); None = no configurado
     delisting_return_default: Mapping[str, float] = field(default_factory=dict)  # C17: por bolsa + "default"
     warn_if_universe_is_current: bool = True  # C17
+    # C23: margen entre el cierre de una vela de 1 h de bolsa y su ``available_at`` (la última vela del día usa el
+    # retraso diario del activo, porque incluye la subasta de cierre).
+    intraday_margin: timedelta = timedelta(minutes=5)
 
     def delay_for(self, asset_class: AssetClass) -> timedelta:
         return self.availability_delay[asset_class]
@@ -150,6 +153,18 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
             raise ValueError("survivorship.warn_if_universe_is_current debe ser true o false")
         warn_current = warn_value
 
+    intraday_margin = timedelta(minutes=5)
+    intraday_raw = raw.get("intraday")
+    if intraday_raw is not None:
+        if not isinstance(intraday_raw, Mapping):
+            raise ValueError("intraday: debe ser una sección")
+        minutes = _finite_number(
+            intraday_raw.get("availability_margin_minutes", 5), "intraday.availability_margin_minutes"
+        )
+        if minutes < 0:
+            raise ValueError("intraday.availability_margin_minutes: no puede ser negativo")
+        intraday_margin = timedelta(minutes=minutes)
+
     return DataConfig(
         store_path=store_path,
         availability_delay=delays,
@@ -159,6 +174,7 @@ def parse_data_config(raw: Mapping[str, Any], *, base_dir: Path = REPO_ROOT) -> 
         corporate_actions_path=actions_path,
         delisting_return_default=delisting_default,
         warn_if_universe_is_current=warn_current,
+        intraday_margin=intraday_margin,
     )
 
 

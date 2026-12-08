@@ -38,6 +38,12 @@ session_close:
   LSE: {timezone: Europe/London, time: "16:30", open: "08:00"}
   # Códigos de IBKR distintos de los nuestros (IBIS = XETRA, BM = BME...): ver data/exchanges.py
 
+# Velas de 1 h de acciones y ETF (bloque C23; fuentes ``yahoo:1h`` e ``ibkr:1h``). Solo existen dentro de la sesión
+# (de ``open`` a ``time`` de cada mercado) y quedan disponibles al cierre de su hora + este margen. La última vela del
+# día (la que cierra con la sesión, subasta incluida) usa el retraso diario de availability_delay_minutes.
+intraday:
+  availability_margin_minutes: 5
+
 cleaning:
   # Variación de cierre a cierre que se avisa como sospechosa (0.4 = 40 %): splits o errores del proveedor.
   max_abs_return: 0.4
