@@ -5,8 +5,9 @@ Decisiones:
   recalculan hacia atrás cada vez que hay un dividendo nuevo, así que un precio de 2015 "ajustado" hoy
   contiene información de 2026 (look-ahead sutil). Los saltos por splits los detecta la limpieza y los
   ajustes se aplicarán más adelante de forma point-in-time.
-- Solo velas diarias: Yahoo fecha las velas intradía por su apertura y con historia corta; para eso
-  usaremos IBKR.
+- Velas diarias por defecto. Con ``interval="1h"`` (C23, ``yahoo:1h``) también velas de 1 h: Yahoo las fecha por su
+  APERTURA y solo guarda ~730 días; aquí se pasan a cierre y se descartan las que no son de la sesión (ver
+  ``data/intraday.py``). Para más historia, ``ibkr:1h``.
 - Sesgo de supervivencia: Yahoo solo tiene los activos que existen hoy. Ver README de ``data/``.
 """
 
@@ -17,8 +18,11 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from core.contracts import Instrument
+from data.intraday import BarRow, check_timeframe, rows_to_raw
 from data.models import DataSourceUnavailableError, RawBar
 from data.sessions import SessionCalendar, SessionClose
+
+YAHOO_INTRADAY_MAX_DAYS = 729  # Yahoo no da velas de 1 h con más de ~730 días de antigüedad
 
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
 
@@ -33,10 +37,19 @@ class YahooSource:
 
     name = "yahoo"
 
-    def __init__(self, sessions: SessionCalendar) -> None:
+    def __init__(self, sessions: SessionCalendar, interval: str = "1d", *, now: datetime | None = None) -> None:
+        if interval != "1d":
+            check_timeframe(interval)
         self._sessions = sessions
+        self._interval = interval
+        self._now = now  # solo para los tests: "hoy" fijo al recortar el límite de ~730 días
+        # Solo las velas de bolsa por horas (C23): ingest las cuenta en su informe.
+        self.session_timeframe: str | None = None if interval == "1d" else interval
+        self.dropped_off_session = 0
 
     def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
+        if self._interval != "1d":
+            return self._fetch_intraday(instrument, start, end)
         try:
             import yfinance
         except ImportError as exc:
@@ -64,3 +77,37 @@ class YahooSource:
             )
         bars = daily_rows_to_raw(rows, self._sessions.close_for(instrument))
         return [b for b in bars if start <= b.timestamp <= end]
+
+    def _fetch_intraday(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
+        try:
+            import yfinance
+        except ImportError as exc:
+            raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
+
+        session = self._sessions.close_for(instrument)
+        now = self._now or datetime.now(UTC)
+        # Yahoo rechaza pedir más de ~730 días: se recorta el inicio (la historia anterior no existe en esta fuente).
+        first = max(start.astimezone(UTC), now - timedelta(days=YAHOO_INTRADAY_MAX_DAYS))
+        # La vela que cierra en ``start`` abrió una hora antes: pedimos desde un día antes y filtramos después.
+        frame: Any = yfinance.Ticker(instrument.symbol).history(
+            start=first.date() - timedelta(days=1),
+            end=end.astimezone(UTC).date() + timedelta(days=1),
+            interval=self._interval,
+            auto_adjust=False,
+            actions=False,
+        )
+        rows: list[BarRow] = []
+        for index, row in frame.iterrows():
+            opened = index.to_pydatetime() if hasattr(index, "to_pydatetime") else index
+            rows.append(
+                (
+                    opened,
+                    float(row["Open"]),
+                    float(row["High"]),
+                    float(row["Low"]),
+                    float(row["Close"]),
+                    float(row["Volume"]),
+                )
+            )
+        bars, self.dropped_off_session = rows_to_raw(rows, session)
+        return [b for b in bars if first <= b.timestamp <= end]

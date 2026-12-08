@@ -43,6 +43,35 @@ class SessionClose:
             raise ValueError("este mercado no tiene hora de apertura configurada")
         return datetime.combine(day, self.open_time, tzinfo=ZoneInfo(self.timezone)).astimezone(UTC)
 
+    def hour_bars(self, day: date) -> list[tuple[datetime, datetime]]:
+        """Velas de 1 h de la sesión de ``day`` como ``(inicio, cierre)`` en UTC (bloque C23).
+
+        Empiezan en la apertura y van de hora en hora; la última se corta en el cierre (EE. UU.: 09:30, 10:30...
+        15:30-16:00; Europa: 09:00... 17:00-17:30). Fuera de la sesión no hay velas. Fin de semana: ninguna. Festivos:
+        no se conocen aquí (la fuente no trae velas). Necesita ``open_time``.
+        """
+        if self.open_time is None:
+            raise ValueError("las velas de 1 h necesitan la hora de apertura (open) en session_close")
+        if day.weekday() >= 5:
+            return []
+        zone = ZoneInfo(self.timezone)
+        cursor = datetime.combine(day, self.open_time)  # hora local "de pared", sin zona, para sumar horas
+        end = datetime.combine(day, self.close_time)
+        out: list[tuple[datetime, datetime]] = []
+        while cursor < end:
+            stop = min(cursor + timedelta(hours=1), end)
+            out.append((cursor.replace(tzinfo=zone).astimezone(UTC), stop.replace(tzinfo=zone).astimezone(UTC)))
+            cursor += timedelta(hours=1)
+        return out
+
+    def hour_bar_close(self, start: datetime) -> datetime | None:
+        """Cierre (UTC) de la vela de 1 h que EMPIEZA en ``start``; ``None`` si no es una vela de la sesión."""
+        day = start.astimezone(ZoneInfo(self.timezone)).date()
+        for bar_start, bar_close in self.hour_bars(day):
+            if bar_start == start:
+                return bar_close
+        return None
+
     def is_session_close(self, moment: datetime) -> bool:
         """True si ``moment`` es justo la hora de cierre de una sesión: así se fechan las velas diarias."""
         day = moment.astimezone(ZoneInfo(self.timezone)).date()

@@ -4,6 +4,8 @@ Uso desde la terminal (en la carpeta del repo):
 
     python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source yahoo --start 2015-01-01
     python -m data.ingest --symbol BTC/USDT --asset crypto --currency USDT --source ccxt:kraken --start 2020-01-01
+    python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source yahoo:1h --start 2025-01-01   # velas de 1 h
+    python -m data.ingest --symbol SPY --asset etf --exchange ARCA --source ibkr:1h --start 2022-01-01  # TWS abierto
     python -m data.ingest --symbol SPY --asset etf --source csv:ruta/al/archivo.csv --start 2015-01-01
 """
 
@@ -18,6 +20,7 @@ from core.contracts import AssetClass, Instrument
 from data.cleaning import CleaningReport, clean, to_bars
 from data.config import DataConfig, load_data_config
 from data.exchanges import canonical_exchange
+from data.intraday import settled, to_intraday_bars
 from data.sources.base import DataSource
 from data.store import BarStore, ParquetBackend, WriteResult
 
@@ -31,6 +34,7 @@ class IngestReport:
     retrieved_at: datetime
     cleaning: CleaningReport
     write: WriteResult
+    off_session_dropped: int = 0  # C23: velas de 1 h fuera de la sesión (pre/after-hours) o desalineadas
 
     def summary(self) -> str:
         c, w = self.cleaning, self.write
@@ -41,6 +45,8 @@ class IngestReport:
             f"({c.conflicting_duplicates} distintas)",
             f"  guardadas nuevas {w.added} · ya existían {w.unchanged} · conflictos con lo guardado {w.conflicts}",
         ]
+        if self.off_session_dropped:
+            lines.append(f"  velas de 1 h fuera de la sesión o desalineadas, descartadas: {self.off_session_dropped}")
         if c.suspicious_jumps:
             fechas = ", ".join(d.date().isoformat() for d in c.suspicious_jumps[:5])
             lines.append(f"  AVISO: {len(c.suspicious_jumps)} salto(s) sospechoso(s) (¿split?): {fechas}")
@@ -68,6 +74,17 @@ def ingest(
         retrieved_at = datetime.now(UTC)
     raw = source.fetch(instrument, start, end)
     delay = config.delay_for(instrument.asset_class)
+    if getattr(source, "session_timeframe", None):
+        # C23: velas de bolsa por horas: disponibles al cierre + margen; la última del día, con el retraso diario.
+        session = config.sessions.close_for(instrument)
+        raw = settled(raw, session, retrieved_at, delay)
+        cleaned, report = clean(
+            raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return, settle=config.intraday_margin
+        )
+        bars = to_intraday_bars(cleaned, instrument, session, config.intraday_margin, delay)
+        written = store.write(bars)
+        dropped = int(getattr(source, "dropped_off_session", 0))
+        return IngestReport(instrument, source.name, retrieved_at, report, written, dropped)
     # Solo se guarda una vela descargada después de su available_at: antes su cierre puede ser provisional.
     cleaned, report = clean(raw, retrieved_at=retrieved_at, max_abs_return=config.max_abs_return, settle=delay)
     bars = to_bars(cleaned, instrument, delay)
@@ -76,18 +93,25 @@ def ingest(
 
 
 def build_source(spec: str, config: DataConfig) -> DataSource:
-    """``yahoo`` · ``ccxt:<exchange>[:<timeframe>]`` · ``csv:<ruta>``."""
-    from data.sources import CcxtSource, CsvSource, YahooSource
+    """``yahoo[:1h]`` · ``ibkr[:1h]`` · ``ccxt:<exchange>[:<timeframe>]`` · ``csv:<ruta>``.
+
+    El marco temporal va al final igual que en CCXT (el símbolo se da aparte): ``yahoo:1h`` = velas de 1 h de bolsa.
+    """
+    from data.sources import CcxtSource, CsvSource, IbkrHistorySource, YahooSource
 
     kind, _, rest = spec.partition(":")
     if kind == "yahoo":
-        return YahooSource(config.sessions)
+        return YahooSource(config.sessions, rest or "1d")
+    if kind == "ibkr":
+        return IbkrHistorySource(config.sessions, rest or "1h")
     if kind == "ccxt" and rest:
         exchange_id, _, timeframe = rest.partition(":")
         return CcxtSource(exchange_id, timeframe or "1d")
     if kind == "csv" and rest:
         return CsvSource(Path(rest))
-    raise ValueError(f"fuente no reconocida: {spec!r} (usa yahoo, ccxt:<exchange> o csv:<ruta>)")
+    raise ValueError(
+        f"fuente no reconocida: {spec!r} (usa yahoo[:1h], ibkr:1h, ccxt:<exchange>[:<timeframe>] o csv:<ruta>)"
+    )
 
 
 def _day(value: str) -> datetime:
@@ -105,7 +129,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--asset", required=True, choices=[a.value for a in AssetClass])
     parser.add_argument("--exchange", default=None)
     parser.add_argument("--currency", default="USD")
-    parser.add_argument("--source", required=True, help="yahoo | ccxt:<exchange>[:<timeframe>] | csv:<ruta>")
+    parser.add_argument(
+        "--source", required=True, help="yahoo[:1h] | ibkr:1h | ccxt:<exchange>[:<timeframe>] | csv:<ruta>"
+    )
     parser.add_argument("--start", required=True, type=_day, help="AAAA-MM-DD")
     parser.add_argument("--end", type=_end_of_day, default=None, help="AAAA-MM-DD incluido (por defecto: ahora)")
     parser.add_argument("--config", type=Path, default=None)
