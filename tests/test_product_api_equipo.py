@@ -124,7 +124,13 @@ def test_notas_crear_editar_archivar(tmp_path: Path) -> None:
 
 def test_notas_validaciones(tmp_path: Path) -> None:
     t = TeamService(tmp_path, enabled=True)
-    malas = (("  ", None, None), ("a", "decision", None), ("a", None, "x"), ("a", "otra", "x"), ("a" * 4001, None, None))
+    malas = (
+        ("  ", None, None),
+        ("a", "decision", None),
+        ("a", None, "x"),
+        ("a", "otra", "x"),
+        ("a" * 4001, None, None),
+    )
     for args in malas:
         with pytest.raises(TeamProblemError) as e:
             t.add_note("carlos", *args)
