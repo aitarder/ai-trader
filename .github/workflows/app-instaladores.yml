@@ -67,8 +67,9 @@ jobs:
         shell: pwsh
         run: |
           $exe = "$env:RUNNER_TEMP\pyi-dist\servidor-app.exe"
-          & $exe -m engine.backtest --help | Select-Object -First 3
+          $ayuda = & $exe -m engine.backtest --help
           if ($LASTEXITCODE -ne 0) { throw "servidor-app -m engine.backtest no funciona" }
+          $ayuda | Select-Object -First 2
           $datos = "$env:RUNNER_TEMP\datos-prueba"
           $out = "$env:RUNNER_TEMP\servidor.out"; $err = "$env:RUNNER_TEMP\servidor.err"
           $p = Start-Process -FilePath $exe -ArgumentList "--carpeta", "`"$datos`"", "--motor", "no" `

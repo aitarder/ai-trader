@@ -4,6 +4,27 @@ AI Trader es un sistema que investiga, decide y opera en **simulación (paper)**
 sobre todo. No promete rentabilidad: mide si hay ventaja real después de costes. **Solo opera en paper**: los puertos
 de cuenta real están bloqueados en el código.
 
+## 0. Instalar en Windows con un clic
+
+El instalador de Windows **lleva todo dentro** (la app, la API y el motor): no hace falta Python, ni carpetas, ni
+comandos.
+
+1. Descarga **`AI.Trader_…_x64-setup.exe`** del último borrador de *Releases* (o, para probar una versión nueva, del
+   run de *Actions → Instaladores de la app* → apartado *Artifacts* → `AI-Trader-Windows-instalador`).
+2. Doble clic. No pide permisos de administrador. Si sale "Windows protegió su PC": **Más información → Ejecutar de
+   todas formas**.
+3. Ábrelo desde el **menú Inicio → AI Trader**. La app arranca por detrás su servidor local (127.0.0.1:8765), espera
+   a que responda y se muestra. Al cerrar la app se cierra también el servidor.
+4. Tus datos viven en **`%APPDATA%\AI Trader`** (pégalo en la barra del Explorador): `.env` (tus claves), `config/`
+   (copias de los `*.example.yaml`; crea ahí `<nombre>.yaml` para cambiar algo), `data_store`, `engine_state`
+   (diario y `motor.log`), `runs` y `reports`. Desinstalar la app no los borra.
+5. Para que opere en paper: abre TWS o IB Gateway en paper **antes** de abrir la app (el motor solo arranca si
+   responde, como con `Arrancar`).
+
+Notas: si ya tienes `Arrancar.bat` en marcha, la app usa esa API y no arranca otra. Si usas un servidor remoto en
+Ajustes y no quieres nada local, define la variable de entorno `AI_TRADER_SIN_SERVIDOR_LOCAL=1`. El instalador de
+Mac sigue siendo solo la app (el motor se instala aparte con `Instalar.command`).
+
 ## 1. Descargar
 
 - **Lo más fácil:** en GitHub, *Releases → Última versión → `ai-trader.zip`*. Ya trae la app construida.
