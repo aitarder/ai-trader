@@ -212,8 +212,14 @@ function NavItem({
   const position = SECTIONS.findIndex((x) => x.id === item.id) + 1;
   const index = position > 10 ? null : position % 10; // los atajos llegan hasta la décima sección
   const mac = navigator.platform.toLowerCase().includes("mac");
+  const ref = useRef<HTMLButtonElement>(null);
+  // En el móvil la navegación es una fila que se desliza: que la sección abierta quede siempre a la vista.
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active]);
   return (
     <button
+      ref={ref}
       className="nav-item"
       aria-current={active ? "page" : undefined}
       onClick={() => onSelect(item.id)}

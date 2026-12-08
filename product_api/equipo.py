@@ -134,9 +134,7 @@ def check_exposed_host(host: str, *, users: tuple[TeamUser, ...], api_token: str
     )
 
 
-def identify(
-    header: str | None, *, users: tuple[TeamUser, ...], api_token: str | None
-) -> str | None:
+def identify(header: str | None, *, users: tuple[TeamUser, ...], api_token: str | None) -> str | None:
     """Usuario al que corresponde la cabecera ``Authorization``; ``None`` si el token no vale (HTTP 401).
 
     - Con ``users``: vale el token de cada uno (→ su nombre) y, si existe, el ``API_TOKEN`` (→ ``admin``).

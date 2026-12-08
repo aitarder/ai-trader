@@ -1,4 +1,4 @@
-"""``python -m product_api [--puerto 8765] [--host <ip>]``: arranca la API.
+"""``python -m product_api [--puerto 8765] [--host <ip>] [--silencioso]``: arranca la API.
 
 Por defecto escucha solo en 127.0.0.1. Con ``--host`` (p. ej. la IP de Tailscale) se abre al equipo, pero solo si hay
 tokens configurados (``TEAM_USERS`` o ``API_TOKEN`` en el ``.env``); si no, no arranca (S23)."""
@@ -20,6 +20,11 @@ def main() -> int:
         default="127.0.0.1",
         help="dirección donde escuchar (por defecto 127.0.0.1; para el equipo, la IP de Tailscale)",
     )
+    parser.add_argument(
+        "--silencioso",
+        action="store_true",
+        help="no apuntar cada petición (para el panel siempre encendido: la app pregunta cada pocos segundos)",
+    )
     args = parser.parse_args()
     try:
         settings = ApiSettings.load()
@@ -38,7 +43,7 @@ def main() -> int:
     if args.host not in equipo.LOCAL_HOSTS:
         who = ", ".join(u.name for u in settings.team_users) or "API_TOKEN único"
         print(f"Modo equipo: escuchando en {args.host}:{args.puerto} (acceso: {who})")
-    uvicorn.run(create_app(settings), host=args.host, port=args.puerto)
+    uvicorn.run(create_app(settings), host=args.host, port=args.puerto, access_log=not args.silencioso)
     return 0
 
 

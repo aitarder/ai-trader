@@ -108,13 +108,49 @@ Después puedes **bloquearlo con Windows + L**: el bot sigue funcionando con la 
 
 Ya puedes apagar el Mac.
 
+## 7. Ver el panel desde el Mac y el móvil, como una app (15 minutos, opcional)
+
+El panel se queda **siempre encendido** en la Surface y lo abres desde tu Mac (un icono en el Dock) o tu móvil (un
+icono en la pantalla de inicio), estés en casa o fuera. Nada se abre a internet: solo tus aparatos llegan a él, por
+**Tailscale** (una red privada gratuita), y además pide una contraseña (el *token*). Ves lo mismo que en la Surface:
+dinero, posiciones, diario, estadísticas y **Parar todo**.
+
+1. **Tailscale en los tres aparatos**, con **la misma cuenta** (por ejemplo, tu cuenta de Google) en todos:
+   - **Surface:** <https://tailscale.com/download/windows> → instálalo → clic en su icono (abajo a la derecha,
+     junto al reloj) → *Log in*.
+   - **Mac:** <https://tailscale.com/download/mac> (o la App Store) → ábrelo → *Log in*. Deja marcado que arranque
+     al iniciar el Mac.
+   - **Móvil:** la app **Tailscale** de la App Store o Google Play → *Log in* → activa el interruptor.
+2. **En la Surface**, doble clic en **`servidor\windows\Preparar_panel_remoto.bat`**:
+   - Te pregunta tu nombre (Intro = `sebas`) y te crea una contraseña larga (*token*).
+   - Windows pide permiso de administrador para el Firewall: pulsa **Sí**.
+   - Al final enseña la **dirección** (algo como `http://100.101.102.103:8765`) y el **token** (ya copiado; pégalo
+     en una nota privada o envíatelo a ti mismo por un chat privado). No para el motor.
+3. **En el Mac**, abre esa dirección en **Safari**. Verás "Sin conexión con el motor: el token no coincide": es lo
+   normal la primera vez.
+   1. Menú **Archivo → Añadir al Dock…** → *Añadir*. Aparece **AI Trader** en el Dock y en Launchpad: a partir de
+      ahora se abre como una app, en su propia ventana. (Necesita macOS 14 Sonoma o más nuevo.)
+   2. Abre AI Trader desde el Dock → **Ajustes → Servidor del equipo**: la URL ya está puesta; escribe tu usuario
+      (`sebas`) y pega el token → **Guardar y probar conexión**. Debe decir **«Conectado como sebas»**.
+4. **En el móvil** (con Tailscale activado), abre la misma dirección:
+   - **iPhone:** en Safari, botón **Compartir → Añadir a pantalla de inicio**. Ábrelo desde ese icono y repite lo
+     de *Ajustes → Servidor del equipo*.
+   - **Android:** en Chrome, menú **⋮ → Añadir a pantalla de inicio** (o *Instalar aplicación*), y lo mismo.
+
+Si un día no conecta: mira que Tailscale esté encendido en el Mac o el móvil y que la Surface esté encendida. Lo que
+hace el panel se apunta en `engine_state\panel.log`. Para quitarlo: Programador de tareas → borra "AI Trader -
+Panel".
+
+> En la Surface, `Ver_panel.bat` sigue funcionando; desde que existe el token, también te lo pedirá ahí la primera vez
+> (*Ajustes → Conexión*).
+
 ---
 
 ## Día a día
 
 | Quiero… | Hago |
 | --- | --- |
-| Ver qué hace el motor | Abrir `engine_state\motor.log` o el panel (`Ver_panel.bat`) |
+| Ver qué hace el motor | Abrir `engine_state\motor.log` o el panel (`Ver_panel.bat`, o el icono AI Trader del Mac o del móvil, paso 7) |
 | **Freno de emergencia** (no entra nada y cierra las posiciones del bot) | Panel → **Parar todo** |
 | Quitar el freno | Panel → *Reanudar* |
 | Parar el bot un rato | Programador de tareas → *Biblioteca* → "AI Trader - Motor" → **Finalizar** (y "AI Trader - IB Gateway" si quieres) |
