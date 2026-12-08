@@ -82,8 +82,8 @@ Cierra la ventana (o Ctrl+C) para pararlo todo. **Parar todo** en la app activa 
 Solo mirar, sin motor: `Arrancar.command --sin-motor` desde el Terminal (o `python -m tools.arrancar --sin-motor`).
 
 **Con el ordenador apagado:** el motor puede operar en paper desde otro ordenador siempre encendido, con IB Gateway
-que entra solo. Guías: un ordenador viejo de casa
-([`servidor/GUIA_ORDENADOR_CASA.md`](servidor/GUIA_ORDENADOR_CASA.md)) o un servidor en la nube
+que entra solo. Guías: un ordenador con Windows sin borrar nada ([`servidor/GUIA_WINDOWS.md`](servidor/GUIA_WINDOWS.md)),
+un ordenador viejo con Ubuntu ([`servidor/GUIA_ORDENADOR_CASA.md`](servidor/GUIA_ORDENADOR_CASA.md)) o un servidor en la nube
 ([`servidor/GUIA_SERVIDOR.md`](servidor/GUIA_SERVIDOR.md)).
 
 ## Qué hay en la app
