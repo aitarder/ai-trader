@@ -35,10 +35,22 @@ function Fijar-Clave([string]$archivo, [string]$clave, [string]$valor) {
 Paso '1/6 Python y AI Trader'
 $Py = Join-Path $Repo '.venv\Scripts\python.exe'
 if (-not (Test-Path $Py)) {
-    Write-Host 'Instalando AI Trader (Instalar.bat). La primera vez tarda unos minutos...'
-    & cmd /c "`"$Repo\Instalar.bat`" < nul"
+    Write-Host 'Instalando AI Trader. La primera vez tarda unos minutos...'
+    # Preferimos Python 3.12 (todas las librerías tienen versión para él). Con el nuevo "Python Install Manager"
+    # el lanzador py puede elegir una versión más nueva por defecto, así que se le pide la 3.12 expresamente.
+    $py312 = $false
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        & py -3.12 -c "import sys" 2>$null
+        $py312 = ($LASTEXITCODE -eq 0)
+    }
+    if ($py312) {
+        & py -3.12 (Join-Path $Repo 'tools\instalar.py')
+    } else {
+        & cmd /c "`"$Repo\Instalar.bat`" < nul"
+    }
     if (-not (Test-Path $Py)) {
-        Parar 'No se pudo crear .venv. Instala Python 3.12 desde python.org (marca "Add python.exe to PATH") y repite.'
+        Parar ('No se pudo crear .venv. Instala Python 3.12 (con el Python Install Manager: abre PowerShell y escribe ' +
+            'py install 3.12) y repite.')
     }
 } else { Write-Host 'Ya instalado.' }
 
