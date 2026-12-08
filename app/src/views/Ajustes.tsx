@@ -6,6 +6,8 @@ import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
 import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
 import type { Mode, Status } from "../lib/types";
+import { useTeamMe } from "../lib/equipo";
+import type { TeamMe } from "../lib/typesEquipo";
 import { Alertas } from "./Alertas";
 
 const MODES: { value: Mode; label: string; text: string }[] = [
@@ -18,6 +20,7 @@ export function Ajustes({ status }: { status: Resource<Status> }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 820 }}>
       <Connection status={status} />
+      <TeamServer status={status} />
       <Capital status={status} />
       <ModeCard status={status} />
       <Preferences />
@@ -231,6 +234,96 @@ function Preferences() {
           ]}
         />
       </div>
+    </Card>
+  );
+}
+
+/**
+ * S23, «Servidor del equipo»: la dirección y el token de arriba sirven para TODAS las llamadas de la app. Aquí se
+ * pone el nombre de cada uno, se prueba la conexión y se ve quién es el servidor que responde.
+ */
+function TeamServer({ status }: { status: Resource<Status> }) {
+  const { settings, update } = useSettings();
+  const me = useTeamMe();
+  const [user, setUser] = useState(settings.user);
+  const [url, setUrl] = useState(settings.apiUrl);
+  const [token, setToken] = useState(settings.token);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const probe = async () => {
+    setBusy(true);
+    setTest(null);
+    const trial = { ...settings, apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), demo: false };
+    try {
+      await apiRequest<Status>(trial, "/estado");
+    } catch (e) {
+      setTest({ ok: false, text: e instanceof ApiError ? e.message : String(e) });
+      setBusy(false);
+      return;
+    }
+    try {
+      const who = await apiRequest<TeamMe>(trial, "/equipo/yo");
+      const wanted = user.trim().toLowerCase();
+      if (!who.modo_equipo) {
+        setTest({ ok: true, text: "Conectado. El servidor aún no tiene usuarios del equipo (TEAM_USERS)." });
+      } else if (wanted && wanted !== who.usuario) {
+        setTest({ ok: false, text: `Conectado, pero este token es de «${who.usuario}», no de «${wanted}». Revisa el token.` });
+      } else {
+        setTest({ ok: true, text: `Conectado como ${who.usuario}. Equipo: ${who.equipo.join(", ")}.` });
+      }
+    } catch {
+      setTest({ ok: true, text: "Conectado. Este servidor es de una versión sin modo equipo." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Servidor del equipo"
+      subtitle="Para trabajar Carlos y Sebastián sobre el mismo motor: la dirección de Tailscale del servidor, tu usuario y tu token"
+    >
+      <form
+        style={{ display: "flex", flexDirection: "column", gap: 14 }}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          await probe();
+          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), user: user.trim().toLowerCase() });
+          status.refresh();
+          me.refresh();
+        }}
+      >
+        <div className="form-row">
+          <div className="field" style={{ flex: 2, minWidth: 220 }}>
+            <label htmlFor="team-url">URL del servidor</label>
+            <input id="team-url" className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} spellCheck={false} placeholder="http://100.101.102.103:8765" />
+          </div>
+          <div className="field" style={{ flex: 1, minWidth: 130 }}>
+            <label htmlFor="team-user">Usuario</label>
+            <input id="team-user" className="input" value={user} onChange={(e) => setUser(e.target.value)} placeholder="carlos" autoComplete="off" />
+          </div>
+          <div className="field" style={{ flex: 1, minWidth: 180 }}>
+            <label htmlFor="team-token">Tu token</label>
+            <input id="team-token" className="input" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+          </div>
+        </div>
+        <div className="form-row" style={{ alignItems: "center" }}>
+          <button type="submit" className="btn primary" disabled={busy}>Guardar y probar conexión</button>
+          {test ? (
+            <span className={`pill ${test.ok ? "good" : "bad"}`} style={{ height: "auto", padding: "4px 10px", whiteSpace: "normal" }}>
+              <Icon name={test.ok ? "check" : "x"} size={12} /> {test.text}
+            </span>
+          ) : me.data ? (
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {me.data.modo_equipo ? `Ahora: conectado como ${me.data.usuario}.` : "El servidor no tiene usuarios del equipo."}
+            </span>
+          ) : null}
+        </div>
+        <span className="muted" style={{ fontSize: 12.5 }}>
+          Es la misma dirección y el mismo token de «Conexión con el motor»: guardarlos aquí los cambia allí. Guía paso a paso: servidor/GUIA_EQUIPO.md.
+        </span>
+      </form>
     </Card>
   );
 }

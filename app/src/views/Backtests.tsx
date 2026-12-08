@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
+import { NoteButton } from "../components/Nota";
+import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { LineChart } from "../components/LineChart";
@@ -79,6 +81,7 @@ export function Backtests() {
 /** Backtests guardados en runs/: curva y números de cada uno. Sus velas y su Monte Carlo están en Gráficos y Monte Carlo. */
 function SavedRuns() {
   const runs = useResource<{ backtests: SavedRun[] }>("/backtests/guardados", 30_000);
+  const noteCounts = useNoteCounts("backtest"); // S23
   const list = runs.data?.backtests ?? [];
   const [name, setName] = useState<string | null>(null);
   const run = name ?? list[0]?.nombre ?? null;
@@ -94,13 +97,16 @@ function SavedRuns() {
       subtitle="Cada uno con su curva y sus números netos de costes. Sus velas y su Monte Carlo están en Gráficos y Monte Carlo."
       actions={
         list.length ? (
-          <select className="input" style={{ height: 30, width: 220 }} aria-label="Backtest" value={run ?? ""} onChange={(e) => setName(e.target.value)}>
-            {list.map((x) => (
-              <option key={x.nombre} value={x.nombre}>
-                {x.nombre} · {dateTime(x.fecha)}
-              </option>
-            ))}
-          </select>
+          <>
+            {run ? <NoteButton kind="backtest" refId={run} label={run} counts={noteCounts} /> : null}
+            <select className="input" style={{ height: 30, width: 220 }} aria-label="Backtest" value={run ?? ""} onChange={(e) => setName(e.target.value)}>
+              {list.map((x) => (
+                <option key={x.nombre} value={x.nombre}>
+                  {x.nombre} · {dateTime(x.fecha)}
+                </option>
+              ))}
+            </select>
+          </>
         ) : null
       }
     >

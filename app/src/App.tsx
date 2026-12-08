@@ -4,6 +4,8 @@ import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
 import { activeAlerts, newBlocked } from "./lib/alerts";
 import { useResource } from "./lib/api";
 import { ago } from "./lib/format";
+import { useConnected, useHeartbeat, useTeamMe } from "./lib/equipo";
+import { Avatar } from "./components/Presence";
 import { notify } from "./lib/notify";
 import { useSettings, type Settings } from "./lib/settings";
 import type { Status } from "./lib/types";
@@ -13,6 +15,7 @@ import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
 import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
+import { Equipo } from "./views/Equipo";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
 import { MonteCarlo } from "./views/MonteCarlo";
@@ -33,7 +36,8 @@ type Section =
   | "aprendizaje"
   | "backtests"
   | "agente"
-  | "ajustes";
+  | "ajustes"
+  | "equipo";
 
 type Group = "Cuenta" | "Análisis" | "Agente" | "Sistema";
 
@@ -49,6 +53,7 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "backtests", group: "Análisis", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
   { id: "agente", group: "Agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
   { id: "ajustes", group: "Sistema", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
+  { id: "equipo", group: "Sistema", label: "Equipo", icon: "equipo", title: "Equipo", subtitle: "Quién está conectado, qué ha hecho cada uno y las notas compartidas" },
 ];
 
 const MODE_LABEL: Record<string, string> = {
@@ -86,6 +91,11 @@ export function App() {
   }, []);
 
   const current = SECTIONS.find((x) => x.id === section) ?? SECTIONS[0]!;
+  // S23: modo equipo (si el servidor no lo tiene, nada de esto se dibuja ni se envía)
+  const teamMe = useTeamMe();
+  const teamOn = teamMe.data?.modo_equipo === true;
+  useHeartbeat(teamOn, current.label);
+  const connected = useConnected(teamOn);
   const openPositions = motor?.positions.length ?? 0;
 
   return (
@@ -117,6 +127,19 @@ export function App() {
             <p>{current.subtitle}</p>
           </div>
           <div className="topbar-actions">
+            {teamOn && teamMe.data ? (
+              <button
+                className="btn small ghost team-faces"
+                onClick={() => setSection("equipo")}
+                title="Quién está conectado: abrir Equipo"
+                aria-label={`Conectado como ${teamMe.data.usuario}. Abrir Equipo`}
+              >
+                {(connected.data?.conectados ?? []).map((c) => (
+                  <Avatar key={c.usuario} name={c.usuario} online size={22} />
+                ))}
+                <span>Conectado como <strong>{teamMe.data.usuario}</strong></span>
+              </button>
+            ) : null}
             {s ? (
               <span className={`pill ${s.modo_aplicado ? "accent" : "warn"}`} title={s.modo_aplicado ? "Modo activo" : "Guardado, aún no se aplica: el motor opera en simulación"}>
                 {MODE_LABEL[s.modo] ?? s.modo}
@@ -167,6 +190,7 @@ export function App() {
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
             {section === "ajustes" && <Ajustes status={status} />}
+            {section === "equipo" && <Equipo />}
           </div>
         </div>
       </main>

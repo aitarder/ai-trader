@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
+import { NoteButton } from "../components/Nota";
+import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
 import { num, strategyName } from "../lib/format";
@@ -19,6 +21,7 @@ function weightWord(w: number): string {
 export function Estrategias() {
   const res = useResource<{ estrategias: Strategy[] }>("/estrategias", 60_000);
   const [open, setOpen] = useState<string | null>(null);
+  const noteCounts = useNoteCounts("estrategia"); // S23
   const list = res.data?.estrategias ?? [];
   const hasModel = list.some((s) => s.peso_ml !== null);
 
@@ -81,6 +84,9 @@ export function Estrategias() {
                   </button>
                   {isOpen ? (
                     <div style={{ padding: "0 20px 16px" }}>
+                      <div style={{ marginBottom: 8 }}>
+                        <NoteButton kind="estrategia" refId={s.id} label={strategyName(s.id)} counts={noteCounts} />
+                      </div>
                       {params.length === 0 ? (
                         <span className="muted">Sin parámetros.</span>
                       ) : (

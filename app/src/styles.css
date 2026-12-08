@@ -1523,3 +1523,32 @@ textarea.input {
   line-height: 1.55;
   max-width: 820px;
 }
+
+/* Modo equipo (S23) */
+.avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+  font-weight: 650;
+  flex: none;
+  user-select: none;
+}
+.avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--good);
+  border: 2px solid var(--surface);
+  box-sizing: content-box;
+}
+.team-faces {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
