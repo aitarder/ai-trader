@@ -422,8 +422,20 @@ def _for_run(settings: ApiSettings, run: str | None) -> ApiSettings:
 
 
 def _store(settings: ApiSettings) -> StorageBackend:
-    """Velas guardadas por ``data/`` (solo lectura). En los tests, ``store_path`` apunta a una carpeta temporal."""
-    return ParquetBackend(settings.store_path or load_data_config().store_path)
+    """Velas guardadas por ``data/`` (solo lectura). En los tests, ``store_path`` apunta a una carpeta temporal.
+
+    Sin ``store_path`` propio se usa el almacén del motor (``store_path`` de ``config/live``, S24: velas de 1 h) para
+    que los gráficos enseñen las mismas velas sobre las que decide; si no tiene, el de ``config/data``.
+    """
+    return ParquetBackend(settings.store_path or _live_store_path() or load_data_config().store_path)
+
+
+def _live_store_path() -> Path | None:
+    try:
+        raw = load_config("live").get("store_path")
+    except (OSError, ValueError):
+        return None
+    return Path(str(raw)) if raw else None
 
 
 def _find_instrument(store: StorageBackend, symbol: str) -> Instrument:

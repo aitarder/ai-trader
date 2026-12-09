@@ -91,7 +91,7 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         return None
     from data.store import ParquetBackend
 
-    store = ParquetBackend(settings.store_path or data_config.store_path)
+    store = ParquetBackend(settings.store_path or live.store_path or data_config.store_path)  # S24: el del motor
     grace = 2 * timedelta(minutes=live.interval_minutes)
 
     def last_bar(instrument: Any) -> datetime | None:

@@ -170,3 +170,36 @@ def test_cli_escribe_el_informe(universe_file: Path, tmp_path: Path, monkeypatch
 def test_cli_sin_datos_da_error_claro(universe_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code = vt.main(["--universo", str(universe_file), "--salida", str(tmp_path)], backend=MemoryBackend())
     assert code == 2 and "--descargar" in capsys.readouterr().err
+
+
+def test_universo_en_1h_cambia_fuentes_y_quita_indices() -> None:
+    spec = vt.load_universe()
+    hourly, notes = vt.hourly_universe(spec, "ibkr")
+    sources = {i.instrument.symbol: i.source for i in hourly.tradable}
+    assert sources["SPY"] == "ibkr:1h"
+    assert sources["BTC/USDT"] == "ccxt:binance:1h"
+    assert "^GSPC" not in sources and notes and "^GSPC" in notes[0]
+    assert hourly.reference == spec.reference  # el VIX se sigue leyendo en diario
+    assert hourly.download_start >= vt.HOURLY_DOWNLOAD_START
+    assert vt.hourly_universe(spec, "yahoo")[0].tradable[0].source == "yahoo:1h"
+    with pytest.raises(ValueError, match="no válida"):
+        vt.hourly_universe(spec, "kraken")
+
+
+def test_cli_en_1h_usa_almacen_propio_y_su_informe(
+    universe_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(**kw: object) -> tuple[str, list[object]]:
+        seen.update(kw)
+        return "# informe\n", []
+
+    monkeypatch.setattr(vt, "run_validation", fake_run)
+    monkeypatch.setattr(vt, "ParquetBackend", lambda path: seen.setdefault("store_path", path) and MemoryBackend())
+    out = tmp_path / "reports"
+    code = vt.main(["--marco", "1h", "--salida", str(out), "--registro", str(tmp_path / "t.jsonl")])
+    assert code == 0
+    assert Path(str(seen["store_path"])).name == vt.HOURLY_STORE_NAME
+    files = list(out.glob("validacion_1h_*.md"))
+    assert len(files) == 1 and "1 h" in files[0].read_text(encoding="utf-8")
