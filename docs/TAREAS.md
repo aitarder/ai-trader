@@ -10,6 +10,55 @@
 
 
 
+
+## Etapa 4 · Versión 2 (especificación de Carlos del 9 dic: `docs/V2_ESPECIFICACION.md`)
+
+**Reglas:** se implementa al pie de la letra lo que dice `docs/V2_ESPECIFICACION.md`; todo se **añade** sin borrar
+ni romper nada (lo de hoy sigue funcionando igual si no se activa lo nuevo); gratis salvo que se indique. Orden por
+fases: dentro de cada fase los bloques de Carlos y de Sebastián pueden ir a la vez. El **modo real (S33)** se
+construye pero queda **apagado** hasta que los dos lo activen tras validación y paper.
+
+### Fase 1 · App e instaladores (puntos 6, 7 y 8)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| S25 | Sebastián | Instaladores completos para Mac y Linux + actualizaciones | `feat/instaladores-todos` | Como S22 (Windows): `.dmg` de Mac con motor y API dentro, **AppImage** y `.deb` de Linux, todos construidos en Actions; al abrir arranca el motor y va a la app. Actualizador de Tauri con **actualizaciones firmadas** (clave en secretos de GitHub). Guía «Instalar» con un apartado por sistema |
+| S26 | Sebastián | Asistente de primer arranque y claves en el llavero | `feat/asistente-inicio` | Pantalla nueva que se abre la primera vez (y desde Ajustes): cuenta del equipo, dónde corre el bot (este ordenador / el del equipo), IBKR paper, IA (Claude u Ollama), Finnhub y Alpha Vantage, «Probar conexión» con tick verde. Secretos **cifrados en el llavero del sistema** (plugin de Tauri); el `.env` actual sigue funcionando |
+| S27 | Sebastián | Seguridad (antihacking y antivirus) | `feat/seguridad-app` | Bloqueo de la app con PIN; llaves por usuario revocables desde la app; bloqueo tras intentos fallidos; comprobación de integridad de los archivos al arrancar; en CI `pip-audit`, `npm audit` y **análisis ClamAV** de cada instalador antes de publicarlo. Firma de pago: opcional, documentada |
+
+### Fase 2 · Equipo (punto 5)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| S28 | Sebastián | El mismo bot en todos los aparatos sin configurar a mano | `feat/equipo-v2` | Sobre S23 y el panel remoto: desde el asistente, conectar al bot del equipo por Tailscale (detecta el servidor y la IP solo), usuario de cada uno, paper **y** real visibles para los dos en directo, versión móvil; **notificaciones** en ordenador y móvil (operaciones, alertas, errores) |
+
+### Fase 3 · Mercado en vivo y todos los activos (puntos 9, 10 y 11)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| C25 | Carlos | Escáner diario del mercado entero | `feat/escaner` | Cada mañana revisa miles de acciones y ETF de EE. UU. (escáner de IBKR + datos del día anterior) y elige ~100 por oportunidad y liquidez, dentro del límite de líneas de datos; rotación durante el día si aparece algo mejor. Registro de qué eligió y por qué |
+| C26 | Carlos | Universo multiactivo | `feat/universo-multiactivo` | ETF de bonos, oro, materias primas, inmuebles y otros países; acciones europeas; más cripto; futuros micro y divisas preparados pero **apagados** hasta decidir. Cada uno con sus costes y su sesión; cada activo nuevo pasa validación antes de operar |
+| S29 | Sebastián | Motor en tiempo real multiactivo | `feat/motor-tiempo-real` | Datos en directo gratis de IBKR (Cboe One + IEX) para la lista del escáner, sin pasar de las líneas permitidas; decide al cierre de cada vela de cada activo; mismo riesgo y mismas reglas |
+| S30 | Sebastián | Pantallas nuevas | `feat/pantallas-v2` | Mercado en vivo (precio, voto de cada estrategia, decisión y motivo), Escáner, Cartera (posiciones, ganancia, stop), Riesgo («cuánto podría perder en un mal día», límites), Paper frente a real. Sin quitar ninguna pantalla |
+
+### Fase 4 · Bot más rentable (puntos 1, 2 y 4)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| C27 | Carlos | ML que filtra señales | `feat/ml-filtro` | Modelo que estima la probabilidad de que cada señal gane tras costes (meta-labeling, point-in-time, reentreno periódico, **versiones guardadas** y vuelta atrás); se suma al director de S20 sin sustituirlo |
+| C28 | Carlos | Selección automática de estrategias | `feat/seleccion-estrategias` | Validación continua: quita peso a las que dejan de aprobar y se lo da a las que ganan, con motivo registrado |
+| S31 | Sebastián | Ejecución barata | `feat/ejecucion-limitada` | Órdenes limitadas en vez de a mercado, evitar la apertura, órdenes al cierre para las diarias; se mide el ahorro frente a hoy |
+| S32 | Sebastián | Paper doble e informe semanal | `feat/paper-doble` | Paper en IBKR **y** paper interno con precios reales a la vez (varias versiones del bot sin pisarse); paper en el pasado desde la app («Probar»); informe semanal «presente frente a backtest» |
+
+### Fase 5 · Dinero real (punto 3)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| S33 | Sebastián | Modo dinero real | `feat/modo-real` | Interruptor «Dinero real» con **confirmación de los dos**, tope de capital y pérdida máxima, solo estrategias aprobadas, escalado gradual, «parar todo» siempre visible. Se entrega **apagado**: la cuenta real sigue bloqueada hasta que los dos lo activen |
+
+**Decisiones que necesita la Versión 2:** capital y pérdida máxima para el real; cortos sí/no; umbrales de aprobado;
+futuros (paquete de datos) sí/no; firma de pago sí/no; cómo funcionan los modos semiautomático y automático.
+
 ## Estado a 8 de diciembre (manda sobre las secciones de estado más antiguas)
 
 - **Todo el código planificado está en `main`** salvo lo de abajo: C1–C23, I1–I5, S1–S21 (con S15b), S6, S7, S7b–S7e, V1 y X1 (`run_backtest(strategies=…)` e `Instrument.instrument_id`). PR 90 (servidor en casa) y 92 (precios en vivo gratis) fusionados. No queda ningún PR abierto.
