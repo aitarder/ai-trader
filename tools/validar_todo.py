@@ -6,6 +6,15 @@ Uso (PowerShell, en la carpeta del repo, con ``pip install -e ".[dev,data,source
     python -m tools.validar_todo --solo-descargar                 # solo descarga
     python -m tools.validar_todo --estrategias trend_v1 --rapido  # prueba corta
     python -m tools.validar_todo --stops fijo trailing            # compara tipos de stop (si el motor lo admite)
+    python -m tools.validar_todo --marco 1h --descargar           # velas de 1 h (S24), con IB Gateway abierto
+
+Marco de 1 h (``--marco 1h``, bloque S24): las mismas estrategias, el mismo motor y los mismos umbrales, pero con velas
+de 1 h de la sesión (C23) en un almacén propio (``data_store/bars_1h``: nunca se mezclan con las diarias). Bolsa con
+``ibkr:1h`` (por defecto; historia de años, necesita TWS/IB Gateway) o ``yahoo:1h`` (solo ~730 días: no llega al
+tramo de desarrollo de ``config/data``, así que sirve para descargar pero no para validar); cripto con
+``ccxt:<exchange>:1h``. Los índices (``^GSPC``) no tienen velas de 1 h gratis y se quitan de lo operado; el VIX se
+sigue leyendo en diario (solo es referencia). Sharpe y drawdown se miden igual que en diario: sobre la equity de
+cierre de cada día (``daily_equity``), así que ``periods_per_year`` no cambia.
 
 Qué hace, sin duplicar lógica (todo lo importante vive en ``data/``, ``engine/``, ``risk/`` y ``validation/``):
 
@@ -94,6 +103,9 @@ ENGINE_LOOKBACK_BARS = 400  # velas que ve cada estrategia (cubre momentum con l
 STOP_FIXED = "fijo"
 STOP_TRAILING = "trailing"
 _UNIVERSE_KEYS = {"symbol", "asset", "exchange", "currency", "source", "start"}
+HOURLY = "1h"
+HOURLY_DOWNLOAD_START = date(2016, 1, 1)  # 1 h desde aquí: ~7 años de desarrollo y pocas horas de descarga en IBKR
+HOURLY_STORE_NAME = "bars_1h"  # junto al almacén diario de config/data
 
 
 # ------------------------------------------------------------------------------------------------ universo
@@ -210,6 +222,44 @@ def download_universe(
             continue
         log(report.summary())
     return failures
+
+
+def hourly_source(source: str, stock_source: str) -> str | None:
+    """Fuente de 1 h equivalente a una diaria del universo, o ``None`` si no la hay.
+
+    ``yahoo`` → ``<stock_source>:1h`` (``ibkr`` o ``yahoo``); ``ccxt:<exchange>[:<tf>]`` → ``ccxt:<exchange>:1h``;
+    una fuente que ya es de 1 h se deja igual. CSV y demás: ``None`` (no se sabe qué marco traen).
+    """
+    kind, _, rest = source.partition(":")
+    if kind in {"yahoo", "ibkr"}:
+        return f"{stock_source}:{HOURLY}"
+    if kind == "ccxt" and rest:
+        return f"ccxt:{rest.partition(':')[0]}:{HOURLY}"
+    return None
+
+
+def hourly_universe(spec: UniverseSpec, stock_source: str = "ibkr") -> tuple[UniverseSpec, list[str]]:
+    """El universo pasado a velas de 1 h (S24). Devuelve ``(universo, avisos)``.
+
+    Se opera en 1 h solo lo que tiene fuente de 1 h: los índices (``^GSPC``...) y las fuentes CSV se quitan de lo
+    operado y se avisa. La referencia (VIX) se queda en diario: solo se lee. La descarga empieza como pronto en
+    ``HOURLY_DOWNLOAD_START``.
+    """
+    if stock_source not in {"ibkr", "yahoo"}:
+        raise ValueError(f"fuente de 1 h de bolsa no válida: {stock_source!r} (ibkr o yahoo)")
+    tradable: list[UniverseItem] = []
+    dropped: list[str] = []
+    for item in spec.tradable:
+        source = hourly_source(item.source, stock_source)
+        if source is None or item.instrument.asset_class is AssetClass.INDEX:
+            dropped.append(item.instrument.symbol)
+            continue
+        tradable.append(dataclasses.replace(item, source=source))
+    if not tradable:
+        raise ValueError("ningún activo del universo tiene fuente de 1 h")
+    notes = [f"marco 1 h: sin velas de 1 h, no se operan: {', '.join(dropped)}"] if dropped else []
+    start = max(spec.download_start, HOURLY_DOWNLOAD_START)
+    return UniverseSpec(start, tuple(tradable), spec.reference), notes
 
 
 # ------------------------------------------------------------------------------------- catálogo de estrategias
@@ -833,7 +883,22 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
     parser.add_argument("--meseta-amplia", action="store_true", help="añade la «meseta amplia» de I3 a la rejilla")
     parser.add_argument("--rapido", action="store_true", help="menos variantes y simulaciones (solo para probar)")
     parser.add_argument("--stops", nargs="+", choices=(STOP_FIXED, STOP_TRAILING), default=[STOP_FIXED])
-    parser.add_argument("--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data)")
+    parser.add_argument(
+        "--marco",
+        choices=("1d", HOURLY),
+        default="1d",
+        help="velas diarias (por defecto) o de 1 h de la sesión (S24: almacén propio data_store/bars_1h)",
+    )
+    parser.add_argument(
+        "--fuente-1h",
+        choices=("ibkr", "yahoo"),
+        default="ibkr",
+        help="con --marco 1h: de dónde salen las velas de 1 h de bolsa (ibkr = años de historia, TWS abierto; "
+        "yahoo = solo ~730 días)",
+    )
+    parser.add_argument(
+        "--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data; con 1 h, bars_1h)"
+    )
     parser.add_argument(
         "--registro", type=Path, default=None, help="registro de pruebas (por defecto, el de la config)"
     )
@@ -852,7 +917,14 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
     try:
         spec = load_universe(args.universo)
         data_config = load_data_config()
-        store = BarStore(backend if backend is not None else ParquetBackend(args.store or data_config.store_path))
+        notes: list[str] = []
+        store_path = args.store or data_config.store_path
+        if args.marco == HOURLY:
+            spec, notes = hourly_universe(spec, args.fuente_1h)
+            store_path = args.store or data_config.store_path.parent / HOURLY_STORE_NAME
+            for note in notes:
+                print(f"AVISO: {note}", file=sys.stderr)
+        store = BarStore(backend if backend is not None else ParquetBackend(store_path))
         if args.descargar or args.solo_descargar:
             print(f"Descargando {len(spec.all_items)} activos (fuentes gratis)...")
             failures = download_universe(spec, store, data_config, end=datetime.now(UTC))
@@ -887,8 +959,12 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
         print(f"No se pudo validar: {exc}", file=sys.stderr)
         return 2
 
+    if args.marco == HOURLY:
+        header = f"> Marco temporal: velas de **1 h** de la sesión (`{store_path}`). " + " ".join(notes)
+        text = header.rstrip() + "\n\n" + text
     args.salida.mkdir(parents=True, exist_ok=True)
-    path = args.salida / f"validacion_{datetime.now(UTC).date().isoformat()}.md"
+    suffix = "_1h" if args.marco == HOURLY else ""
+    path = args.salida / f"validacion{suffix}_{datetime.now(UTC).date().isoformat()}.md"
     path.write_text(text, encoding="utf-8")
     print(f"\nInforme: {path}")
     return 0

@@ -26,6 +26,12 @@
 | S22 | Instalador `.exe` de Windows con todo dentro | `feat/instalador-windows` | Un solo instalador: app Tauri + API y motor Python empaquetados con PyInstaller como *sidecar*; al abrir la app arranca la API por detrás y muestra la app directamente (sin carpetas ni Python). Datos del usuario en `%APPDATA%\AI Trader`. Construido y probado en GitHub Actions. Los instaladores y scripts actuales se mantienen |
 | S23 | Modo equipo | `feat/equipo` | Un motor compartido y los dos conectados a la vez desde su app vía **Tailscale**: usuarios con token (`TEAM_USERS`), `python -m product_api --host`, presencia (quién está conectado), registro de actividad (quién hizo qué), notas compartidas ligadas a decisiones, backtests, estrategias o activos; pantalla "Equipo", "Servidor del equipo" en Ajustes y botón "Nota". Guía `servidor/GUIA_EQUIPO.md`. Sin configurar, todo igual que hoy |
 
+### Bloque nuevo del 9 de diciembre (pedido por Sebastián: «que opere durante toda la sesión»)
+
+| ID | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- |
+| S24 | `engine/` + `tools/` operar con velas de 1 h toda la sesión | `feat/operar-intradia` | `config/live.example.yaml` en `yahoo:1h` (C23) con almacén propio `store_path: data_store/bars_1h`: una decisión por hora de sesión. El motor no arranca si un almacén mezclaría velas diarias y de 1 h de un activo. La API lee el almacén del motor. `python -m tools.validar_todo --marco 1h` valida las mismas estrategias con velas de 1 h (`ibkr:1h` por defecto; Yahoo no llega al tramo de desarrollo). Cubre la propuesta C24 desde `tools/` sin tocar `validation/` ni `strategies/` (Carlos: si prefieres otra cosa, dilo en el PR). Guía en `servidor/GUIA_WINDOWS.md`. Tests |
+
 Si una conversación se corta a medias: la rama de cada bloque tiene el trabajo subido commit a commit; seguir desde su `git log`.
 
 ## Estado a 7 de diciembre por la noche (manda sobre las secciones de estado más antiguas)

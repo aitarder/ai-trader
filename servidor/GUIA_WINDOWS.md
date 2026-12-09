@@ -170,6 +170,24 @@ Panel".
    **Reemplazar los archivos**. Tu `.env`, el diario y el estado no vienen en el ZIP, así que no se tocan.
 2. Vuelve a hacer doble clic en `Preparar_servidor_Windows.bat` (no vuelve a pedir la contraseña) y listo.
 
+## Operar durante toda la sesión (velas de 1 h)
+
+Desde la versión con el bloque S24, el motor decide **cada hora** durante la sesión de EE. UU. (velas de 1 h que
+cierran a las 16:30, 17:30... 22:00 en Canarias) en vez de una vez al día, sobre 10 ETF (bolsa de EE. UU., mundo,
+emergentes, bonos, oro y sectores). Viene así por defecto.
+
+- Tras actualizar (apartado anterior), **si tienes `config\live.yaml`** (una copia tuya), ábrelo y deja como en
+  `config\live.example.yaml`: `source: "yahoo:1h"` en cada activo y la línea `store_path: data_store/bars_1h`. Si no
+  tienes ese archivo, no hagas nada.
+- La primera vez descarga solo unos 2 años de velas de 1 h (unos segundos) en `data_store\bars_1h`; las velas
+  diarias de `data_store\bars` no se tocan.
+- Si en `config\live.yaml` pones `yahoo:1h` pero olvidas `store_path`, el motor no arranca y en `motor.log` explica
+  qué falta (así nunca mezcla velas diarias y de 1 h).
+- **Volver a una decisión al día:** `source: yahoo` en cada activo y borra la línea `store_path`.
+- **Validar las estrategias en 1 h** (con IB Gateway abierto; tarda horas la primera vez):
+  `.venv\Scripts\python.exe -m tools.validar_todo --marco 1h --descargar`. El informe queda en
+  `reports\validacion_1h_<fecha>.md`.
+
 ## Cambiar la contraseña de la paper
 
 Borra el archivo `%LOCALAPPDATA%\IBC\config-aitrader.ini` (pega esa ruta en la barra del Explorador) y vuelve a

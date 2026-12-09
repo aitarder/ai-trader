@@ -5,8 +5,13 @@ pared como ``now``. En ``--bucle`` da un paso cada ``interval_minutes`` mientras
 abierto (cripto: siempre; bolsa: de la apertura al cierre + retraso de ``data/``, para recoger la vela de cierre).
 En cada paso entran las ejecuciones de IBKR, se vigila el drawdown y el kill-switch y se decide sobre cada activo
 que tenga una vela NUEVA: con velas diarias una decisión al día por activo (tras el cierre); con velas de 1 h
-(``source: ccxt:<exchange>:1h``) una por hora. La frecuencia de decisión la marca la vela de cada activo, no el
-reloj del bucle; los stops viven en IBKR y actúan en cualquier momento de la sesión. Cada paso:
+(``source: yahoo:1h`` / ``ibkr:1h`` para bolsa, C23; ``ccxt:<exchange>:1h`` para cripto) una por hora durante toda la
+sesión (bloque S24). La frecuencia de decisión la marca la vela de cada activo, no el reloj del bucle; los stops
+viven en IBKR y actúan en cualquier momento de la sesión.
+
+Velas de 1 h y diarias NUNCA se mezclan en el mismo archivo del almacén: con fuentes de 1 h se usa un almacén propio
+(``store_path`` de ``config/live``) y, si el almacén ya tiene velas de otro marco temporal para un activo, el motor
+no arranca (código 2) y explica qué cambiar. Cada paso:
 
 1. Candado (``lock_path``): si otro proceso del motor está corriendo, no hace nada (evita órdenes duplicadas).
 2. Actualiza las velas del universo con ``data/`` (``refresh_data``); un fallo de descarga en un activo se apunta
@@ -23,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time as time_module
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -35,7 +41,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.config import load_config
-from core.contracts import AssetClass, Instrument
+from core.contracts import AssetClass, Bar, Instrument
 from core.interfaces import BarReader, CostEstimator, EventSource
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import (
@@ -92,6 +98,7 @@ class LiveConfig:
     max_bar_age: timedelta = timedelta(hours=96)
     interval_minutes: float = 5.0
     lock_path: Path = field(default=Path("engine_state/live.lock"))
+    store_path: Path | None = None  # almacén de velas propio (S24); None = el de config/data
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -138,11 +145,68 @@ class LiveConfig:
             max_bar_age=timedelta(hours=float(data.get("max_bar_age_hours", 96))),
             interval_minutes=float(data.get("interval_minutes", 5)),
             lock_path=Path(str(data.get("lock_path") or "engine_state/live.lock")),
+            store_path=Path(str(data["store_path"])) if data.get("store_path") else None,
         )
 
     @classmethod
     def from_config(cls) -> LiveConfig:
         return cls.from_dict(load_config("live"))
+
+
+def source_timeframe(spec: str) -> timedelta | None:
+    """Marco temporal de una fuente de ``data.ingest``: ``yahoo`` → 1 día, ``yahoo:1h`` → 1 h; ``None`` si no se sabe.
+
+    Formatos: ``yahoo[:1h]`` · ``ibkr[:1h]`` (``ibkr`` solo = 1 h) · ``ccxt:<exchange>[:<tf>]`` · ``csv:<ruta>``.
+    """
+    kind, _, rest = spec.partition(":")
+    if kind == "yahoo":
+        frame = rest or "1d"
+    elif kind == "ibkr":
+        frame = rest or "1h"
+    elif kind == "ccxt":
+        frame = rest.partition(":")[2] or "1d"
+    else:
+        return None
+    match = re.fullmatch(r"(\d+)([mhdw])", frame.strip().lower())
+    if match is None:
+        return None
+    unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[match.group(2)]
+    return timedelta(**{unit: int(match.group(1))})
+
+
+def stored_spacing(bars: Sequence[Bar]) -> timedelta | None:
+    """Menor separación entre velas seguidas ya guardadas (marca su marco temporal); ``None`` con menos de 2."""
+    gaps = [b.timestamp - a.timestamp for a, b in zip(bars, bars[1:], strict=False)]
+    positive = [g for g in gaps if g > timedelta(0)]
+    return min(positive) if positive else None
+
+
+def check_store_timeframes(assets: Sequence[LiveAsset], store: BarStore, store_path: Path | str) -> None:
+    """Falla al arrancar si el almacén tiene, para algún activo, velas de otro marco temporal que su fuente.
+
+    Mezclar velas diarias y de 1 h del mismo activo en un archivo rompería las estrategias (medias, ATR y Monte Carlo
+    cuentan velas) sin que nada avise. Se miran las últimas 30 velas: diarias → separación mínima de ~1 día o más
+    (la del viernes al lunes es mayor); de 1 h → 1 h (o la media hora final de la sesión).
+    """
+    problems: list[str] = []
+    for asset in assets:
+        frame = source_timeframe(asset.source)
+        if frame is None:
+            continue
+        spacing = stored_spacing(store._all_bars(asset.instrument)[-30:])  # tarea de mantenimiento
+        if spacing is None:
+            continue
+        intraday_source = frame < timedelta(hours=20)
+        intraday_store = spacing < timedelta(hours=20)
+        if intraday_source != intraday_store:
+            stored = "de 1 h (o menos)" if intraday_store else "diarias"
+            problems.append(f"{asset.instrument.symbol}: el almacén tiene velas {stored} y la fuente es {asset.source}")
+    if problems:
+        raise ValueError(
+            f"el almacén de velas {store_path} mezclaría marcos temporales ("
+            + "; ".join(problems)
+            + "). Pon en config/live.yaml un store_path propio para este marco (p. ej. data_store/bars_1h)"
+        )
 
 
 def check_tradable(universe: Sequence[Instrument], settings: IbkrSettings) -> None:
@@ -439,7 +503,9 @@ def main(
         config = LiveConfig.from_config()
         engine_config = EngineConfig.from_config()
         data_config = load_data_config()
-        store = BarStore(ParquetBackend(data_config.store_path))
+        store_path = config.store_path or data_config.store_path
+        store = BarStore(ParquetBackend(store_path))
+        check_store_timeframes(config.assets, store, store_path)
         if client_factory is None:
             from execution.ib_async_client import IbAsyncClient
             from execution.public_prices import PublicCryptoPrices

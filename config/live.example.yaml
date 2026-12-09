@@ -4,17 +4,41 @@
 # están bloqueados en execution/settings.py y este proceso no los abre.
 
 # Activos que opera el motor. source: de dónde se actualizan las velas antes de cada paso
-# (yahoo · ccxt:<exchange>[:<timeframe>] · csv:<ruta>, igual que python -m data.ingest).
+# (yahoo[:1h] · ibkr:1h · ccxt:<exchange>[:<timeframe>] · csv:<ruta>, igual que python -m data.ingest).
 # Los valores de abajo son de EJEMPLO: el universo real lo decidís Carlos y Sebastián.
+#
+# Bloque S24 (pedido por Sebastián el 9 dic): el motor opera DURANTE TODA LA SESIÓN con velas de 1 h de bolsa
+# (C23): decide al cierre de cada hora (EE. UU.: 10:30, 11:30... 16:00 de Nueva York = 16:30... 22:00 en Canarias)
+# y la orden sale en ese momento. Antes de fiarse del resultado hay que validar las estrategias en 1 h:
+#     python -m tools.validar_todo --marco 1h --descargar      (con IB Gateway abierto: historia de 1 h de IBKR)
+# Para volver a una decisión al día: source: yahoo en cada activo y quitar store_path (o poner data_store/bars).
+#
+# Universo (Sebastián, 9 dic: «variedad de mercado»): los 10 ETF de EE. UU. del universo de validación, todos con la
+# misma sesión (15:30-22:00 en Canarias) y velas de 1 h gratis. Cubren bolsa grande, tecnológica y pequeña, mundo y
+# emergentes, bonos, oro y tres sectores: suben y bajan por motivos distintos, así que cada hora hay más
+# oportunidades que con dos índices casi iguales. Límites de risk_limits: 20 % del capital por activo y 100 % en total.
 universe:
-  - {symbol: SPY, asset_class: etf, currency: USD, source: yahoo}
-  - {symbol: QQQ, asset_class: etf, currency: USD, source: yahoo}
+  - {symbol: SPY, asset_class: etf, currency: USD, source: "yahoo:1h"}   # S&P 500
+  - {symbol: QQQ, asset_class: etf, currency: USD, source: "yahoo:1h"}   # Nasdaq 100 (tecnológicas)
+  - {symbol: IWM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # empresas pequeñas (Russell 2000)
+  - {symbol: EFA, asset_class: etf, currency: USD, source: "yahoo:1h"}   # países desarrollados sin EE. UU.
+  - {symbol: EEM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # emergentes
+  - {symbol: TLT, asset_class: etf, currency: USD, source: "yahoo:1h"}   # bonos del Tesoro a largo plazo
+  - {symbol: GLD, asset_class: etf, currency: USD, source: "yahoo:1h"}   # oro
+  - {symbol: XLE, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector energía
+  - {symbol: XLF, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector financiero
+  - {symbol: XLK, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector tecnología
+
+# Almacén de velas de ESTE motor. Velas de 1 h y diarias nunca comparten almacén (las estrategias cuentan velas): si
+# el almacén ya tiene velas de otro marco para un activo, el motor no arranca y lo explica. Vacío = el de config/data.
+store_path: data_store/bars_1h
 
 # Actualizar las velas con data/ antes de cada paso. false = usar lo que ya haya en el almacén.
 refresh_data: true
 # Días hacia atrás que se vuelven a descargar en cada actualización (lo ya guardado no se duplica).
 refresh_days: 10
 # Primera descarga de un activo que aún no está en el almacén: desde esta fecha (lo necesitan las estrategias).
+# Yahoo solo guarda ~730 días de velas de 1 h: se recorta solo (de sobra para las 300 velas de calentamiento).
 history_start: "2018-01-01"
 
 # Avisar en el diario si la última vela de un activo es más vieja que esto (fines de semana y festivos incluidos).
@@ -23,8 +47,9 @@ max_bar_age_hours: 96
 # Modo --bucle: un paso cada estos minutos mientras algún mercado del universo esté abierto (cripto 24/7; bolsa de
 # la apertura al cierre + retraso, horario de config/data). En cada paso: ejecuciones de IBKR, drawdown,
 # kill-switch y decisión sobre cada activo con vela NUEVA. La frecuencia de decisión la marca la vela de cada activo:
-# velas diarias (yahoo) → una decisión al día tras el cierre; velas de 1 h (ccxt:<exchange>:1h) → una por hora.
-# Velas intradía de bolsa: necesitan una fuente nueva en data/ (propuesta C23) y validar las estrategias con ellas.
+# velas diarias (yahoo) → una decisión al día tras el cierre; velas de 1 h (yahoo:1h, ibkr:1h, ccxt:<exchange>:1h)
+# → una por hora durante la sesión. Con 5 minutos, cada vela de 1 h se decide como mucho ~10 min después de cerrar
+# (cierre + 5 min de margen de data/ + hasta 5 min de espera del bucle).
 interval_minutes: 5
 
 # Candado: impide que corran dos procesos a la vez (dos motores enviarían órdenes duplicadas).
