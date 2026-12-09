@@ -22,7 +22,8 @@ from data.intraday import BarRow, check_timeframe, rows_to_raw
 from data.models import DataSourceUnavailableError, RawBar
 from data.sessions import SessionCalendar, SessionClose
 
-YAHOO_INTRADAY_MAX_DAYS = 729  # Yahoo no da velas de 1 h con más de ~730 días de antigüedad
+# Yahoo rechaza velas de 1 h con más de 730 días; se pide 1 día antes del inicio, así que se deja margen.
+YAHOO_INTRADAY_MAX_DAYS = 727
 
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
 
