@@ -71,6 +71,13 @@ def test_config_de_ejemplo_opera_en_1h_con_almacen_propio() -> None:
     cfg = LiveConfig.from_dict(load_config("live"))
     assert all(source_timeframe(a.source) == timedelta(hours=1) for a in cfg.assets)
     assert cfg.store_path is not None and cfg.store_path != load_data_config().store_path
+    assert len(cfg.universe) >= 10  # variedad de mercados: bolsa, bonos, oro y sectores
+
+
+def test_universo_de_ejemplo_es_operable_en_ibkr() -> None:
+    from engine.live import check_tradable
+
+    check_tradable(LiveConfig.from_dict(load_config("live")).universe, make_settings(Path("/tmp")))
 
 
 def test_store_path_es_opcional() -> None:

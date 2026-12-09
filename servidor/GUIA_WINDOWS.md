@@ -173,7 +173,8 @@ Panel".
 ## Operar durante toda la sesión (velas de 1 h)
 
 Desde la versión con el bloque S24, el motor decide **cada hora** durante la sesión de EE. UU. (velas de 1 h que
-cierran a las 16:30, 17:30... 22:00 en Canarias) en vez de una vez al día. Viene así por defecto.
+cierran a las 16:30, 17:30... 22:00 en Canarias) en vez de una vez al día, sobre 10 ETF (bolsa de EE. UU., mundo,
+emergentes, bonos, oro y sectores). Viene así por defecto.
 
 - Tras actualizar (apartado anterior), **si tienes `config\live.yaml`** (una copia tuya), ábrelo y deja como en
   `config\live.example.yaml`: `source: "yahoo:1h"` en cada activo y la línea `store_path: data_store/bars_1h`. Si no

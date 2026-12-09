@@ -12,9 +12,22 @@
 # y la orden sale en ese momento. Antes de fiarse del resultado hay que validar las estrategias en 1 h:
 #     python -m tools.validar_todo --marco 1h --descargar      (con IB Gateway abierto: historia de 1 h de IBKR)
 # Para volver a una decisión al día: source: yahoo en cada activo y quitar store_path (o poner data_store/bars).
+#
+# Universo (Sebastián, 9 dic: «variedad de mercado»): los 10 ETF de EE. UU. del universo de validación, todos con la
+# misma sesión (15:30-22:00 en Canarias) y velas de 1 h gratis. Cubren bolsa grande, tecnológica y pequeña, mundo y
+# emergentes, bonos, oro y tres sectores: suben y bajan por motivos distintos, así que cada hora hay más
+# oportunidades que con dos índices casi iguales. Límites de risk_limits: 20 % del capital por activo y 100 % en total.
 universe:
-  - {symbol: SPY, asset_class: etf, currency: USD, source: "yahoo:1h"}
-  - {symbol: QQQ, asset_class: etf, currency: USD, source: "yahoo:1h"}
+  - {symbol: SPY, asset_class: etf, currency: USD, source: "yahoo:1h"}   # S&P 500
+  - {symbol: QQQ, asset_class: etf, currency: USD, source: "yahoo:1h"}   # Nasdaq 100 (tecnológicas)
+  - {symbol: IWM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # empresas pequeñas (Russell 2000)
+  - {symbol: EFA, asset_class: etf, currency: USD, source: "yahoo:1h"}   # países desarrollados sin EE. UU.
+  - {symbol: EEM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # emergentes
+  - {symbol: TLT, asset_class: etf, currency: USD, source: "yahoo:1h"}   # bonos del Tesoro a largo plazo
+  - {symbol: GLD, asset_class: etf, currency: USD, source: "yahoo:1h"}   # oro
+  - {symbol: XLE, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector energía
+  - {symbol: XLF, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector financiero
+  - {symbol: XLK, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector tecnología
 
 # Almacén de velas de ESTE motor. Velas de 1 h y diarias nunca comparten almacén (las estrategias cuentan velas): si
 # el almacén ya tiene velas de otro marco para un activo, el motor no arranca y lo explica. Vacío = el de config/data.
