@@ -247,9 +247,17 @@ def refresh_bars(
     refresh_days: int,
     history_start: datetime,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
+    reported_conflicts: dict[str, int] | None = None,
 ) -> list[str]:
-    """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás)."""
+    """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
+
+    Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
+    no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
+    resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
+    conflictos nuevos, no en cada paso de 5 min.
+    """
     notes: list[str] = []
+    conflicts: dict[str, int] = {}
     known = set(store.instruments())
     for asset in assets:
         start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
@@ -267,10 +275,15 @@ def refresh_bars(
             notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
             continue
         if report.write.conflicts:
-            notes.append(
-                f"datos: {asset.instrument.symbol} tiene {report.write.conflicts} vela(s) que no cuadran con lo "
-                "guardado (se mantiene lo guardado; revisar)"
-            )
+            conflicts[asset.instrument.symbol] = report.write.conflicts
+    seen = {} if reported_conflicts is None else reported_conflicts
+    if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
+        detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
+        notes.append(
+            f"datos: el proveedor ha retocado velas ya guardadas de {detail}. Se mantiene lo guardado (lo que vio el "
+            "motor al decidir); es normal en las velas recientes y no frena las decisiones"
+        )
+    seen.update(conflicts)
     return notes
 
 
@@ -326,6 +339,7 @@ class LiveSession:
     source_factory: Callable[[str, DataConfig], DataSource] = build_source
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
+    reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -352,6 +366,7 @@ class LiveSession:
                     refresh_days=self.config.refresh_days,
                     history_start=self.config.history_start,
                     source_factory=self.source_factory,
+                    reported_conflicts=self.reported_conflicts,
                 )
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
             if stale:

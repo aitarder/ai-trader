@@ -146,6 +146,38 @@ def test_refresh_descarga_historia_la_primera_vez_y_luego_solo_lo_reciente(tmp_p
     assert source.calls[-1][0] == now - timedelta(days=10)
 
 
+def test_velas_retocadas_por_el_proveedor_un_solo_aviso_y_solo_si_hay_nuevas() -> None:
+    backend = MemoryBackend()
+    store = BarStore(backend)
+    cfg: DataConfig = load_data_config()
+    now = day(400) + timedelta(hours=3)
+    qqq = Instrument("QQQ", AssetClass.ETF)
+    assets = [LiveAsset(SPY, "falsa"), LiveAsset(qqq, "falsa")]
+    seen: dict[str, int] = {}
+
+    def run(volume: float) -> list[str]:
+        class Retouched(FakeSource):
+            def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+                return [replace(b, volume=volume) for b in super().fetch(instrument, start, end)]
+
+        return refresh_bars(
+            assets,
+            store,
+            cfg,
+            now,
+            refresh_days=2,
+            history_start=START,
+            source_factory=lambda s, c: Retouched(),
+            reported_conflicts=seen,
+        )
+
+    assert run(1e6) == []
+    notes = run(2e6)  # el proveedor cambia el volumen de las velas ya guardadas
+    assert len(notes) == 1 and "SPY" in notes[0] and "QQQ" in notes[0] and "no frena" in notes[0]
+    assert run(2e6) == []  # mismas velas retocadas en el siguiente paso: no se repite el aviso
+    assert all(b.volume == 1e6 for b in backend.load(SPY)[-2:])  # se conserva lo guardado
+
+
 def test_fallo_de_datos_se_apunta_y_no_para(tmp_path: Path) -> None:
     notes = refresh_bars(
         [LiveAsset(SPY, "falsa")],
