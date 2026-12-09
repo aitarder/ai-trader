@@ -200,8 +200,17 @@ Launcher = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 
 def _run_subprocess(args: list[str]) -> subprocess.CompletedProcess[str]:
+    from tools.arrancar import utf8_env
+
     return subprocess.run(
-        [sys.executable, "-m", "engine.backtest", *args], capture_output=True, text=True, check=False, cwd=ROOT
+        [sys.executable, "-m", "engine.backtest", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=utf8_env(),
+        check=False,
+        cwd=ROOT,
     )
 
 

@@ -1,6 +1,6 @@
 @echo off
 rem Motor de AI Trader en Windows, siempre encendido (lo lanza el Programador de tareas al iniciar sesion).
-rem Ejecuta python -m engine.live --bucle y, si se cae (corte de red, reinicio de IB Gateway...), lo vuelve a lanzar
+rem Ejecuta python -m engine.live --bucle y, si se cae (corte de red, reinicio de IB Gateway, vigilante si se cuelga...), lo vuelve a lanzar
 rem al minuto. Hay paradas que NO se repiten porque necesitan a una persona: configuracion (codigo 2) y descuadre de
 rem posiciones al arrancar (codigo 4). La conexion (puerto 4002, cuenta DU..., IBKR_IGNORAR) sale de .env.
 setlocal
@@ -8,6 +8,9 @@ cd /d "%~dp0..\.."
 if not exist engine_state mkdir engine_state
 set LOG=engine_state\motor.log
 set PY=.venv\Scripts\python.exe
+rem Salida en UTF-8: la consola de Windows (cp1252) rompe con caracteres como la flecha.
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
 if not exist %PY% (
   echo No existe .venv: ejecuta primero Instalar.bat >> %LOG%
   exit /b 2

@@ -60,6 +60,7 @@ from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.runner import Engine, EngineConfig, StepResult
+from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
@@ -448,13 +449,21 @@ def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateAc
     return MemoryCorporateActions()
 
 
-def _wait(session: LiveSession, interval: timedelta, sleep: Callable[[float], None]) -> None:
-    """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min)."""
+def _wait(
+    session: LiveSession,
+    interval: timedelta,
+    sleep: Callable[[float], None],
+    beat: Callable[[], None] = lambda: None,
+) -> None:
+    """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min).
+
+    ``beat`` avisa al vigilante de que el bucle sigue vivo mientras espera."""
     remaining = interval.total_seconds()
     while remaining > 0:
         chunk = min(5.0, remaining)
         sleep(chunk)
         remaining -= chunk
+        beat()
         if session.has_commands():
             return
 
@@ -541,6 +550,12 @@ def main(
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
 
+    watchdog: Watchdog | None = None
+
+    def beat() -> None:
+        if watchdog is not None:
+            watchdog.beat()
+
     try:
         if args.parar:
             session.engine.activate_kill_switch(args.parar, clock())
@@ -553,7 +568,12 @@ def main(
         steps = 0
         interval = timedelta(minutes=config.interval_minutes)
         idle_logged = False
+        if args.bucle:
+            # Si un paso se cuelga (p. ej. una descarga tras suspender el equipo), sale y el lanzador lo relanza.
+            watchdog = Watchdog(watchdog_timeout(interval))
+            watchdog.start()
         while True:
+            beat()
             now = clock()
             if (
                 args.bucle
@@ -563,7 +583,7 @@ def main(
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
-                _wait(session, interval, sleep)
+                _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
             try:
@@ -597,8 +617,10 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, interval, sleep)
+            _wait(session, interval, sleep, beat)
     finally:
+        if watchdog is not None:
+            watchdog.stop()
         session.broker.disconnect()
         if isinstance(journal, JsonlJournal):
             journal.close()
