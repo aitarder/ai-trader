@@ -304,7 +304,8 @@ def test_long_consensus_in_uptrend_gives_full_size_proposal() -> None:
     (_, qty, price), (_, sold, _) = costs.calls[-2:]
     assert sold == pytest.approx(-qty)
     assert price == pytest.approx(uptrend()[-1])
-    assert 0 < qty * price <= min(10_000 * 0.02 / proposal.stop_distance, 10_000) + 1e-6  # con 2 % pueden mandar otros topes del director
+    # con 2 % pueden mandar otros topes del director: el tamaño nunca pasa de capital × riesgo / stop
+    assert 0 < qty * price <= min(10_000 * 0.02 / proposal.stop_distance, 10_000) + 1e-6
 
 
 def test_short_consensus_in_downtrend_gives_short_proposal() -> None:
