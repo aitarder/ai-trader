@@ -100,6 +100,10 @@ Después puedes **bloquearlo con Windows + L**: el bot sigue funcionando con la 
 
 ## 6. Comprobar que funciona
 
+**Avisos normales la primera vez** (no son errores): una ventana **«Login Messages»** de IB Gateway (ciérrala) y un
+aviso del **cortafuegos de Windows** para Java/Zulu (pulsa **Cancelar**: el motor está en el mismo ordenador y no
+hace falta abrir nada a la red).
+
 - **IB Gateway:** su ventana debe estar abierta y conectada (sin pedir usuario).
 - **Motor:** abre `C:\AITrader\ai-trader\engine_state\motor.log` con el Bloc de notas. Con los mercados cerrados
   verás `mercados cerrados, esperando`: es lo correcto. Con la bolsa abierta, pasos con equity y decisiones.
@@ -213,3 +217,5 @@ Programador de tareas → borra "AI Trader - IB Gateway" y "AI Trader - Motor"; 
 | `motor.log` dice **Motor PARADO** | Lee el mensaje de encima: casi siempre un descuadre de posiciones. Añade el símbolo a `IBKR_IGNORAR` en `.env` (separado por comas) y reinicia el ordenador. |
 | Tras reiniciar, Windows pide la contraseña | Repite el paso 5 (Autologon) y revisa lo de Windows Hello. |
 | El ordenador se ha dormido | Comprueba que estaba **enchufado** y vuelve a ejecutar el preparador (paso 4). |
+| Tras reiniciar no hay internet | La red Wi-Fi está en «conectar manualmente»: *Configuración* → *Red e Internet* → *Wi-Fi* → tu red → marca **Conectar automáticamente**. |
+| Se abre un navegador u otro programa solo al entrar | No es el bot (el bot no abre ventanas del navegador). Mira *Configuración* → *Aplicaciones* → *Inicio* y desinstala lo que no reconozcas (en la Surface de Sebastián era «OneStart»). |
