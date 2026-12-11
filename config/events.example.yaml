@@ -47,6 +47,21 @@ regime_v1:
   lookback_bars: 260         # sesiones de SPY que se recorren para reconstruir la histéresis
   max_staleness_days: 5      # si la última vela de SPY o VIX es más antigua → sin datos → sin evento
   confidence: 0.5            # fiabilidad del evento (sin calibrar)
+# Tipo de mercado (C30, events/regime.py): tendencia / lateral / pánico a partir de SPY y el VIX. Solo informa; no opera.
+# PROVISIONAL, sin validar. Pánico = VIX en percentil alto Y (subida rápida o SPY cayendo); tendencia = SPY con eficiencia
+# de Kaufman alta; lateral = el resto. Sin estado: la misma as_of da siempre la misma etiqueta.
+market_type_v1:
+  er_window: 40              # velas de SPY para la eficiencia de Kaufman (0 = lateral, 1 = tendencia pura)
+  trend_er: 0.25             # eficiencia por encima = tendencia
+  trend_ma: 50               # media con la que se dice si la tendencia es alcista o bajista
+  rank_window: 252           # velas del VIX para su percentil
+  panic_pct: 0.90            # percentil del VIX por encima = candidato a pánico
+  spike_window: 10           # velas previas del VIX con las que se mide la subida rápida
+  spike_ratio: 1.25          # VIX >= N x la media previa = subida rápida
+  dd_window: 20              # velas en las que se mide la caída de SPY desde su máximo
+  panic_drawdown: 0.05       # caída desde el máximo >= 5 % también confirma el pánico
+  max_staleness_days: 5      # última vela de SPY o VIX más antigua que esto → sin evento
+  confidence: 0.5            # fiabilidad del evento (sin calibrar)
 # Put/call de Cboe como CONFIRMACIÓN de miedo, con peso bajo (bloque C14, events/put_call.py). PROVISIONAL.
 # Hay evento si la media de smoothing_days días está por encima de su percentil high_percentile de las
 # percentile_window medias anteriores (sin mirar al futuro). Dato de la sesión D conocido desde las 00:00 UTC de D+1.
