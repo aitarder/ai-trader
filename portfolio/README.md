@@ -21,3 +21,12 @@ regresión logística L2 determinista. Solo se reentrena cada `retrain_every_day
 valida fuera de muestra (walk-forward con purga) y se registra en `validation.trial_registry`. Solo una versión
 aprobada cambia los pesos (multiplican a los de régimen); si no, la votación es la de S2/S9.
 Reentreno: `python -m engine.ml_train`. Configuración: `config/ml.example.yaml`.
+
+## Gestión profesional (S35)
+
+`trade_budget.py`: presupuesto diario de entradas que decide y mide el director con la ventaja neta de costes de sus
+operaciones cerradas (solo pasado) y registra con su motivo (`budget_log`); `trade_plan.py`: plan por operación
+(entrada, stop, objetivo; se rechaza si beneficio esperado < 2 × riesgo), tamaño según volatilidad, salidas parciales
+(opcional) y no entrar en la apertura con velas de 1 h. Todo se configura en `config/portfolio.example.yaml` y está
+apagado si la config no trae la sección. El director expone `plans`, `budget_log`, `last_skip_reason` y
+`update_outcomes(...)`. Tests: `tests/test_portfolio_gestion_pro.py`.

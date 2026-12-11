@@ -40,6 +40,9 @@ class RiskLimits:
     max_exposure_per_asset: float  # valor de una posición / capital asignado
     max_gross_exposure: float  # suma de |posiciones| / capital asignado (<= 1: sin apalancamiento)
     allow_short: bool
+    # Techo fijo de entradas nuevas por día (decisión #34, S35). ``None`` = sin techo (compatible).
+    # El director decide cuántas hace falta (presupuesto adaptativo) pero NUNCA puede pasar de este número.
+    max_trades_per_day: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RiskLimits:
@@ -54,6 +57,11 @@ class RiskLimits:
         allow_short = data.get("allow_short")
         if not isinstance(allow_short, bool):
             raise ValueError(f"'allow_short' debe ser true o false, recibido {allow_short!r}")
+        max_trades = data.get("max_trades_per_day")
+        if max_trades is not None and (
+            isinstance(max_trades, bool) or not isinstance(max_trades, int) or max_trades < 1
+        ):
+            raise ValueError(f"'max_trades_per_day' debe ser un entero >= 1 (o faltar), recibido {max_trades!r}")
         return cls(
             allocated_capital=float(capital),
             risk_per_trade=_fraction(data, "risk_per_trade"),
@@ -62,6 +70,7 @@ class RiskLimits:
             max_exposure_per_asset=_fraction(data, "max_exposure_per_asset"),
             max_gross_exposure=_fraction(data, "max_gross_exposure"),
             allow_short=allow_short,
+            max_trades_per_day=max_trades,
         )
 
 

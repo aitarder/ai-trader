@@ -9,6 +9,8 @@ from typing import Any
 from core.config import load_config
 from core.contracts import Direction, Horizon
 from portfolio.stops import StopPolicy
+from portfolio.trade_budget import BudgetConfig
+from portfolio.trade_plan import AvoidOpenConfig, PartialExitConfig, PlanConfig, VolSizingConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +55,13 @@ class PortfolioParams:
     # LONG = risk-on, SHORT = risk-off, FLAT = neutral → multiplicadores de peso por estrategia y de base_risk
     regime_multipliers: Mapping[Direction, Mapping[str, float]] = field(default_factory=dict)
     regime_base_risk: Mapping[Direction, float] = field(default_factory=dict)
+    # --- gestión profesional (S35); todo desactivado por defecto, así que nada cambia si la config no lo trae ---
+    daily_budget: BudgetConfig = field(default_factory=BudgetConfig)
+    trade_plan: PlanConfig = field(default_factory=PlanConfig)
+    vol_sizing: VolSizingConfig = field(default_factory=VolSizingConfig)
+    partial_exits: PartialExitConfig = field(default_factory=PartialExitConfig)
+    avoid_open: AvoidOpenConfig = field(default_factory=AvoidOpenConfig)
+    hard_max_trades: int | None = None  # techo fijo de risk/ (max_trades_per_day): el presupuesto nunca lo pasa
 
     def __post_init__(self) -> None:
         if not 0.5 <= self.min_probability < self.full_probability <= 1:
@@ -144,13 +153,20 @@ def _stop_policy(stop: Mapping[str, Any]) -> StopPolicy:
 
 
 def params_from_dict(
-    data: Mapping[str, Any], *, max_exposure: float = 1.0, max_risk_per_trade: float = 1.0
+    data: Mapping[str, Any],
+    *,
+    max_exposure: float = 1.0,
+    max_risk_per_trade: float = 1.0,
+    hard_max_trades: int | None = None,
+    session_close: Mapping[str, Any] | None = None,
 ) -> PortfolioParams:
     """Convierte el diccionario del YAML en ``PortfolioParams`` validados.
 
     ``max_exposure`` = ``max_exposure_per_asset`` y ``max_risk_per_trade`` = ``risk_per_trade`` de
     ``config/risk_limits``: con ellos se estima el coste sobre el nominal que ``risk/`` aprobaría de verdad (si no,
-    con comisión mínima, el coste porcentual sale demasiado bajo).
+    con comisión mínima, el coste porcentual sale demasiado bajo). ``hard_max_trades`` = ``max_trades_per_day`` de
+    ``config/risk_limits`` (techo del presupuesto diario) y ``session_close`` = sección homónima de ``config/data``
+    (horarios para evitar la apertura).
     """
     groups: list[CorrelationGroup] = []
     for raw in data.get("correlation_groups") or []:
@@ -212,6 +228,12 @@ def params_from_dict(
         regime_max_age_days=_number(regime, "max_age_days", "regime.") if "max_age_days" in regime else 10.0,
         regime_multipliers=regime_mults,
         regime_base_risk=regime_risk,
+        daily_budget=BudgetConfig.from_dict(data.get("daily_budget")),
+        trade_plan=PlanConfig.from_dict(data.get("trade_plan")),
+        vol_sizing=VolSizingConfig.from_dict(data.get("vol_sizing")),
+        partial_exits=PartialExitConfig.from_dict(data.get("partial_exits")),
+        avoid_open=AvoidOpenConfig.from_dict(data.get("avoid_open"), session_close),
+        hard_max_trades=hard_max_trades,
     )
 
 
@@ -226,8 +248,12 @@ def load_params() -> PortfolioParams:
     """Parámetros de ``config/portfolio(.example).yaml`` + los topes de exposición y de riesgo por operación de
     ``config/risk_limits``."""
     risk = load_config("risk_limits")
+    max_trades = risk.get("max_trades_per_day")
+    session_close = load_config("data").get("session_close")
     return params_from_dict(
         load_config("portfolio"),
         max_exposure=_risk_number(risk, "max_exposure_per_asset"),
         max_risk_per_trade=_risk_number(risk, "risk_per_trade"),
+        hard_max_trades=None if max_trades is None else int(max_trades),
+        session_close=session_close if isinstance(session_close, dict) else None,
     )

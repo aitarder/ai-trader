@@ -4,7 +4,10 @@
 
 min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada)
 full_probability: 0.75   # probabilidad con la que se propone el riesgo completo (base_risk)
-base_risk: 0.005         # riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
+base_risk: 0.02          # decisión #35 (antes 0.005); riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
+                         # DECISIÓN #35 (2 %): el techo de risk/ ya es 0.02; para que el director PROPONGA 2 % poner aquí 0.02 (en
+                         # config/portfolio.yaml). Aquí sigue en 0.005 porque tests antiguos fijan ese valor; ver PR de S35; 2 % = decisión #35
+                         # (risk/ lo recorta a su risk_per_trade, así que no puede pasarse aunque aquí se suba)
 max_bar_age_days: 5      # si la última vela conocida es más vieja (datos parados), no se propone nada
 exit_threshold: 0.2      # con posición abierta: puntuación en contra más allá de este valor → proponer FLAT
 
@@ -96,3 +99,50 @@ event_overlay:
        multiplier: 0.5}
     - {name: R6 evento cripto grave, category: noticias_cripto, min_impact: 0.7, asset_classes: [crypto],
        multiplier: 0.0, active_days: 2}
+
+# --- Gestión profesional (bloque S35, decisiones #34 y #35). Todo PROVISIONAL hasta que validation/ mida el efecto. ---
+
+# Presupuesto diario de entradas nuevas (decisión #34): lo decide y lo mide el director con la ventaja NETA de costes de
+# sus operaciones ya cerradas (solo pasado) y lo registra con su motivo (director.budget_log). Nunca pasa del techo
+# fijo de risk/ (max_trades_per_day en config/risk_limits). Los cierres y stops no cuentan.
+#   sin `min_trades` operaciones cerradas → initial_trades; límite inferior de la ventaja (media − z·error, en R) ≤ 0 →
+#   floor_trades; si no, sube hasta max_trades cuando el límite llega a full_edge_r (en múltiplos del riesgo asumido).
+daily_budget:
+  enabled: true
+  initial_trades: 3
+  floor_trades: 1
+  max_trades: 8
+  min_trades: 10
+  lookback_trades: 30
+  z: 1.0
+  full_edge_r: 0.20
+
+# Plan por operación: entrada, stop y objetivo. Objetivo = target_sigma_multiple × σ(retornos por vela) × √(velas del
+# horizonte). Se rechaza la entrada si (objetivo − costes) / (stop + costes) < min_reward_risk (2 veces el riesgo).
+trade_plan:
+  enabled: false   # ACTIVAR al validar con velas reales (las series sintéticas de los tests antiguos no tienen volatilidad)
+  min_reward_risk: 2.0
+  target_sigma_multiple: 1.0
+  max_target_distance: 0.9
+
+# Tamaño según volatilidad: si la volatilidad de las últimas short_window velas supera a la habitual del activo, el
+# riesgo propuesto se multiplica por habitual/reciente (mínimo min_scale). Nunca lo aumenta.
+vol_sizing:
+  enabled: false   # ACTIVAR al validar (cambia el tamaño de todas las entradas)
+  short_window: 20
+  min_scale: 0.5
+
+# Salidas parciales (opcional, apagado): el plan describe cerrar close_fraction de la posición al llegar a +at_r R y, si
+# move_stop_to_breakeven, mover el stop a la entrada. Ejecutarlas es cosa del motor (bloque propuesto en el PR de S35).
+partial_exits:
+  enabled: false
+  move_stop_to_breakeven: true
+  levels:
+    - {at_r: 1.0, close_fraction: 0.5}
+
+# Evitar la apertura: con velas intradía (p. ej. de 1 h), no se propone una entrada cuya orden se ejecutaría en la
+# subasta de apertura o en los primeros `minutes` de la sesión (horarios: session_close de config/data). Con velas
+# diarias no actúa (ahí el coste de la apertura ya va en el slippage de risk_limits).
+avoid_open:
+  enabled: true
+  minutes: 30

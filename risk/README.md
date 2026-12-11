@@ -29,3 +29,6 @@ verdict = engine.evaluate(proposal, state, price, now)  # APPROVE / REDUCE / BLO
   `RiskEngine`, `VotingDirector`, `SimBroker` e `IbkrBroker` (este último no arranca si acciones o ETF admiten
   fracciones). Con poco capital, una propuesta que no llega a 1 acción entera se bloquea y el motivo dice cuánto
   se arriesgaría con 1 acción frente al riesgo permitido.
+- `trade_limit.py` (S35): `DailyEntryLimit`, techo fijo de entradas nuevas por día UTC (`max_trades_per_day` en la
+  config). Solo cuentan las entradas aprobadas o reducidas; cierres, stops y bloqueos no cuentan. El director decide
+  cuántas hacen falta (presupuesto adaptativo) pero nunca pasa de este techo. `to_dict`/`from_dict` para guardarlo.

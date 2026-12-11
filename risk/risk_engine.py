@@ -23,6 +23,7 @@ from core.interfaces import CostEstimator
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits
 from risk.quantity import QuantityRules
+from risk.trade_limit import DailyEntryLimit
 from risk.vol_target import PortfolioVolTarget
 
 EPS = 1e-9  # tolerancia de coma flotante: "en el límite" = valor >= límite - EPS
@@ -84,10 +85,18 @@ class RiskEngine:
         kill_switch: KillSwitch | None = None,
         quantity_rules: QuantityRules | None = None,
         vol_target: PortfolioVolTarget | None = None,
+        entry_limit: DailyEntryLimit | None = None,
     ) -> None:
         """``vol_target`` (S10, opcional): recorta las entradas para que la volatilidad de la cartera no pase del
-        objetivo (``risk.vol_target``). Sin él, no se aplica."""
+        objetivo (``risk.vol_target``). Sin él, no se aplica.
+
+        ``entry_limit`` (S35, opcional): techo fijo de entradas nuevas por día. Si se omite y ``limits`` trae
+        ``max_trades_per_day``, se crea uno con ese número; sin ninguno de los dos, no hay techo. Los cierres (FLAT)
+        y los stops nunca cuentan ni se bloquean por él."""
         self.limits = limits
+        if entry_limit is None and limits.max_trades_per_day is not None:
+            entry_limit = DailyEntryLimit(limits.max_trades_per_day)
+        self.entry_limit = entry_limit
         self.vol_target = vol_target
         self.costs = costs
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
@@ -149,10 +158,17 @@ class RiskEngine:
         if position is not None and (position.quantity > 0) != (proposal.direction is Direction.LONG):
             checks["opposite_position"] = True
             reasons.append("hay una posición abierta en sentido contrario: primero hay que cerrarla con FLAT")
+        if self.entry_limit is not None:
+            full = self.entry_limit.reached(now)
+            if full is not None:
+                reasons.append(full)
         if reasons:
             return self._block(proposal, reasons, checks)
 
-        return self._size(proposal, state, position, price, checks, now)
+        verdict = self._size(proposal, state, position, price, checks, now)
+        if self.entry_limit is not None and verdict.decision is not RiskDecision.BLOCK:
+            self.entry_limit.register(now)  # solo cuentan las entradas que de verdad pasan (no bloqueos ni cierres)
+        return verdict
 
     # ------------------------------------------------------------------ cierres
 
