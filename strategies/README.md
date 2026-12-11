@@ -34,3 +34,15 @@ Las v1 no cambian (sus backtests siguen siendo reproducibles); las v2 son clases
 | `momentum_v2.py` | `MomentumV2Strategy(reader, universe, params=None, by_asset_class=None)` | `momentum_v2` | Histéresis (`hold_fraction`, `hold_memory`, sin estado guardado) y ranking solo entre activos de la misma clase |
 
 **Parámetros por clase de activo:** subsección opcional `by_asset_class` en la sección de una v2 de `config/strategies.example.yaml` (`crypto: {lookback: 21, skip: 0}`). Cada clase sustituye solo las claves que nombra; sin la subsección todo queda igual. Prioridad: `params` explícitos > `by_asset_class` > valores de la sección. No está activada con ningún valor: se activará tras validar (walk-forward, CPCV, meseta).
+
+## Análisis profesional (C30)
+
+Tres estrategias nuevas, **PROVISIONALES y APAGADAS** (no están en `default_strategies`; solo se registran en `tools/validar_todo.py` hasta que pasen la validación). Parámetros en `config/strategies.example.yaml`.
+
+| Archivo | Clase | id | Horizonte | Idea |
+| --- | --- | --- | --- | --- |
+| `timeframes.py` | `MultiTimeframeStrategy(params=None)` | `multi_timeframe_v1` | MEDIUM | Semana, día y hora (los que se puedan formar con las velas recibidas): solo vota si todos apuntan al mismo lado. `timeframe_view()` sirve de filtro para otras estrategias |
+| `key_levels.py` | `KeyLevelsStrategy(params=None)` | `key_levels_v1` | SHORT | Soportes/resistencias (pivotes agrupados por ATR) y zonas de volumen; LONG cerca de un soporte, SHORT cerca de una resistencia, con rebote; stop sugerido al otro lado (en `reason` y en `stop_price()`; `Signal` no lleva stop) |
+| `context.py` | `SectorStrengthStrategy(reader, universe, params=None, ...)` | `sector_strength_v1` | MEDIUM | Fuerza relativa de ETF sectoriales frente a SPY; el contexto (VIX, dólar opcional, tipos con TLT) solo baja la confianza (`read_macro_context`). Dólar sin datos hoy: falta `DX-Y.NYB` en el universo |
+
+El **tipo de mercado** (tendencia / lateral / pánico) vive en `events/regime.py` (`MarketTypeEventSource`, `STRATEGIES_BY_MARKET_TYPE`).

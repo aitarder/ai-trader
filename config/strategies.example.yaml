@@ -118,3 +118,41 @@ pairs_v1_lista:
   - {a: GLD, b: IAU, asset: etf, exchange: ARCA}
   - {a: XLE, b: VDE, asset: etf, exchange: ARCA}
   - {a: XLK, b: VGT, asset: etf, exchange: ARCA}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Análisis profesional (C30). Las tres PROVISIONALES y APAGADAS: no están en default_strategies; solo se registran
+# en tools/validar_todo.py y se encienden si pasan la validación.
+multi_timeframe_v1:      # PROVISIONAL: solo vota si semana, día y hora (los que haya) apuntan al mismo lado
+  fast_ma: 5             # media rápida DE CADA PLAZO (en velas de ese plazo)
+  slow_ma: 20            # media lenta de cada plazo
+  min_gap: 0.002         # separación mínima entre medias (fracción del precio) para que un plazo cuente; por debajo = lateral
+  full_gap: 0.05         # separación media con la que strength llega a 1
+  min_frames: 2          # plazos con historia suficiente que hacen falta (con velas diarias: semana y día)
+key_levels_v1:           # PROVISIONAL: entra cerca de soportes/resistencias (pivotes + zonas de volumen), stop al otro lado
+  lookback: 120          # velas que se miran para buscar niveles
+  pivot_width: 3         # un pivote es el máximo/mínimo de N velas a cada lado (se confirma N velas después)
+  atr_period: 14
+  cluster_atr: 0.5       # pivotes a menos de N x ATR entre sí forman un mismo nivel
+  min_touches: 2         # toques mínimos para que un nivel de pivotes valga
+  full_touches: 4        # toques con los que la solidez del nivel llega a 1
+  entry_atr: 0.75        # se entra si el cierre está a menos de N x ATR del nivel (del lado correcto)
+  stop_atr: 0.5          # el stop va N x ATR más allá del extremo de la zona del nivel
+  volume_bins: 24        # franjas de precio del perfil de volumen
+  hvn_mult: 1.5          # una franja es "zona de volumen" si tiene >= N x el volumen medio por franja (y es máximo local)
+  confirm_bounce: 1      # 1 = exige que el cierre ya rebote (sube en soporte, baja en resistencia); 0 = no
+sector_strength_v1:      # PROVISIONAL: fuerza relativa de cada ETF sectorial frente a SPY + contexto (VIX, dólar, tipos)
+  rs_window: 63          # velas (~3 meses) en las que se mide la rentabilidad relativa a SPY
+  top_fraction: 0.34     # el tercio más fuerte (y con fuerza relativa > min_rs) → LONG
+  bottom_fraction: 0.34  # el tercio más débil (y con fuerza relativa < -min_rs) → SHORT
+  min_rs: 0.0            # fuerza relativa mínima (en rentabilidad) para votar
+  rs_span: 0.10          # fuerza relativa con la que strength llega a 1
+  min_sectors: 3         # sectores con datos suficientes (incluido el propio) para poder comparar
+  full_sectors: 8        # con tantos sectores la confianza llega a 0,5 (normal)
+  vix_rank_window: 252   # velas del VIX para su percentil
+  vix_high_pct: 0.85     # percentil del VIX por encima = viento en contra
+  context_ma: 50         # media (velas) con la que se mide si el dólar sube
+  dollar_band: 0.02      # el dólar "sube" si cierra más de un 2 % por encima de esa media
+  rates_window: 63       # velas en las que se mide si suben los tipos
+  rates_band: 0.03       # los tipos "suben" si el cambio relativo en esa ventana supera el 3 %
+  headwind_penalty: 0.2  # cada viento en contra (de 3) resta esto a la confianza (mínimo 0,1)
+  max_staleness_days: 5  # datos de contexto más viejos que esto = sin datos (no cuentan)

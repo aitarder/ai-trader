@@ -43,6 +43,9 @@ Tests: `python -m pytest tests/test_events_fear.py`.
 - `NewsEventSource(store, instruments, shadow=True)` cumple `EventSource`: `detected_at = max(received_at, classified_at)` (o publicación + 2 h sin llegada). En modo sombra `impact = urgency = 0`.
 - Config: `news_v1` en `config/events.example.yaml`. Los tests no usan red ni la API real.
 
+## Tipo de mercado (`regime.py`, C30)
+
+`MarketTypeEventSource(reader)` (SPY + VIX) devuelve un `MarketEvent` de categoría `tipo_mercado` con la etiqueta `tendencia`, `lateral` o `panico` en el `event_id` (`market_type_of(event)` la saca) y, en el resumen, las estrategias que encajan (`STRATEGIES_BY_MARKET_TYPE`). Solo informa; el director puede leerlo. Parámetros PROVISIONALES: `market_type_v1` en `config/events.example.yaml`.
 ## Hecho: noticias en directo, calendario e informes (`live/`, C29)
 
 `events/live/` amplía `news/` y `earnings.py` sin duplicarlos. Config: `live_v1` en `config/events.example.yaml`.
