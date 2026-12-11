@@ -4,7 +4,7 @@
 
 min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada)
 full_probability: 0.75   # probabilidad con la que se propone el riesgo completo (base_risk)
-base_risk: 0.005         # riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
+base_risk: 0.02          # decisión #35 (antes 0.005); riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
                          # DECISIÓN #35 (2 %): el techo de risk/ ya es 0.02; para que el director PROPONGA 2 % poner aquí 0.02 (en
                          # config/portfolio.yaml). Aquí sigue en 0.005 porque tests antiguos fijan ese valor; ver PR de S35; 2 % = decisión #35
                          # (risk/ lo recorta a su risk_per_trade, así que no puede pasarse aunque aquí se suba)

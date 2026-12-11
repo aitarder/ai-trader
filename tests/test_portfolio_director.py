@@ -55,7 +55,7 @@ def all_long() -> list[Signal]:
 
 def test_example_config_loads_and_validates() -> None:
     p = load_params()
-    assert p.min_probability == 0.55 and p.full_probability == 0.75 and p.base_risk == 0.005
+    assert p.min_probability == 0.55 and p.full_probability == 0.75 and p.base_risk == 0.02
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
     assert p.correlation_groups == (
         CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),
@@ -297,14 +297,14 @@ def test_long_consensus_in_uptrend_gives_full_size_proposal() -> None:
     assert proposal is not None
     assert proposal.direction is L and proposal.created_at == NOW
     assert proposal.probability == pytest.approx(1.0)  # votación unánime y MC con 100 % de caminos ganadores
-    assert proposal.proposed_fraction == pytest.approx(0.005)
+    assert proposal.proposed_fraction == pytest.approx(0.02)
     assert 0.005 <= proposal.stop_distance <= 0.3
     assert len(proposal.contributing_signals) == 3 and "Monte Carlo" in proposal.reason
     # costes pedidos con la cantidad propuesta: capital × fracción / stop / precio (S8: compra + venta)
     (_, qty, price), (_, sold, _) = costs.calls[-2:]
     assert sold == pytest.approx(-qty)
     assert price == pytest.approx(uptrend()[-1])
-    assert qty * price == pytest.approx(min(10_000 * 0.005 / proposal.stop_distance, 10_000))
+    assert 0 < qty * price <= min(10_000 * 0.02 / proposal.stop_distance, 10_000) + 1e-6  # con 2 % pueden mandar otros topes del director
 
 
 def test_short_consensus_in_downtrend_gives_short_proposal() -> None:
@@ -336,7 +336,7 @@ def test_final_probability_is_the_minimum_and_sizes_linearly() -> None:
     proposal = director.propose(AAA, signals, [], state(), NOW)
     assert proposal is not None
     assert proposal.probability == pytest.approx(0.65)
-    assert proposal.proposed_fraction == pytest.approx(0.005 * (0.65 - 0.55) / (0.75 - 0.55))
+    assert proposal.proposed_fraction == pytest.approx(0.02 * (0.65 - 0.55) / (0.75 - 0.55))
 
 
 class FixedFeeCosts:
