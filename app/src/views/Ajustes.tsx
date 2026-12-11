@@ -16,9 +16,14 @@ const MODES: { value: Mode; label: string; text: string }[] = [
   { value: "automatico", label: "Automático", text: "Operará sin pedir confirmación. Se guarda, pero aún no se aplica." },
 ];
 
-export function Ajustes({ status }: { status: Resource<Status> }) {
+export function Ajustes({ status, onAsistente }: { status: Resource<Status>; onAsistente?: () => void }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 820 }}>
+      {onAsistente ? (
+        <Card title="Asistente de conexión" subtitle="Configura el bot, IBKR paper, la IA y los datos paso a paso, con «Probar conexión»">
+          <button className="btn primary" onClick={onAsistente}>Asistente de conexión</button>
+        </Card>
+      ) : null}
       <Connection status={status} />
       <TeamServer status={status} />
       <Capital status={status} />

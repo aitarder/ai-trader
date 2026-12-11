@@ -79,7 +79,7 @@ from engine.journal import (
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
 from portfolio.ml_weights import MLConfig
-from product_api import aprendizaje, equipo, equipo_routes, funcional, funcional_routes
+from product_api import aprendizaje, conexiones, conexiones_routes, equipo, equipo_routes, funcional, funcional_routes
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
@@ -472,6 +472,7 @@ def create_app(
     chat_factory: ClientFactory | None = None,
     lab_config: LabConfig | None = None,
     validation_runner: ValidationRunner | None = None,
+    conexiones_service: conexiones.ConexionesService | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
@@ -700,6 +701,10 @@ def create_app(
     )
     equipo_routes.add_routes(app, team, deps, settings.token)
     aprendizaje.add_routes(app, settings, deps)
+    if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
+        conexiones_service = conexiones.ConexionesService(ROOT)
+        conexiones_service.load_into_env()
+    conexiones_routes.add_routes(app, conexiones_service, deps, note)
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

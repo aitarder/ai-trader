@@ -1,0 +1,197 @@
+"""S26: conexiones y claves desde la app. Sin red real: la red y el llavero son falsos."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from product_api.conexiones import ConexionError, ConexionesService
+
+
+class FakeKeyring:
+    def __init__(self, broken: bool = False) -> None:
+        self.data: dict[tuple[str, str], str] = {}
+        self.broken = broken
+
+    def set_password(self, service: str, name: str, value: str) -> None:
+        if self.broken:
+            raise RuntimeError("sin llavero")
+        self.data[(service, name)] = value
+
+    def get_password(self, service: str, name: str) -> str | None:
+        if self.broken:
+            raise RuntimeError("sin llavero")
+        return self.data.get((service, name))
+
+
+def svc(tmp: Path, *, kr: Any = None, http: Any = None, connect: Any = None, env: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+    return ConexionesService(
+        tmp,
+        keyring_module=kr,
+        use_keyring=kr is not None,
+        http_get=http,
+        connect=connect,
+        env={} if env is None else env,
+    )
+
+
+def test_get_put_y_puertos_de_dinero_real(tmp_path: Path) -> None:
+    s = svc(tmp_path)
+    assert s.get()["ibkr_puerto"] == 7497 and not (tmp_path / "conexiones.json").exists()
+    out = s.put({"ibkr_puerto": 4002, "ibkr_cuenta": "du123", "ia": "ollama", "bot_donde": "local"})
+    assert out["ibkr_cuenta"] == "DU123" and json.loads((tmp_path / "conexiones.json").read_text())["ia"] == "ollama"
+    for port in (7496, 4001):
+        with pytest.raises(ConexionError, match="dinero real"):
+            s.put({"ibkr_puerto": port})
+    for bad in (
+        {"ibkr_cuenta": "U123"},
+        {"ia": "gpt"},
+        {"ollama_url": "ftp://x"},
+        {"bot_donde": "luna"},
+        {"ibkr_puerto": 0},
+    ):
+        with pytest.raises(ConexionError):
+            s.put(bad)
+    assert s.get()["ibkr_puerto"] == 4002  # lo inválido no se guardó
+
+
+def test_secreto_en_llavero_y_nunca_se_devuelve(tmp_path: Path) -> None:
+    kr, env = FakeKeyring(), dict[str, str]()
+    s = svc(tmp_path, kr=kr, env=env)
+    out = s.set_secret("FINNHUB_API_KEY", " abc123 ")
+    assert out == {"guardado": True, "donde": "llavero"}
+    assert kr.data[("AI Trader", "FINNHUB_API_KEY")] == "abc123" and env["FINNHUB_API_KEY"] == "abc123"
+    assert not (tmp_path / ".env").exists()
+    assert "abc123" not in json.dumps(s.estado())
+    for name, value in (("OTRA", "x"), ("FINNHUB_API_KEY", ""), ("FINNHUB_API_KEY", "a\nb")):
+        with pytest.raises(ConexionError):
+            s.set_secret(name, value)
+
+
+@pytest.mark.parametrize("kr", [None, FakeKeyring(broken=True)])
+def test_secreto_sin_llavero_va_al_env_con_permisos(tmp_path: Path, kr: Any) -> None:
+    (tmp_path / ".env").write_text("IBKR_PORT=7497\nFINNHUB_API_KEY=vieja\n", encoding="utf-8")
+    s = svc(tmp_path, kr=kr)
+    out = s.set_secret("FINNHUB_API_KEY", "nueva")
+    assert out["donde"] == "env" and "aviso" in out and "nueva" not in json.dumps(out)
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "IBKR_PORT=7497\nFINNHUB_API_KEY=nueva\n"
+    s.set_secret("ANTHROPIC_API_KEY", "sk-1")
+    assert "ANTHROPIC_API_KEY=sk-1" in (tmp_path / ".env").read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(tmp_path / ".env").st_mode) == 0o600
+
+
+def test_carga_en_entorno_sin_pisar(tmp_path: Path) -> None:
+    kr = FakeKeyring()
+    kr.set_password("AI Trader", "ANTHROPIC_API_KEY", "del-llavero")
+    kr.set_password("AI Trader", "FINNHUB_API_KEY", "del-llavero-2")
+    env = {"FINNHUB_API_KEY": "ya-definida"}
+    s = svc(tmp_path, kr=kr, env=env)
+    s.put({"ibkr_puerto": 4002})
+    env["IBKR_HOST"] = "10.0.0.5"
+    assert s.load_into_env() == ["ANTHROPIC_API_KEY"]
+    assert env["ANTHROPIC_API_KEY"] == "del-llavero" and env["FINNHUB_API_KEY"] == "ya-definida"
+    assert env["IBKR_PORT"] == "4002" and env["IBKR_HOST"] == "10.0.0.5"
+
+
+def test_estado(tmp_path: Path) -> None:
+    s = svc(tmp_path, kr=FakeKeyring())
+    assert s.estado()["completo"] is False and s.estado()["faltan"] == ["bot"]
+    s.put({"bot_donde": "local"})
+    assert s.estado()["faltan"] == ["ia"]  # claude elegida sin clave
+    s.set_secret("ANTHROPIC_API_KEY", "k")
+    assert s.estado() == {"completo": True, "faltan": [], "secretos": s.estado()["secretos"]}
+    s.put({"bot_donde": "equipo"})
+    assert s.estado()["completo"] is True
+
+
+def test_probar_con_red_simulada(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def http(url: str, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+        calls.append(url)
+        assert timeout <= 10
+        if "anthropic" in url:
+            return (200, "{}") if headers.get("x-api-key") == "bueno" else (401, "")
+        if "11434" in url:
+            return 200, json.dumps({"models": [{"name": "llama3.1"}]})
+        if "finnhub" in url:
+            return 200, "{}"
+        return 200, '{"Error Message": "invalid"}'
+
+    up = {"ok": True}
+
+    def connect(host: str, port: int, timeout: float) -> None:
+        if not up["ok"]:
+            raise ConnectionRefusedError()
+
+    s = svc(tmp_path, kr=FakeKeyring(), http=http, connect=connect)
+    assert s.probar("claude")["ok"] is False and "Falta" in s.probar("claude")["mensaje"]
+    s.set_secret("ANTHROPIC_API_KEY", "malo")
+    assert s.probar("claude") == {"ok": False, "mensaje": "La clave no es válida o no tiene permiso."}
+    s.set_secret("ANTHROPIC_API_KEY", "bueno")
+    assert s.probar("claude")["ok"] is True
+    assert s.probar("ollama")["ok"] is True and "1 modelo" in s.probar("ollama")["mensaje"]
+    assert s.probar("finnhub")["ok"] is False
+    s.set_secret("FINNHUB_API_KEY", "f")
+    assert s.probar("finnhub")["ok"] is True
+    s.set_secret("ALPHAVANTAGE_API_KEY", "a")
+    assert s.probar("alphavantage") == {"ok": False, "mensaje": "Alpha Vantage no reconoce la clave."}
+    assert s.probar("ibkr")["ok"] is True
+    up["ok"] = False
+    assert s.probar("ibkr")["ok"] is False and "paper" in s.probar("ibkr")["mensaje"]
+    with pytest.raises(ConexionError):
+        s.probar("nada")
+    assert all(
+        u.startswith(("https://api.anthropic", "http://localhost", "https://finnhub", "https://www.alpha"))
+        for u in calls
+    )
+
+
+def test_ollama_caido(tmp_path: Path) -> None:
+    def http(url: str, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+        raise ConnectionRefusedError()
+
+    r = svc(tmp_path, http=http).probar("ollama")
+    assert r["ok"] is False and "Ollama no responde" in r["mensaje"]
+
+
+# --- rutas ----------------------------------------------------------------------------------------------------
+
+
+def client(tmp: Path):  # type: ignore[no-untyped-def]
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from product_api.app import ApiSettings, create_app
+
+    st = ApiSettings(state_dir=tmp, journal_path=tmp / "j.jsonl", runs_dir=tmp / "runs", token="t" * 20)
+    service = svc(tmp / "home", kr=FakeKeyring(), http=lambda u, h, t: (200, "{}"), connect=lambda h, p, t: None)
+    return TestClient(create_app(st, conexiones_service=service))
+
+
+H = {"Authorization": "Bearer " + "t" * 20}
+
+
+def test_rutas(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    assert c.get("/conexiones").status_code == 401
+    assert c.get("/conexiones", headers=H).json()["ibkr_puerto"] == 7497
+    r = c.put("/conexiones", json={"ibkr_puerto": 7496}, headers=H)
+    assert r.status_code == 422 and "dinero real" in r.json()["detail"]
+    assert (
+        c.put("/conexiones", json={"ibkr_puerto": 4002, "bot_donde": "local"}, headers=H).json()["ibkr_puerto"] == 4002
+    )
+    r = c.put("/conexiones/secretos", json={"nombre": "ANTHROPIC_API_KEY", "valor": "sk-secreto"}, headers=H)
+    assert r.json() == {"guardado": True, "donde": "llavero"} and "sk-secreto" not in r.text
+    assert c.put("/conexiones/secretos", json={"nombre": "X", "valor": "v"}, headers=H).status_code == 422
+    assert c.get("/conexiones/estado", headers=H).json()["completo"] is True
+    assert c.post("/conexiones/probar/claude", headers=H).json()["ok"] is True
+    assert c.post("/conexiones/probar/ibkr", headers=H).json()["ok"] is True
+    assert c.post("/conexiones/probar/otro", headers=H).status_code == 422
