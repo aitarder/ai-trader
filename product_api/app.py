@@ -66,6 +66,7 @@ from pydantic import BaseModel, Field
 
 from core.config import load_config
 from core.contracts import Direction, Instrument
+from core.paths import project_root
 from data.config import load_data_config
 from data.store import ParquetBackend, StorageBackend
 from engine.control import CommandInbox, read_status
@@ -104,6 +105,7 @@ class ApiSettings:
     ml_config: MLConfig | None = None  # S7d: None = config/ml
     proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
     team_users: tuple[equipo.TeamUser, ...] = ()  # S23: modo equipo (vacío = como siempre)
+    team_dir: Path | None = None  # S23b: <AI_TRADER_HOME>/equipo (usuarios e invitaciones creados desde la app)
 
     @property
     def status_path(self) -> Path:
@@ -133,6 +135,7 @@ class ApiSettings:
             journal_path=journal,
             token=token,
             team_users=team,
+            team_dir=project_root() / "equipo",
             runs_dir=root / "runs",
             reports_dir=root / "reports",
             web_dir=web if (web / "index.html").exists() else None,
@@ -482,13 +485,16 @@ def create_app(
         allow_headers=["*"],
     )
 
+    team_store = (
+        equipo.TeamStore(settings.team_dir, static_users=settings.team_users) if settings.team_dir is not None else None
+    )
     team = equipo.TeamService(
-        settings.journal_path.parent, enabled=bool(settings.team_users), users=settings.team_users
+        settings.journal_path.parent, enabled=bool(settings.team_users), users=settings.team_users, store=team_store
     )
 
     def auth(request: Request) -> None:
-        user = equipo.identify(
-            request.headers.get("authorization"), users=settings.team_users, api_token=settings.token
+        user = equipo.identify_with_store(
+            request.headers.get("authorization"), users=settings.team_users, store=team_store, api_token=settings.token
         )
         if user is None:
             raise HTTPException(401, "falta el token de la API")
@@ -692,7 +698,7 @@ def create_app(
         inputs=settings.health_inputs,
         log=note,
     )
-    equipo_routes.add_routes(app, team, deps)
+    equipo_routes.add_routes(app, team, deps, settings.token)
     aprendizaje.add_routes(app, settings, deps)
 
     @app.get("/estrategias", dependencies=deps)

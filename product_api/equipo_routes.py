@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from product_api.equipo import NOTE_KINDS, TeamProblemError, TeamService
+from product_api.equipo import LOCAL_USER, NOTE_KINDS, TeamProblemError, TeamService, _same
 
 
 class HeartbeatIn(BaseModel):
@@ -26,12 +26,22 @@ class NoteEditIn(BaseModel):
     texto: str = Field(min_length=1, max_length=4000)
 
 
+class CreateTeamIn(BaseModel):
+    nombre_equipo: str = Field(min_length=1, max_length=60)
+    usuario: str = Field(min_length=1, max_length=32)
+
+
+class JoinIn(BaseModel):
+    codigo: str = Field(min_length=1, max_length=40)
+    usuario: str = Field(min_length=1, max_length=32)
+
+
 def who(request: Request) -> str:
     """Usuario identificado por la dependencia de autenticación."""
     return str(getattr(request.state, "usuario", "local"))
 
 
-def add_routes(app: FastAPI, team: TeamService, deps: Sequence[Any]) -> None:
+def add_routes(app: FastAPI, team: TeamService, deps: Sequence[Any], api_token: str | None = None) -> None:
     guard = list(deps)
 
     def wrap(fn: Any) -> Any:
@@ -45,7 +55,7 @@ def add_routes(app: FastAPI, team: TeamService, deps: Sequence[Any]) -> None:
         return {
             "usuario": who(request),
             "modo_equipo": team.enabled,
-            "equipo": [u.name for u in team.users],
+            "equipo": team.names,
             "tipos_nota": list(NOTE_KINDS),
         }
 
@@ -88,3 +98,63 @@ def add_routes(app: FastAPI, team: TeamService, deps: Sequence[Any]) -> None:
     @app.post("/equipo/notas/{nota_id}/archivar", dependencies=guard)
     def archivar_nota(nota_id: str, request: Request, restaurar: bool = False) -> dict[str, Any]:
         return wrap(lambda: team.archive_note(who(request), nota_id, not restaurar))  # type: ignore[no-any-return]
+
+    # --- S23b: crear el equipo e invitar desde la app ---------------------------------------------------------
+
+    def store() -> Any:
+        if team.store is None:
+            raise HTTPException(503, "este servidor no guarda equipos creados desde la app")
+        return team.store
+
+    def member(request: Request) -> str:
+        """Usuario real del equipo (no el «local» sin equipo: ahí aún hay que crearlo)."""
+        user = who(request)
+        if user == LOCAL_USER:
+            raise HTTPException(409, "aún no hay equipo: créalo primero (POST /equipo/crear)")
+        return user
+
+    @app.get("/equipo/estado")  # sin autenticación: la pantalla de acceso lo pregunta antes de tener token
+    def estado_equipo() -> dict[str, Any]:
+        if team.store is None:
+            return {"hay_equipo": bool(team.users), "nombre_equipo": None}
+        return {"hay_equipo": team.store.has_team(), "nombre_equipo": team.store.team_name()}
+
+    @app.post("/equipo/crear", status_code=201)
+    def crear_equipo(body: CreateTeamIn, request: Request) -> dict[str, Any]:
+        s = store()
+        sent = request.headers.get("authorization", "")
+        if api_token and not s.has_team() and not _same(sent, f"Bearer {api_token}"):
+            # con un API_TOKEN único, nadie sin él puede quedarse con el equipo vacío
+            raise HTTPException(401, "este servidor pide su token (API_TOKEN) para crear el equipo")
+        return wrap(lambda: s.create_team(body.nombre_equipo, body.usuario))  # type: ignore[no-any-return]
+
+    @app.post("/equipo/invitaciones", dependencies=guard, status_code=201)
+    def crear_invitacion(request: Request) -> dict[str, Any]:
+        return store().create_invite(member(request))  # type: ignore[no-any-return]
+
+    @app.get("/equipo/invitaciones", dependencies=guard)
+    def listar_invitaciones(request: Request) -> dict[str, Any]:
+        member(request)
+        return {"invitaciones": store().list_invites()}
+
+    @app.delete("/equipo/invitaciones/{codigo}", dependencies=guard)
+    def revocar_invitacion(codigo: str, request: Request) -> dict[str, Any]:
+        member(request)
+        return wrap(lambda: store().revoke_invite(codigo))  # type: ignore[no-any-return]
+
+    @app.post("/equipo/unirse")  # sin autenticación: el código es la llave (5 fallos por IP cada 15 min)
+    def unirse(body: JoinIn, request: Request) -> dict[str, Any]:
+        ip = request.client.host if request.client else "desconocida"
+        return wrap(lambda: store().join(body.codigo, body.usuario, ip))  # type: ignore[no-any-return]
+
+    @app.get("/equipo/miembros", dependencies=guard)
+    def miembros(request: Request) -> dict[str, Any]:
+        s = store()
+        return {"nombre_equipo": s.team_name(), "yo": who(request), "miembros": s.members()}
+
+    @app.delete("/equipo/miembros/{usuario}", dependencies=guard)
+    def quitar_miembro(usuario: str, request: Request) -> dict[str, Any]:
+        user = member(request)
+        result = wrap(lambda: store().remove_member(user, usuario))
+        team.log(user, "miembro_quitado", {"usuario": usuario})
+        return result  # type: ignore[no-any-return]
