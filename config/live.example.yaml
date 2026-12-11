@@ -54,3 +54,21 @@ interval_minutes: 5
 
 # Candado: impide que corran dos procesos a la vez (dos motores enviarían órdenes duplicadas).
 lock_path: engine_state/live.lock
+
+# Bloque S34: análisis en directo ENTRE velas. Apagado por defecto: apagado, el motor es exactamente el de S24.
+# Encendido, con --bucle sigue una línea de precios de IBKR por activo (gratis hasta 100 líneas; sin cripto, decisión
+# #34; sin suscripción de pago los precios pueden llegar diferidos) y, si salta un disparador, pide una decisión EXTRA
+# sobre ese activo: mismo director y mismo risk/ que cada vela (risk/ pone el tope diario de operaciones, S35).
+# Cada disparo y su motivo quedan en el diario ("disparador ..."), que ya lee la app.
+live_analysis:
+  enabled: false
+  poll_seconds: 30            # cada cuánto se miran los precios en directo
+  max_lines: 100              # líneas de datos de IBKR (tope gratis: 100)
+  jump_pct: 0.01              # salto brusco: el precio se mueve 1 % o más...
+  jump_window_minutes: 10     # ...en esta ventana
+  volume_factor: 3.0          # volumen anormal: ritmo reciente >= 3 veces el de la hora anterior
+  volume_window_minutes: 5
+  volume_baseline_minutes: 60
+  news_min_importance: 0.7    # noticia importante (C29): importancia mínima 0..1
+  news_max_age_minutes: 30    # ignora noticias más viejas que esto
+  cooldown_minutes: 30        # tras un disparo, ese activo no vuelve a disparar en este tiempo

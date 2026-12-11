@@ -59,6 +59,7 @@ from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
+from engine.live_analysis import LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
@@ -100,6 +101,7 @@ class LiveConfig:
     interval_minutes: float = 5.0
     lock_path: Path = field(default=Path("engine_state/live.lock"))
     store_path: Path | None = None  # almacén de velas propio (S24); None = el de config/data
+    analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -147,6 +149,7 @@ class LiveConfig:
             interval_minutes=float(data.get("interval_minutes", 5)),
             lock_path=Path(str(data.get("lock_path") or "engine_state/live.lock")),
             store_path=Path(str(data["store_path"])) if data.get("store_path") else None,
+            analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
         )
 
     @classmethod
@@ -340,6 +343,7 @@ class LiveSession:
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
+    analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -378,6 +382,50 @@ class LiveSession:
             if self.state_dir is not None:
                 write_status(self.state_dir / "status.json", self.engine, result)
             return result
+
+    def analyze(self, now: datetime) -> list[Trigger]:
+        """S34: un ciclo de análisis entre velas. Cada disparador pide una decisión extra (mismo director y ``risk/``).
+
+        Nunca lanza: un fallo se apunta en el diario y el motor sigue. Sin ``analysis`` o fuera de sesión no hace nada.
+        """
+        require_utc("now", now)
+        if self.analysis is None or not market_open(now, self.config.universe, self.data_config, grace=timedelta(0)):
+            return []
+        try:
+            triggers = self.analysis.poll(now)
+        except Exception as exc:
+            self.journal.record_note(Note(now, f"análisis en directo: error {type(exc).__name__}: {exc}"), MODE)
+            return []
+        if not triggers:
+            return []
+        with process_lock(self.config.lock_path, now):
+            for trigger in triggers:
+                self._run_trigger(trigger, now)
+        return triggers
+
+    def _run_trigger(self, trigger: Trigger, now: datetime) -> None:
+        assert self.analysis is not None
+        instrument = trigger.instrument
+        self.journal.record_note(Note(now, f"disparador {trigger.kind}: {trigger.reason}", instrument), MODE)
+        try:
+            quote = self.analysis.last_quotes.get(instrument)
+            if quote is None:
+                self.journal.record_note(Note(now, "disparador sin precio en directo: no se decide", instrument), MODE)
+                return
+            analysis = self.analysis
+            record = self.engine.decide_extra(
+                instrument,
+                now,
+                quote.price,
+                f"{trigger.kind}: {trigger.reason}",
+                provisional=lambda last: analysis.provisional_bar(instrument, last, now),
+            )
+            if record is None:
+                self.journal.record_note(Note(now, "decisión extra: nada que hacer", instrument), MODE)
+        except Exception as exc:
+            self.journal.record_note(
+                Note(now, f"decisión extra fallida: {type(exc).__name__}: {exc}", instrument), MODE
+            )
 
     def _note_price_sources(self, now: datetime) -> None:
         """Apunta en el diario de dónde sale el precio de cada posición, solo cuando cambia (no en cada paso)."""
@@ -469,18 +517,70 @@ def _wait(
     interval: timedelta,
     sleep: Callable[[float], None],
     beat: Callable[[], None] = lambda: None,
+    tick: Callable[[], None] | None = None,
+    tick_every: float = 30.0,
 ) -> None:
     """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min).
 
     ``beat`` avisa al vigilante de que el bucle sigue vivo mientras espera."""
     remaining = interval.total_seconds()
+    since_tick = 0.0
     while remaining > 0:
         chunk = min(5.0, remaining)
         sleep(chunk)
         remaining -= chunk
+        since_tick += chunk
         beat()
+        if tick is not None and since_tick >= tick_every:  # S34: análisis entre velas
+            since_tick = 0.0
+            tick()
+            beat()
         if session.has_commands():
             return
+
+
+def _build_analysis(
+    client: Any, config: LiveConfig, settings: IbkrSettings, journal: EngineJournal
+) -> LiveAnalysis | None:
+    """S34: precios en directo de IBKR (sin cripto, máx. ``max_lines``). Sin soporte en el cliente → None."""
+    from execution.live_quotes import IbkrQuoteFeed
+
+    if not all(hasattr(client, name) for name in ("subscribe_quote", "unsubscribe_quote", "read_tick")):
+        print("AVISO: el cliente de IBKR no da precios en directo: análisis entre velas apagado.", file=sys.stderr)
+        return None
+    feed = IbkrQuoteFeed(
+        client, config.universe, base_currency=settings.base_currency, max_lines=config.analysis.max_lines
+    )
+    now = datetime.now(UTC)
+    names = ", ".join(i.symbol for i in feed.instruments)
+    journal.record_note(Note(now, f"análisis en directo activado: {len(feed.instruments)} líneas ({names})"), MODE)
+    if feed.skipped:
+        skipped = ", ".join(i.symbol for i in feed.skipped)
+        journal.record_note(
+            Note(now, f"análisis en directo: sin línea para {skipped} (cripto, no operable o tope)"), MODE
+        )
+    return LiveAnalysis(config.analysis, feed)  # news: la conectará C29 (events/) cuando esté en main
+
+
+def _analysis_tick(
+    session: LiveSession, config: LiveConfig, clock: Callable[[], datetime]
+) -> tuple[Callable[[], None] | None, float]:
+    if getattr(session, "analysis", None) is None:
+        return None, 30.0
+    return (lambda: _safe_analyze(session, clock())), config.analysis.poll_seconds
+
+
+def _safe_analyze(session: LiveSession, now: datetime) -> None:
+    try:
+        for trigger in session.analyze(now):
+            print(
+                f"{now.isoformat(timespec='minutes')}: disparador {trigger.kind} en {trigger.instrument.symbol}",
+                flush=True,
+            )
+    except LockedError:
+        pass  # el paso normal tiene el candado: el siguiente ciclo lo intenta
+    except Exception as exc:
+        print(f"Error en el análisis en directo: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _load_ml_model() -> WeightModel | None:
@@ -549,9 +649,10 @@ def main(
         )
         if settings.ignore_symbols:
             print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
+        client = client_factory()
         session = build_session(
             settings=settings,
-            client=client_factory(),
+            client=client,
             config=config,
             store=store,
             data_config=data_config,
@@ -561,6 +662,8 @@ def main(
             capital=args.capital,
             ml_model=_load_ml_model(),
         )
+        if config.analysis.enabled:
+            session.analysis = _build_analysis(client, config, settings, session.journal)
     except (ValueError, OSError) as exc:
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
@@ -632,10 +735,13 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, interval, sleep, beat)
+            _wait(session, interval, sleep, beat, *_analysis_tick(session, config, clock))
     finally:
         if watchdog is not None:
             watchdog.stop()
+        analysis = getattr(session, "analysis", None)
+        if analysis is not None and hasattr(analysis.feed, "close"):
+            analysis.feed.close()
         session.broker.disconnect()
         if isinstance(journal, JsonlJournal):
             journal.close()
