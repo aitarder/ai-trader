@@ -8,6 +8,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Direction, Horizon
+from portfolio.market_context import MarketTypeConfig, SuggestedStopConfig
 from portfolio.stops import StopPolicy
 from portfolio.trade_budget import BudgetConfig
 from portfolio.trade_plan import AvoidOpenConfig, PartialExitConfig, PlanConfig, VolSizingConfig
@@ -61,6 +62,9 @@ class PortfolioParams:
     vol_sizing: VolSizingConfig = field(default_factory=VolSizingConfig)
     partial_exits: PartialExitConfig = field(default_factory=PartialExitConfig)
     avoid_open: AvoidOpenConfig = field(default_factory=AvoidOpenConfig)
+    # --- contexto de mercado (S36); apagado por defecto ---
+    market_type: MarketTypeConfig = field(default_factory=MarketTypeConfig)
+    suggested_stop: SuggestedStopConfig = field(default_factory=SuggestedStopConfig)
     hard_max_trades: int | None = None  # techo fijo de risk/ (max_trades_per_day): el presupuesto nunca lo pasa
 
     def __post_init__(self) -> None:
@@ -233,6 +237,8 @@ def params_from_dict(
         vol_sizing=VolSizingConfig.from_dict(data.get("vol_sizing")),
         partial_exits=PartialExitConfig.from_dict(data.get("partial_exits")),
         avoid_open=AvoidOpenConfig.from_dict(data.get("avoid_open"), session_close),
+        market_type=MarketTypeConfig.from_dict(data.get("market_type")),
+        suggested_stop=SuggestedStopConfig.from_dict(data.get("suggested_stop")),
         hard_max_trades=hard_max_trades,
     )
 

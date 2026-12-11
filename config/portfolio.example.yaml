@@ -146,3 +146,27 @@ partial_exits:
 avoid_open:
   enabled: true
   minutes: 30
+
+# --- Contexto de mercado (bloque S36). Ambas opciones APAGADAS: sin ellas el director es el de siempre. ---
+
+# Tipo de mercado (events/regime.py, C30): con el evento "tipo_mercado" (tendencia / lateral / panico) las estrategias
+# que encajan en ese tipo pesan match_multiplier veces y las de otro tipo mismatch_multiplier veces. Las que no salen
+# aquí no cambian. El reparto es el de events.regime.STRATEGIES_BY_MARKET_TYPE (un test comprueba que coincide).
+market_type:
+  enabled: false
+  category: tipo_mercado
+  max_age_days: 5
+  match_multiplier: 1.5
+  mismatch_multiplier: 0.5
+  strategies:
+    tendencia: [trend_v1, trend_v2, momentum_v1, momentum_v2, tsmom_v1, breakout_v1, multi_timeframe_v1,
+                sector_strength_v1]
+    lateral: [mean_reversion_v1, mean_reversion_v2, key_levels_v1, pairs_v1]
+    panico: [panic_rebound_v1]
+
+# Stop sugerido por key_levels_v1 (strategies/key_levels.py, C30): si esa estrategia vota en el sentido de la entrada y
+# su stop (al otro lado del nivel clave) es válido (del lado correcto y dentro de stop.min_distance..max_distance), el
+# director lo usa en vez del stop por ATR.
+suggested_stop:
+  enabled: false
+  strategy_id: key_levels_v1

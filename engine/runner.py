@@ -70,6 +70,8 @@ from engine.clock import GuardedReader, require_utc
 from engine.delisting import DelistingSource, describe, is_known, settlement_price
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
+from engine.trade_ledger import TradeLedger
+from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
 
 MODES = ("backtest", "paper", "live")
@@ -102,6 +104,17 @@ class AcknowledgesFills(Protocol):
     de ``fills``. Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del diario)."""
 
     def ack_fills(self) -> None: ...
+
+
+class EntryCalendar(Protocol):
+    """Calendario de eventos (S36; ``events.live.EventCalendar`` lo cumple): cuándo no abrir y cuánto bajar el riesgo.
+
+    ``entry_check`` devuelve algo con ``blocked`` (bool) y ``reason`` (texto). Solo se consulta para ENTRADAS nuevas:
+    las salidas y los stops no pasan por aquí."""
+
+    def entry_check(self, instrument: Instrument, at: datetime) -> Any: ...
+
+    def risk_multiplier(self, instrument: Instrument, at: datetime) -> float: ...
 
 
 class KillSwitchLike(Protocol):
@@ -220,10 +233,16 @@ class Engine:
         delistings: DelistingSource | None = None,
         corporate_actions: CorporateActionSource | None = None,
         sessions: SessionCalendar | None = None,
+        calendar: EntryCalendar | None = None,
     ) -> None:
         """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
         dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
-        activo no opera ese día. En backtest el simulador ya aplica las acciones: no se pasa."""
+        activo no opera ese día. En backtest el simulador ya aplica las acciones: no se pasa.
+
+        ``calendar`` (S36): antes de cada ENTRADA nueva se consulta ``entry_check`` (si bloquea, no se abre y el motivo
+        queda en el diario) y ``risk_multiplier`` (baja el riesgo propuesto). Las salidas y los stops no se tocan.
+        Si el director tiene ``update_outcomes`` (S35), el motor le pasa las operaciones cerradas (netas de costes) y
+        guarda entre reinicios ese libro y el contador del techo diario de ``risk/``."""
         if mode not in MODES:
             raise ValueError(f"mode debe ser uno de {MODES}, recibido {mode!r}")
         if not universe:
@@ -259,6 +278,8 @@ class Engine:
         self.delistings = delistings
         self.corporate_actions = corporate_actions
         self.sessions = sessions
+        self.calendar = calendar
+        self.ledger = TradeLedger()
         self._warned_no_stop: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
@@ -283,6 +304,59 @@ class Engine:
                     at,
                     invalid_state=bool(restored.get("invalid_state", False)),
                 )
+            if saved.ledger:
+                self.ledger.load_dict(saved.ledger)
+            self._restore_entry_limit(saved.entry_limit)
+        self._push_outcomes()
+
+    # ------------------------------------------------------------------------------------------ S36
+
+    def _restore_entry_limit(self, saved: Mapping[str, Any]) -> None:
+        """Techo diario de ``risk/``: recupera el contador del día (el techo vigente es el de la config actual)."""
+        current = getattr(self.risk, "entry_limit", None)
+        if saved and isinstance(current, DailyEntryLimit):
+            self.risk.entry_limit = DailyEntryLimit.from_dict(saved, current.max_entries)  # type: ignore[attr-defined]
+
+    def _push_outcomes(self) -> None:
+        """Pasa al director las operaciones cerradas (si sabe medirlas: ``update_outcomes``)."""
+        update = getattr(self.director, "update_outcomes", None)
+        if callable(update):
+            update(list(self.ledger.closed))
+
+    def _ledger_fill(self, fill: Fill, stop_hint: float | None) -> None:
+        if self.ledger.on_fill(fill, stop_hint):
+            self._push_outcomes()
+
+    def _calendar_blocks(self, instrument: Instrument, now: datetime, positions: Mapping[Instrument, Position]) -> bool:
+        """True si el calendario prohíbe ABRIR en este activo ahora (con posición abierta no se consulta)."""
+        if self.calendar is None or instrument in positions:
+            return False
+        check = self.calendar.entry_check(instrument, now)
+        if not bool(check.blocked):
+            return False
+        self.journal.record_note(
+            Note(now, f"calendario: no se abre nada nuevo ({check.reason})", instrument), self.mode
+        )
+        return True
+
+    def _calendar_scaled(
+        self, proposal: TradeProposal, positions: Mapping[Instrument, Position], now: datetime
+    ) -> TradeProposal | None:
+        """Baja el riesgo de una ENTRADA nueva según el calendario (nunca lo sube). ``None`` = multiplicador nulo."""
+        instrument = proposal.instrument
+        if self.calendar is None or proposal.direction is Direction.FLAT or instrument in positions:
+            return proposal
+        mult = float(self.calendar.risk_multiplier(instrument, now))
+        if not math.isfinite(mult) or mult >= 1.0:
+            return proposal
+        if mult <= 0:
+            self.journal.record_note(Note(now, "calendario: riesgo x0, no se abre", instrument), self.mode)
+            return None
+        return replace(
+            proposal,
+            proposed_fraction=proposal.proposed_fraction * mult,
+            reason=f"{proposal.reason}; calendario: riesgo x{mult:.2f} por evento hoy",
+        )
 
     # ------------------------------------------------------------------------------------------ controles
 
@@ -444,6 +518,7 @@ class Engine:
                 )
                 continue
             self.journal.record_fill(fill, self.mode)
+            self._ledger_fill(fill, None)
             self.journal.record_note(
                 Note(now, f"deslistado ({item.reason}): posición cerrada a {fill.price:g} ({how})", instrument),
                 self.mode,
@@ -479,6 +554,7 @@ class Engine:
         for fill in fills:
             self.journal.record_fill(fill, self.mode)
             pending = self._state.pending.get(fill.instrument)
+            self._ledger_fill(fill, self._stop_hint(fill.instrument, pending))
             if pending is not None and fill.instrument in alive:
                 # Ejecución parcial: el broker aún tiene la orden viva (o un Fill suyo por entregar). La pendiente
                 # sigue (el resto no debe consumir otra orden) y una entrada guarda ya su stop.
@@ -531,6 +607,16 @@ class Engine:
             if isinstance(self.broker, AcknowledgesFills):
                 self.broker.ack_fills()
         return fills
+
+    def _stop_hint(self, instrument: Instrument, pending: PendingOrder | None) -> float | None:
+        """Distancia del stop con la que se abrió la operación (para medir el riesgo asumido en el libro)."""
+        if pending is not None and pending.direction is not Direction.FLAT:
+            return pending.stop_distance
+        held = self._state.stops.get(instrument)
+        if held is not None:
+            return held.stop_distance
+        released = self._state.released.get(instrument)
+        return released.stop_distance if released is not None else None
 
     def _check_state(self, state: PortfolioState, now: datetime) -> None:
         if state.as_of > now:
@@ -817,12 +903,18 @@ class Engine:
 
         proposal = self._stop_proposal(instrument, now, positions.get(instrument), last.close)
         if proposal is None:
+            if self._calendar_blocks(instrument, now, positions):
+                return None
             signals = [strategy.on_bars(instrument, bars, now) for strategy in self.strategies]
             self._check_signals(instrument, signals, now)
             relevant = [e for e in events if not e.instruments or instrument in e.instruments]
             proposal = self.director.propose(instrument, signals, relevant, projected, now)
             if proposal is None:
                 return None
+            scaled = self._calendar_scaled(proposal, positions, now)
+            if scaled is None:
+                return None
+            proposal = scaled
         self._check_proposal(instrument, proposal, now)
 
         return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
@@ -904,6 +996,8 @@ class Engine:
         if _non_finite_fields(state):
             return None
         positions = {p.instrument: p for p in state.positions if p.quantity != 0}
+        if self._calendar_blocks(instrument, now, positions):
+            return None
         projected = self._project(state, self._state.pending)
         seen = list(bars)
         partial = provisional(bars[-1]) if provisional is not None else None
@@ -915,6 +1009,10 @@ class Engine:
         proposal = self.director.propose(instrument, signals, relevant, projected, now)
         if proposal is None:
             return None
+        scaled = self._calendar_scaled(proposal, positions, now)
+        if scaled is None:
+            return None
+        proposal = scaled
         self._check_proposal(instrument, proposal, now)
         return self._evaluate_and_submit(
             instrument, proposal, price, projected, positions, now, note_prefix=f"disparador: {reason}; "
@@ -1027,6 +1125,9 @@ class Engine:
         memory = getattr(self.director, "to_dict", None)
         if callable(memory):
             self._state.director = memory()
+        self._state.ledger = self.ledger.to_dict()
+        limit = getattr(self.risk, "entry_limit", None)
+        self._state.entry_limit = limit.to_dict() if isinstance(limit, DailyEntryLimit) else {}
         if self.config.state_path is not None:
             save_state(self._state, self.config.state_path)
 

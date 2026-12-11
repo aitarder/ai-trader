@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -73,6 +73,7 @@ from core.contracts import (
 )
 from core.interfaces import BarReader, CostEstimator
 from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_overlay
+from portfolio.market_context import market_type_label, market_type_multipliers, suggested_stop_distance
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import choose_stop_kind, stop_distance
@@ -152,6 +153,9 @@ class VotingDirector:
         self.budget_log: list[BudgetDecision] = []  # presupuesto de cada día (y cada cambio), con su motivo
         self.plans: dict[Instrument, TradePlan] = {}  # último plan propuesto por activo
         self.last_skip_reason: str | None = None  # por qué la última llamada a propose descartó una entrada
+        self.last_market_type: str | None = (
+            None  # S36: tipo de mercado aplicado en la última llamada (si la opción está activa)
+        )
 
     # --- memoria de entradas (salida por tiempo) ---------------------------------------------------------------
 
@@ -220,11 +224,17 @@ class VotingDirector:
         self._check_signals(instrument, signals, now)
         self.last_skip_reason = None
         regime = self._regime(events, now)
+        multipliers = dict(self.params.regime_multipliers.get(regime, {}))
+        self.last_market_type = None
+        if self.params.market_type.enabled:  # S36: tipo de mercado (C30): pesan más las estrategias que encajan
+            self.last_market_type = market_type_label(events, now, self.params.market_type)
+            for strategy, mult in market_type_multipliers(self.last_market_type, self.params.market_type).items():
+                multipliers[strategy] = multipliers.get(strategy, 1.0) * mult
         votes = tally(
             signals,
             self.params.correlation_groups,
             abstain_zero_confidence=self.params.abstain_zero_confidence,
-            multipliers=self.params.regime_multipliers.get(regime, {}),
+            multipliers=multipliers,
         )
         position = sum(p.quantity for p in state.positions if p.instrument == instrument)
         if position != 0:
@@ -235,6 +245,8 @@ class VotingDirector:
             return None  # un evento bloquea las entradas nuevas en este activo (motivo en last_overlay)
         proposal = self._consider_entry(instrument, signals, votes, state, now, regime, self.last_overlay)
         if proposal is not None:
+            if self.last_market_type is not None:
+                proposal = replace(proposal, reason=f"{proposal.reason}; mercado {self.last_market_type}")
             skip = self._budget_skip(now)
             if skip is not None:
                 self.last_skip_reason = skip
@@ -372,6 +384,12 @@ class VotingDirector:
 
         stop = stop_distance(bars, period=p.atr_period, multiple=p.atr_multiple, minimum=p.stop_min, maximum=p.stop_max)
         price = bars[-1].close
+        stop_why_suggested = ""
+        suggested = suggested_stop_distance(
+            signals, direction, price, p.suggested_stop, minimum=p.stop_min, maximum=p.stop_max
+        )
+        if suggested is not None:  # S36: stop al otro lado del nivel clave (key_levels_v1) en vez del de ATR
+            stop, stop_why_suggested = suggested
         horizon = self._horizon(signals, direction)
         if p.avoid_open.enabled and len(bars) >= 2:
             spacing = bars[-1].timestamp - bars[-2].timestamp
@@ -450,6 +468,7 @@ class VotingDirector:
             contributing_signals=tuple(signals),
             reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction)
             + f"; {stop_why}"
+            + (f"; {stop_why_suggested}" if stop_why_suggested else "")
             + plan_note
             + (f"; {vol_note}" if vol_note else "")
             + (f"; eventos: {'; '.join(overlay.reasons)}" if overlay is not None and overlay.reasons else ""),
