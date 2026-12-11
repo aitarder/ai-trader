@@ -11,6 +11,7 @@ import { useSettings, type Settings } from "./lib/settings";
 import type { Status } from "./lib/types";
 import type { Health } from "./lib/typesFuncional";
 import { Ajustes } from "./views/Ajustes";
+import { ASISTENTE_OMITIDO_KEY, Asistente, type EstadoConexiones } from "./views/Asistente";
 import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
 import { Chat } from "./views/Chat";
@@ -89,6 +90,15 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // S26: asistente de conexión (se abre solo la primera vez, si falta algo y no se ha omitido; y desde Ajustes)
+  const [asistente, setAsistente] = useState(false);
+  const conexiones = useResource<EstadoConexiones>(settings.demo ? null : "/conexiones/estado");
+  useEffect(() => {
+    if (conexiones.data && !conexiones.data.completo && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
+      setAsistente(true);
+    }
+  }, [conexiones.data]);
 
   const current = SECTIONS.find((x) => x.id === section) ?? SECTIONS[0]!;
   // S23: modo equipo (si el servidor no lo tiene, nada de esto se dibuja ni se envía)
@@ -175,6 +185,10 @@ export function App() {
 
         <div className="content">
           <div className="content-inner">
+            {asistente ? (
+              <Asistente onClose={() => { setAsistente(false); conexiones.refresh(); status.refresh(); }} />
+            ) : (
+              <>
             {section === "panel" && <Panel status={status} goTo={setSection} />}
             {section === "posiciones" && <Posiciones status={status} />}
             {section === "estadisticas" && <Estadisticas />}
@@ -189,8 +203,10 @@ export function App() {
             {section === "aprendizaje" && <Aprendizaje />}
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
-            {section === "ajustes" && <Ajustes status={status} />}
+            {section === "ajustes" && <Ajustes status={status} onAsistente={() => setAsistente(true)} />}
             {section === "equipo" && <Equipo />}
+              </>
+            )}
           </div>
         </div>
       </main>
