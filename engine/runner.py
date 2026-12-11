@@ -39,7 +39,7 @@ Decisiones de diseño (ver el PR de S5):
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -835,13 +835,16 @@ class Engine:
         projected: PortfolioState,
         positions: Mapping[Instrument, Position],
         now: datetime,
+        note_prefix: str = "",
     ) -> DecisionRecord:
         """Propuesta → ``risk/`` → diario → (si no es BLOCK) pendiente en disco y envío al broker."""
         verdict = self.risk.evaluate(proposal, projected, price, now)
         if verdict.proposal != proposal:
             raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
         # Al diario ANTES de enviar: si ``submit`` falla después de llegar al broker, la orden queda con su motivo.
-        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, price))
+        record = DecisionRecord(
+            decided_at=now, verdict=verdict, mode=self.mode, notes=note_prefix + _notes(verdict, price)
+        )
         self.journal.record(record)
         if verdict.decision is not RiskDecision.BLOCK:
             self._state.released.pop(instrument, None)
@@ -864,6 +867,58 @@ class Engine:
             self._save()
             self.broker.submit(verdict, now)
         return record
+
+    def decide_extra(
+        self,
+        instrument: Instrument,
+        now: datetime,
+        price: float,
+        reason: str,
+        *,
+        provisional: Callable[[Bar], Bar | None] | None = None,
+    ) -> DecisionRecord | None:
+        """Decisión EXTRA entre velas (S34), pedida por un disparador.
+
+        Mismo director y mismo ``risk/`` que la de cada vela (el tope diario de S35 lo aplica ``risk/``: aquí solo se
+        respeta su veredicto). ``price`` es el precio en directo; ``provisional`` construye, desde la última vela
+        cerrada, una vela parcial (cierre = precio en directo) que se suma a las velas de las estrategias. No marca
+        la vela como vista: la decisión normal sigue haciéndose. ``None`` si no toca decidir (kill-switch, orden en
+        curso, sin propuesta...). La razón queda en el diario."""
+        require_utc("now", now)
+        if not (math.isfinite(price) and price > 0) or self.kill_switch.active or instrument not in self.universe:
+            return None
+        last_now = self._state.last_now
+        if last_now is not None and now < last_now:
+            return None
+        if instrument in self._state.delisted or self._is_blocked_by_actions(instrument, now):
+            return None
+        self.reader.set_now(now)
+        for other in self.other_readers:
+            other.set_now(now)
+        if instrument in self._state.pending or instrument in self._broker_pending():
+            return None
+        bars = self.reader.latest(instrument, as_of=now, count=self.config.lookback_bars)
+        if not bars:
+            return None
+        state = self.broker.state(now)
+        if _non_finite_fields(state):
+            return None
+        positions = {p.instrument: p for p in state.positions if p.quantity != 0}
+        projected = self._project(state, self._state.pending)
+        seen = list(bars)
+        partial = provisional(bars[-1]) if provisional is not None else None
+        if partial is not None and partial.instrument == instrument and partial.timestamp > bars[-1].timestamp:
+            seen.append(partial)
+        signals = [strategy.on_bars(instrument, seen, now) for strategy in self.strategies]
+        self._check_signals(instrument, signals, now)
+        relevant = [e for e in self._collect_events(now) if not e.instruments or instrument in e.instruments]
+        proposal = self.director.propose(instrument, signals, relevant, projected, now)
+        if proposal is None:
+            return None
+        self._check_proposal(instrument, proposal, now)
+        return self._evaluate_and_submit(
+            instrument, proposal, price, projected, positions, now, note_prefix=f"disparador: {reason}; "
+        )
 
     def _late_reason(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> str | None:
         """Por qué la última vela llegó demasiado tarde para decidir sobre ella, o ``None`` si aún sirve.

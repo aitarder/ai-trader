@@ -46,3 +46,13 @@ Tests: `python -m pytest tests/test_events_fear.py`.
 ## Tipo de mercado (`regime.py`, C30)
 
 `MarketTypeEventSource(reader)` (SPY + VIX) devuelve un `MarketEvent` de categoría `tipo_mercado` con la etiqueta `tendencia`, `lateral` o `panico` en el `event_id` (`market_type_of(event)` la saca) y, en el resumen, las estrategias que encajan (`STRATEGIES_BY_MARKET_TYPE`). Solo informa; el director puede leerlo. Parámetros PROVISIONALES: `market_type_v1` en `config/events.example.yaml`.
+## Hecho: noticias en directo, calendario e informes (`live/`, C29)
+
+`events/live/` amplía `news/` y `earnings.py` sin duplicarlos. Config: `live_v1` en `config/events.example.yaml`.
+
+- `RuleClassifier` (reglas simples, determinista) y `FallbackClassifier` (Claude y, si no responde, reglas); se usan con `classify_pending`.
+- `important_news(store, instruments, as_of=, since=, min_importance=, max_age=)` → `ImportantNews` (importancia y sentido por activo): lo que S34 usa para pedir una decisión extra. `ImportantNewsSource` lo da como `MarketEvent`.
+- `poll_once` / `run_polling`: consulta cada `poll_minutes`, graba con hora de llegada, clasifica y devuelve lo importante nuevo.
+- `EventCalendar` (macro desde la config + resultados de Finnhub): `entry_check` (no abrir X horas antes) y `risk_multiplier` (bajar riesgo ese día); `CalendarEventSource` como `EventSource`.
+- `due_report` / `build_briefing` / `generate_briefing`: informe de apertura y cierre; Claude solo explica, sin clave sale texto plano.
+- Tests: `python -m pytest tests/test_events_live.py` (sin red).
