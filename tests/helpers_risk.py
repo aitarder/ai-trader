@@ -56,3 +56,8 @@ class ZeroCosts:
 
     def estimate(self, instrument: Instrument, quantity: float, price: float) -> float:
         return 0.0
+
+
+def position_of(instrument: Instrument, quantity: float, price: float = 100.0) -> Position:
+    """Posición abierta de prueba."""
+    return Position(instrument, quantity, price, price)

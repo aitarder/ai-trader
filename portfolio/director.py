@@ -33,6 +33,17 @@ Director v2 (S9), parámetros en ``config/portfolio.example.yaml``:
   ``from_dict``), cuenta desde la primera vez que ve la posición y mira todas las señales (lado prudente: sale más
   tarde, nunca antes). ``to_dict``/``from_dict`` guardan esa memoria.
 
+Gestión profesional (S35, decisión #34 y #35; todo configurable en ``config/portfolio.example.yaml`` y apagado si la
+config no lo trae):
+- Presupuesto diario (``portfolio.trade_budget``): el director calcula cuántas entradas nuevas permite hoy según la
+  ventaja neta de costes de sus operaciones ya cerradas (``update_outcomes``; solo pasado) y lo registra con su
+  motivo en ``budget_log``. Pasado el presupuesto no propone más entradas (``last_skip_reason`` dice por qué). Los
+  FLAT nunca cuentan. ``risk/`` tiene aparte un techo fijo (``max_trades_per_day``) que el presupuesto no supera.
+- Plan por operación (``portfolio.trade_plan``): entrada, stop y objetivo en ``plans``; se rechaza la entrada si el
+  beneficio esperado neto de costes es menor que ``min_reward_risk`` (2) veces el riesgo.
+- Tamaño según volatilidad (el riesgo baja si la volatilidad reciente supera a la habitual), salidas parciales
+  descritas en el plan, y no entrar si la orden se ejecutaría en la apertura (velas intradía, ``avoid_open``).
+
 Point-in-time: una señal con ``generated_at`` posterior a ``now`` o una vela con ``available_at`` posterior a
 ``now`` lanzan ``LookAheadError``. Determinista: misma entrada → misma propuesta. La semilla del Monte Carlo se
 deriva de (semilla de config, símbolo, ``now``): reproducible, pero cada decisión remezcla distinto, así que el
@@ -46,7 +57,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from core.contracts import (
@@ -65,10 +76,13 @@ from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_over
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import choose_stop_kind, stop_distance
+from portfolio.trade_budget import BudgetDecision, TradeOutcome, compute_budget
+from portfolio.trade_plan import TradePlan, build_plan, target_distance, volatility_scale
 from portfolio.voting import VoteTally, tally
 from risk.quantity import QuantityRules
 
 _MAX_SIZING_ROUNDS = 20
+_MAX_BUDGET_LOG = 500
 _HORIZON_ORDER = {Horizon.SHORT: 0, Horizon.MEDIUM: 1, Horizon.LONG: 2}
 
 
@@ -131,20 +145,67 @@ class VotingDirector:
         self.last_overlay = OverlayResult(1.0, ())  # el último aplicado (para explicar un None por eventos)
         self._pending: dict[Instrument, EntryMemory] = {}  # entradas propuestas, aún sin posición
         self._open: dict[Instrument, EntryMemory] = {}  # entradas con posición abierta
+        # --- S35: presupuesto diario y plan por operación ---
+        self._outcomes: list[TradeOutcome] = []
+        self._entries_day: date | None = None
+        self._entries_today = 0
+        self.budget_log: list[BudgetDecision] = []  # presupuesto de cada día (y cada cambio), con su motivo
+        self.plans: dict[Instrument, TradePlan] = {}  # último plan propuesto por activo
+        self.last_skip_reason: str | None = None  # por qué la última llamada a propose descartó una entrada
 
     # --- memoria de entradas (salida por tiempo) ---------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        """Memoria de entradas, para que el motor la guarde entre reinicios."""
+        """Memoria de entradas (y contador/registro del presupuesto diario), para que el motor la guarde."""
         return {
             "open": [{"instrument": _instrument_dict(i), **m.to_dict()} for i, m in self._open.items()],
             "pending": [{"instrument": _instrument_dict(i), **m.to_dict()} for i, m in self._pending.items()],
+            "entries_today": {
+                "day": None if self._entries_day is None else self._entries_day.isoformat(),
+                "count": self._entries_today,
+            },
+            "budget_log": [b.to_dict() for b in self.budget_log[-_MAX_BUDGET_LOG:]],
         }
 
     def load_dict(self, data: Mapping[str, Any]) -> None:
         """Restaura lo guardado con ``to_dict``."""
         self._open = {_instrument_from(e["instrument"]): EntryMemory.from_dict(e) for e in data.get("open", [])}
         self._pending = {_instrument_from(e["instrument"]): EntryMemory.from_dict(e) for e in data.get("pending", [])}
+        today = data.get("entries_today") or {}
+        day = today.get("day")
+        self._entries_day = None if day is None else date.fromisoformat(str(day))
+        self._entries_today = int(today.get("count", 0))
+        self.budget_log = [BudgetDecision.from_dict(b) for b in data.get("budget_log", [])]
+
+    def update_outcomes(self, outcomes: Sequence[TradeOutcome]) -> None:
+        """Operaciones cerradas del diario (netas de costes) con las que se mide la ventaja. Sustituye a las
+        anteriores; el presupuesto solo usa las que ya estaban cerradas en ``now`` (point-in-time)."""
+        self._outcomes = list(outcomes)
+
+    def _budget_skip(self, now: datetime) -> str | None:
+        """Motivo para no abrir más entradas hoy (``None`` si queda presupuesto o está desactivado)."""
+        cfg = self.params.daily_budget
+        if not cfg.enabled:
+            return None
+        decision = compute_budget(cfg, self._outcomes, now, self.params.hard_max_trades)
+        last = self.budget_log[-1] if self.budget_log else None
+        if last is None or (last.day, last.max_trades, last.reason) != (
+            decision.day,
+            decision.max_trades,
+            decision.reason,
+        ):
+            self.budget_log.append(decision)
+            del self.budget_log[:-_MAX_BUDGET_LOG]
+        used = self._entries_today if self._entries_day == decision.day else 0
+        if used >= decision.max_trades:
+            return f"presupuesto diario agotado ({used}/{decision.max_trades} entradas hoy): {decision.reason}"
+        return None
+
+    def _count_entry(self, now: datetime) -> None:
+        day = now.astimezone(UTC).date()
+        if self._entries_day != day:
+            self._entries_day, self._entries_today = day, 0
+        self._entries_today += 1
 
     # --- interfaz Director -------------------------------------------------------------------------------------
 
@@ -157,6 +218,7 @@ class VotingDirector:
         now: datetime,
     ) -> TradeProposal | None:
         self._check_signals(instrument, signals, now)
+        self.last_skip_reason = None
         regime = self._regime(events, now)
         votes = tally(
             signals,
@@ -173,6 +235,12 @@ class VotingDirector:
             return None  # un evento bloquea las entradas nuevas en este activo (motivo en last_overlay)
         proposal = self._consider_entry(instrument, signals, votes, state, now, regime, self.last_overlay)
         if proposal is not None:
+            skip = self._budget_skip(now)
+            if skip is not None:
+                self.last_skip_reason = skip
+                self.plans.pop(instrument, None)
+                return None
+            self._count_entry(now)
             favor = tuple(sorted(s.strategy_id for s in signals if s.direction is proposal.direction))
             horizon = self._horizon(signals, proposal.direction)
             self._pending[instrument] = EntryMemory(now, proposal.direction, horizon, favor)
@@ -305,6 +373,18 @@ class VotingDirector:
         stop = stop_distance(bars, period=p.atr_period, multiple=p.atr_multiple, minimum=p.stop_min, maximum=p.stop_max)
         price = bars[-1].close
         horizon = self._horizon(signals, direction)
+        if p.avoid_open.enabled and len(bars) >= 2:
+            spacing = bars[-1].timestamp - bars[-2].timestamp
+            if timedelta(0) < spacing < timedelta(hours=20) and p.avoid_open.fills_in_open_window(
+                instrument, bars[-1].timestamp, spacing
+            ):
+                self.last_skip_reason = (
+                    f"sin entrada: la orden se ejecutaría en la apertura (primeros {p.avoid_open.minutes} min de la "
+                    f"sesión o subasta de apertura); se espera a una vela posterior"
+                )
+                return None
+        vol_scale, vol_note = volatility_scale(returns, p.vol_sizing)
+        base_risk *= vol_scale
         # Los costes dependen del tamaño (comisión mínima) y el tamaño depende de la probabilidad, que depende de
         # los costes: se empieza con el tamaño máximo (base_risk) y se repite con el tamaño resultante hasta que
         # no cambia. El tamaño solo puede bajar en cada vuelta, así que converge (o acaba en None).
@@ -339,6 +419,27 @@ class VotingDirector:
         else:
             return None  # no se estabiliza: mejor no operar que operar con costes mal estimados
         stop_kind, stop_why = choose_stop_kind(p.stop_policy, signals, direction, horizon)
+        plan_note = ""
+        if p.trade_plan.enabled:
+            plan = build_plan(
+                instrument,
+                now,
+                direction,
+                price,
+                stop,
+                target_distance(returns, p.mc_horizons[horizon], p.trade_plan),
+                cost_fraction,
+                p.partial_exits,
+            )
+            if plan.reward_risk < p.trade_plan.min_reward_risk:
+                self.last_skip_reason = (
+                    f"sin entrada: beneficio esperado {plan.reward_risk:.2f} veces el riesgo, menos de las "
+                    f"{p.trade_plan.min_reward_risk:g} exigidas ({plan.summary()})"
+                )
+                self.plans.pop(instrument, None)
+                return None
+            self.plans[instrument] = plan
+            plan_note = f"; {plan.summary()}"
         return TradeProposal(
             instrument=instrument,
             created_at=now,
@@ -349,6 +450,8 @@ class VotingDirector:
             contributing_signals=tuple(signals),
             reason=self._reason(direction, votes, mc, horizon, stop, cost_fraction)
             + f"; {stop_why}"
+            + plan_note
+            + (f"; {vol_note}" if vol_note else "")
             + (f"; eventos: {'; '.join(overlay.reasons)}" if overlay is not None and overlay.reasons else ""),
             stop_kind=stop_kind,
         )
