@@ -5,7 +5,7 @@ ibkr:
   base_currency: USD              # el libro lleva una sola divisa: solo se operan activos en esta divisa
   crypto_exchange: PAXOS          # PAXOS o ZEROHASH, según la cuenta
   order_ref_prefix: aitrader      # marca nuestras órdenes; lo que no la lleve es ajeno al sistema
-  connect_timeout_s: 10
+  connect_timeout_s: 30            # IB Gateway recién arrancado (o un PC lento) tarda en enviar posiciones y órdenes
   reconnect_attempts: 3           # intentos al detectar desconexión antes de lanzar BrokerConnectionError
   reconnect_backoff_s: 2.0        # espera entre intentos (se duplica en cada uno)
   commission_timeout_s: 60        # si la comisión real no llega en este tiempo, se usa CostEstimator
