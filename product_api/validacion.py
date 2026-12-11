@@ -29,12 +29,16 @@ Launcher = Callable[[list[str]], tuple[Iterable[str], Callable[[], int]]]
 
 def popen_launcher(args: list[str]) -> tuple[Iterable[str], Callable[[], int]]:
     from execution.settings import ROOT
+    from tools.arrancar import utf8_env
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "tools.validar_todo", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=utf8_env(),
         cwd=ROOT,
     )
     assert proc.stdout is not None

@@ -130,7 +130,7 @@ def _default_serve(port: int) -> None:
 
 def _default_start_engine(home: Path) -> subprocess.Popen[bytes] | None:
     """Arranca ``engine.live --bucle`` si TWS/IB Gateway en paper responde (igual que ``tools.arrancar``)."""
-    from tools.arrancar import ibkr_address, port_open
+    from tools.arrancar import ibkr_address, port_open, utf8_env
 
     host, port = ibkr_address(home)
     if not port_open(host, port):
@@ -140,7 +140,12 @@ def _default_start_engine(home: Path) -> subprocess.Popen[bytes] | None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = log_path.open("ab")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "engine.live", "--bucle"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, cwd=home
+        [sys.executable, "-m", "engine.live", "--bucle"],
+        stdout=log,
+        stderr=log,
+        stdin=subprocess.DEVNULL,
+        cwd=home,
+        env=utf8_env(),
     )
     print(f"Motor en marcha (paper, {host}:{port}). Lo que hace: {log_path}", flush=True)
     return proc

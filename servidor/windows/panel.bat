@@ -8,6 +8,9 @@ cd /d "%~dp0..\.."
 if not exist engine_state mkdir engine_state
 set LOG=engine_state\panel.log
 set PY=.venv\Scripts\python.exe
+rem Salida en UTF-8 (la consola de Windows, cp1252, rompe con caracteres como la flecha de los backtests).
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
 if not exist %PY% (
   echo No existe .venv: ejecuta primero Preparar_servidor_Windows.bat >> %LOG%
   exit /b 2

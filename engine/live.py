@@ -60,6 +60,7 @@ from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.runner import Engine, EngineConfig, StepResult
+from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
@@ -246,9 +247,17 @@ def refresh_bars(
     refresh_days: int,
     history_start: datetime,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
+    reported_conflicts: dict[str, int] | None = None,
 ) -> list[str]:
-    """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás)."""
+    """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
+
+    Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
+    no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
+    resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
+    conflictos nuevos, no en cada paso de 5 min.
+    """
     notes: list[str] = []
+    conflicts: dict[str, int] = {}
     known = set(store.instruments())
     for asset in assets:
         start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
@@ -266,10 +275,15 @@ def refresh_bars(
             notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
             continue
         if report.write.conflicts:
-            notes.append(
-                f"datos: {asset.instrument.symbol} tiene {report.write.conflicts} vela(s) que no cuadran con lo "
-                "guardado (se mantiene lo guardado; revisar)"
-            )
+            conflicts[asset.instrument.symbol] = report.write.conflicts
+    seen = {} if reported_conflicts is None else reported_conflicts
+    if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
+        detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
+        notes.append(
+            f"datos: el proveedor ha retocado velas ya guardadas de {detail}. Se mantiene lo guardado (lo que vio el "
+            "motor al decidir); es normal en las velas recientes y no frena las decisiones"
+        )
+    seen.update(conflicts)
     return notes
 
 
@@ -325,6 +339,7 @@ class LiveSession:
     source_factory: Callable[[str, DataConfig], DataSource] = build_source
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
+    reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -351,6 +366,7 @@ class LiveSession:
                     refresh_days=self.config.refresh_days,
                     history_start=self.config.history_start,
                     source_factory=self.source_factory,
+                    reported_conflicts=self.reported_conflicts,
                 )
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
             if stale:
@@ -448,13 +464,21 @@ def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateAc
     return MemoryCorporateActions()
 
 
-def _wait(session: LiveSession, interval: timedelta, sleep: Callable[[float], None]) -> None:
-    """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min)."""
+def _wait(
+    session: LiveSession,
+    interval: timedelta,
+    sleep: Callable[[float], None],
+    beat: Callable[[], None] = lambda: None,
+) -> None:
+    """Espera ``interval``, pero vuelve antes si la app ha mandado una orden (el kill-switch no espera 5 min).
+
+    ``beat`` avisa al vigilante de que el bucle sigue vivo mientras espera."""
     remaining = interval.total_seconds()
     while remaining > 0:
         chunk = min(5.0, remaining)
         sleep(chunk)
         remaining -= chunk
+        beat()
         if session.has_commands():
             return
 
@@ -541,6 +565,12 @@ def main(
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
 
+    watchdog: Watchdog | None = None
+
+    def beat() -> None:
+        if watchdog is not None:
+            watchdog.beat()
+
     try:
         if args.parar:
             session.engine.activate_kill_switch(args.parar, clock())
@@ -553,7 +583,12 @@ def main(
         steps = 0
         interval = timedelta(minutes=config.interval_minutes)
         idle_logged = False
+        if args.bucle:
+            # Si un paso se cuelga (p. ej. una descarga tras suspender el equipo), sale y el lanzador lo relanza.
+            watchdog = Watchdog(watchdog_timeout(interval))
+            watchdog.start()
         while True:
+            beat()
             now = clock()
             if (
                 args.bucle
@@ -563,7 +598,7 @@ def main(
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
-                _wait(session, interval, sleep)
+                _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
             try:
@@ -597,8 +632,10 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, interval, sleep)
+            _wait(session, interval, sleep, beat)
     finally:
+        if watchdog is not None:
+            watchdog.stop()
         session.broker.disconnect()
         if isinstance(journal, JsonlJournal):
             journal.close()

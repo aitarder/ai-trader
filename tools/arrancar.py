@@ -24,6 +24,16 @@ from pathlib import Path
 
 from execution.settings import ROOT, read_dotenv
 
+UTF8_ENV = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+def utf8_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Entorno para los procesos hijos con la salida en UTF-8.
+
+    La consola de Windows usa cp1252 y un ``print`` con «→» o «≥» rompe con ``UnicodeEncodeError`` (pasó con
+    ``engine.backtest`` lanzado desde la app). Con UTF-8 en el hijo, y leyendo su salida como UTF-8, no pasa."""
+    return {**(os.environ if base is None else base), **UTF8_ENV}
+
 
 def ibkr_address(root: Path = ROOT, env: Mapping[str, str] | None = None) -> tuple[str, int]:
     """Host y puerto de TWS/IB Gateway según ``.env`` (y el entorno, que manda)."""
@@ -62,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     os.chdir(ROOT)
+    os.environ.update(UTF8_ENV)  # los hijos (motor, API y los backtests que lanza) escriben en UTF-8
     url = f"http://127.0.0.1:{args.puerto}"
     procs: list[subprocess.Popen[bytes]] = []
 
