@@ -101,6 +101,25 @@ abren las notas de ese elemento.
 **Alternativa sin instalar la app:** si en el servidor has hecho `npm run build` en `app/`, abre en cualquier
 navegador `http://100.101.102.103:8765` y la app carga desde ahí (pide el token en Ajustes la primera vez).
 
+## Desde la app (sin tocar archivos)
+
+Alternativa a los pasos 3 y 4: crear el equipo e invitar desde la propia app. **Lo de arriba sigue funcionando igual**
+(`TEAM_USERS` y el token de Ajustes); los usuarios creados desde la app se suman a esos.
+
+1. **El primero crea el equipo.** Abre la app contra el servidor. Si el servidor aún no tiene ningún usuario, en
+   *Equipo > Invitar* (o en la pantalla de acceso, pestaña «Crear equipo») pon el nombre del equipo y tu usuario.
+   Serás el administrador y la app guarda tu token sola.
+2. **Invitar.** En *Equipo > Invitar* pulsa «Generar código» y pásaselo a la otra persona (botón «Copiar»). Vale una
+   sola vez y caduca a las 48 horas. Puedes revocarlo antes.
+3. **Unirse.** La otra persona abre la app, elige «Unirme con código» en la pantalla de acceso, escribe el código y
+   su usuario, y entra. Tras 5 códigos erróneos desde el mismo sitio hay que esperar 15 minutos.
+4. **Quitar a alguien.** *Equipo > Miembros > Quitar acceso*. No puedes quitarte a ti mismo. Los usuarios definidos en
+   el `.env` solo se quitan allí.
+
+Dónde se guarda: `equipo/usuarios.json` e `invitaciones.json` dentro de la carpeta de datos (`AI_TRADER_HOME`, o la
+carpeta del proyecto). Los tokens se guardan solo como hash: si alguien pierde el suyo, se le quita y se le invita
+otra vez. Si el servidor tiene un `API_TOKEN`, hace falta ese token para crear el equipo la primera vez.
+
 ## Si algo falla
 
 | Síntoma | Qué mirar |

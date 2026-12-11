@@ -10,6 +10,7 @@ import { notify } from "./lib/notify";
 import { useSettings, type Settings } from "./lib/settings";
 import type { Status } from "./lib/types";
 import type { Health } from "./lib/typesFuncional";
+import { Acceso } from "./views/Acceso";
 import { Ajustes } from "./views/Ajustes";
 import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
@@ -97,6 +98,11 @@ export function App() {
   useHeartbeat(teamOn, current.label);
   const connected = useConnected(teamOn);
   const openPositions = motor?.positions.length ?? 0;
+
+  // S23b: el servidor pide token y esta app no tiene ninguno → pantalla de acceso (crear equipo / unirse con código)
+  if (!settings.demo && status.error?.kind === "token" && !settings.token.trim()) {
+    return <Acceso onDone={status.refresh} />;
+  }
 
   return (
     <div className="shell">

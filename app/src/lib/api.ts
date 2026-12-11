@@ -20,7 +20,7 @@ export class ApiError extends Error {
 export async function apiRequest<T>(
   settings: Settings,
   path: string,
-  init: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown } = {},
 ): Promise<T> {
   const method = init.method ?? "GET";
   if (settings.demo) return demoRequest<T>(method, path, init.body);
@@ -59,7 +59,7 @@ export async function apiRequest<T>(
 export function useApiClient() {
   const { settings } = useSettings();
   return useCallback(
-    <T>(path: string, init?: { method?: "GET" | "POST" | "PUT"; body?: unknown }) =>
+    <T>(path: string, init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown }) =>
       apiRequest<T>(settings, path, init),
     [settings],
   );

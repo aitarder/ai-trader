@@ -1,10 +1,10 @@
-import type { Activity, Connected, NoteKind, TeamMe, TeamNote } from "./typesEquipo";
+import type { Activity, Connected, Invite, Member, NoteKind, TeamMe, TeamNote } from "./typesEquipo";
 
 // Modo demostración del modo equipo: dos usuarios ficticios y notas que viven solo en memoria.
 
 const ME = "carlos";
 
-const state: { notes: TeamNote[]; seq: number } = { notes: [], seq: 0 };
+const state: { notes: TeamNote[]; seq: number; invites: Invite[] } = { notes: [], seq: 0, invites: [] };
 
 function seed(now: number): void {
   if (state.notes.length > 0) return;
@@ -36,6 +36,36 @@ export function demoEquipoRequest(method: string, url: URL, body: Record<string,
     const me: TeamMe = { usuario: ME, modo_equipo: true, equipo: ["carlos", "sebas"], tipos_nota: ["decision", "backtest", "estrategia", "activo"] };
     return me;
   }
+  if (route === "GET /equipo/estado") return { hay_equipo: true, nombre_equipo: "Carlos y Sebas" };
+  if (route === "GET /equipo/miembros") {
+    const miembros: Member[] = [
+      { usuario: "carlos", origen: "app", desde: new Date(now - 9 * 86_400_000).toISOString() },
+      { usuario: "sebas", origen: "app", desde: new Date(now - 8 * 86_400_000).toISOString() },
+    ];
+    return { nombre_equipo: "Carlos y Sebas", yo: ME, miembros };
+  }
+  if (route === "GET /equipo/invitaciones") return { invitaciones: state.invites };
+  if (route === "POST /equipo/invitaciones") {
+    const codigo = Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, "X");
+    const inv: Invite = {
+      codigo,
+      creada_por: ME,
+      creada: new Date(now).toISOString(),
+      caduca: new Date(now + 48 * 3_600_000).toISOString(),
+      usada_por: null,
+      estado: "activa",
+    };
+    state.invites.unshift(inv);
+    return inv;
+  }
+  const revoke = /^DELETE \/equipo\/invitaciones\/([^/]+)$/.exec(route);
+  if (revoke) {
+    const inv = state.invites.find((i) => i.codigo === revoke[1]);
+    if (!inv) throw new Error("No existe esa invitación");
+    inv.estado = "revocada";
+    return inv;
+  }
+  if (/^DELETE \/equipo\/miembros\//.test(route)) return { ok: true, quitado: route.split("/").pop() };
   if (route === "POST /equipo/latido") return { ok: true, usuario: ME };
   if (route === "GET /equipo/conectados") {
     const rows: Connected[] = [
