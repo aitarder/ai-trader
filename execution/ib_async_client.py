@@ -33,6 +33,7 @@ from execution.ibkr_client import (
     SecType,
     normalize_ib_status,
 )
+from execution.live_quotes import RawTick
 from execution.public_prices import PublicCryptoPrices
 
 _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
@@ -80,6 +81,7 @@ class IbAsyncClient:
         self._min_ticks: dict[str, float] = {}
         self._public = public_prices
         self._sources: dict[str, str] = {}
+        self._streams: dict[str, Any] = {}
 
     # --- Conexión -----------------------------------------------------------------------------------------
 
@@ -273,6 +275,27 @@ class IbAsyncClient:
                 if price is not None and price > 0:
                     return price
         return None
+
+    # --- Precios en directo (S34): una línea de datos por activo, sin cripto ---------------------------------
+
+    def subscribe_quote(self, contract: ContractSpec) -> None:
+        if contract.key in self._streams:
+            return
+        self._streams[contract.key] = self._ib.reqMktData(self._qualified(contract), "", False, False)
+
+    def unsubscribe_quote(self, contract: ContractSpec) -> None:
+        ticker = self._streams.pop(contract.key, None)
+        if ticker is not None:
+            self._ib.cancelMktData(ticker.contract)
+
+    def read_tick(self, contract: ContractSpec) -> RawTick | None:
+        ticker = self._streams.get(contract.key)
+        if ticker is None:
+            return None
+        self._ib.sleep(0)  # procesa los ticks pendientes
+        data_type = getattr(ticker, "marketDataType", None)
+        source = _IB_DATA_TYPES.get(data_type, "ibkr") if isinstance(data_type, int) else "ibkr"
+        return RawTick(_num(ticker.marketPrice()), _num(getattr(ticker, "volume", None)), source)
 
     def min_tick(self, contract: ContractSpec) -> float:
         if contract.key not in self._min_ticks:

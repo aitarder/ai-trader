@@ -247,3 +247,224 @@ class RegimeEventSource:
                 summary=summary,
             )
         ]
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Tipo de mercado: tendencia / lateral / pánico (bloque C30). AMPLIACIÓN: no cambia nada de lo anterior.
+#
+# ``MarketTypeEventSource`` cumple ``EventSource`` y NO opera: devuelve un ``MarketEvent`` de categoría
+# ``"tipo_mercado"`` con la etiqueta en el ``event_id`` (``tipo_mercado:SPY:<etiqueta>:<fecha>``; ``market_type_of`` la
+# extrae) y, en ``summary``, las estrategias que encajan (``STRATEGIES_BY_MARKET_TYPE``). El director puede leerlo para
+# ponderar; aquí no se toca ``portfolio/``. Parámetros PROVISIONALES: sección ``market_type_v1`` de ``config/events``.
+#
+# Reglas (sin estado: la misma ``as_of`` da siempre la misma etiqueta), en este orden:
+# 1. PÁNICO: percentil del VIX en ``rank_window`` >= ``panic_pct`` Y (VIX >= ``spike_ratio`` x la media de las
+#    ``spike_window`` velas previas, O SPY cae >= ``panic_drawdown`` desde su máximo de ``dd_window`` velas).
+# 2. TENDENCIA: eficiencia de Kaufman de SPY en ``er_window`` velas >= ``trend_er``. Dirección del evento: LONG si SPY
+#    cierra sobre su media de ``trend_ma`` velas, SHORT si no.
+# 3. LATERAL: el resto.
+
+MARKET_TYPE_SOURCE_ID = "market_type_v1"
+MARKET_TYPE_CATEGORY = "tipo_mercado"
+TREND = "tendencia"
+RANGE = "lateral"
+PANIC = "panico"
+
+# Qué estrategias del catálogo encajan en cada tipo de mercado (ids de ``strategies/``). Las que no aparecen
+# (seasonality_v1, earnings_v1) no dependen del tipo de mercado.
+STRATEGIES_BY_MARKET_TYPE: Mapping[str, tuple[str, ...]] = {
+    TREND: (
+        "trend_v1",
+        "trend_v2",
+        "momentum_v1",
+        "momentum_v2",
+        "tsmom_v1",
+        "breakout_v1",
+        "multi_timeframe_v1",
+        "sector_strength_v1",
+    ),
+    RANGE: ("mean_reversion_v1", "mean_reversion_v2", "key_levels_v1", "pairs_v1"),
+    PANIC: ("panic_rebound_v1",),
+}
+
+
+def strategies_for_market_type(label: str) -> tuple[str, ...]:
+    """Estrategias que encajan en ``label`` (tendencia, lateral o panico); etiqueta desconocida → error."""
+    if label not in STRATEGIES_BY_MARKET_TYPE:
+        raise ValueError(f"tipo de mercado desconocido: {label!r}")
+    return STRATEGIES_BY_MARKET_TYPE[label]
+
+
+def market_type_of(event: MarketEvent) -> str | None:
+    """Etiqueta (tendencia, lateral, panico) de un evento de tipo de mercado, o ``None`` si no lo es."""
+    if event.category != MARKET_TYPE_CATEGORY:
+        return None
+    parts = event.event_id.split(":")
+    return parts[2] if len(parts) >= 4 and parts[2] in STRATEGIES_BY_MARKET_TYPE else None
+
+
+@dataclass(frozen=True, slots=True)
+class MarketTypeParams:
+    """Parámetros validados de ``market_type_v1`` (ver ``config/events.example.yaml``)."""
+
+    er_window: int
+    trend_er: float
+    trend_ma: int
+    rank_window: int
+    panic_pct: float
+    spike_window: int
+    spike_ratio: float
+    dd_window: int
+    panic_drawdown: float
+    max_staleness_days: float
+    confidence: float
+
+    def __post_init__(self) -> None:
+        for name in ("er_window", "trend_ma", "rank_window", "spike_window", "dd_window"):
+            if getattr(self, name) < 2:
+                raise ValueError(f"{name} debe ser al menos 2")
+        if not 0 < self.trend_er < 1 or not 0 < self.panic_pct <= 1:
+            raise ValueError("trend_er debe estar entre 0 y 1 y panic_pct entre 0 y 1")
+        if self.spike_window >= self.rank_window:
+            raise ValueError("spike_window debe ser menor que rank_window")
+        if self.spike_ratio <= 1 or not 0 < self.panic_drawdown < 1:
+            raise ValueError("spike_ratio debe ser > 1 y panic_drawdown estar entre 0 y 1")
+        if self.max_staleness_days <= 0 or not 0 <= self.confidence <= 1:
+            raise ValueError("max_staleness_days positivo y confidence entre 0 y 1")
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> MarketTypeParams:
+        missing = [f for f in cls.__dataclass_fields__ if f not in raw]
+        if missing:
+            raise ValueError(f"{MARKET_TYPE_SOURCE_ID}: faltan parámetros {', '.join(missing)}")
+        ints = ("er_window", "trend_ma", "rank_window", "spike_window", "dd_window")
+        values: dict[str, Any] = {
+            k: (_integer(raw, k) if k in ints else _number(raw, k)) for k in cls.__dataclass_fields__
+        }
+        return cls(**values)
+
+
+def load_market_type_params() -> MarketTypeParams:
+    """Lee la sección ``market_type_v1`` de ``config/events.yaml`` (o del ejemplo)."""
+    section = load_config("events").get(MARKET_TYPE_SOURCE_ID)
+    if not isinstance(section, Mapping):
+        raise ValueError(f"config/events: falta la sección {MARKET_TYPE_SOURCE_ID}")
+    return MarketTypeParams.from_mapping(section)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketTypeReading:
+    """Resultado de ``classify_market_type``."""
+
+    label: str
+    efficiency: float
+    vix_percentile: float
+    vix_spike: float
+    drawdown: float
+    above_ma: bool
+
+
+def classify_market_type(
+    spy_closes: Sequence[float], vix_closes: Sequence[float], params: MarketTypeParams
+) -> MarketTypeReading | None:
+    """Etiqueta el mercado con los cierres de SPY y del VIX hasta hoy (``None`` si falta historia)."""
+    p = params
+    if len(spy_closes) < max(p.er_window + 1, p.trend_ma, p.dd_window) or len(vix_closes) < p.rank_window:
+        return None
+    tail = spy_closes[-p.er_window - 1 :]
+    path = sum(abs(b - a) for a, b in zip(tail, tail[1:], strict=False))
+    efficiency = 0.0 if path == 0 else abs(tail[-1] - tail[0]) / path
+    window = vix_closes[-p.rank_window :]
+    pct = sum(1 for c in window if c <= vix_closes[-1]) / p.rank_window
+    previous = vix_closes[-p.spike_window - 1 : -1]
+    spike = vix_closes[-1] / fmean(previous)
+    drawdown = 1.0 - spy_closes[-1] / max(spy_closes[-p.dd_window :])
+    above = spy_closes[-1] > fmean(spy_closes[-p.trend_ma :])
+    if pct >= p.panic_pct and (spike >= p.spike_ratio or drawdown >= p.panic_drawdown):
+        label = PANIC
+    elif efficiency >= p.trend_er:
+        label = TREND
+    else:
+        label = RANGE
+    return MarketTypeReading(label, efficiency, pct, spike, drawdown, above)
+
+
+class MarketTypeEventSource:
+    """Evento con el tipo de mercado (tendencia / lateral / pánico) y las estrategias que encajan (``EventSource``)."""
+
+    def __init__(
+        self,
+        reader: BarReader,
+        params: MarketTypeParams | Mapping[str, Any] | None = None,
+        *,
+        fear_params: FearParams | Mapping[str, Any] | None = None,
+        market: Instrument = SPY,
+        vix: Instrument = VIX,
+    ) -> None:
+        if params is None:
+            params = load_market_type_params()
+        elif not isinstance(params, MarketTypeParams):
+            params = MarketTypeParams.from_mapping(params)
+        self._reader = reader
+        self.params = params
+        self.market = market
+        self.vix = vix
+        self._fear = FearEventSource(reader, fear_params, vix)
+
+    def _read(self, instrument: Instrument, as_of: datetime, count: int) -> list[Bar]:
+        bars = list(self._reader.latest(instrument, as_of=as_of, count=count))
+        if any(b.available_at > as_of for b in bars):
+            raise LookAheadError(f"{MARKET_TYPE_SOURCE_ID}: el lector devolvió velas futuras de {instrument.symbol}")
+        bars.sort(key=lambda b: b.timestamp)
+        return bars
+
+    def events(self, *, as_of: datetime) -> Sequence[MarketEvent]:
+        """Tipo de mercado conocido en ``as_of`` (lista con uno) o lista vacía si faltan datos."""
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of debe llevar zona horaria (UTC)")
+        p = self.params
+        spy = self._read(self.market, as_of, max(p.er_window + 1, p.trend_ma, p.dd_window) + 5)
+        fp = self._fear.params
+        vix = [
+            b
+            for b in self._read(self.vix, as_of, p.rank_window + 5)
+            if self._fear.known_at(b) <= as_of and fp.min_plausible_level <= b.close <= fp.max_plausible_level
+        ]
+        if not spy or not vix:
+            return []
+        limit = timedelta(days=p.max_staleness_days)
+        if as_of - spy[-1].timestamp > limit or as_of - vix[-1].timestamp > limit:
+            return []
+        reading = classify_market_type([b.close for b in spy], [b.close for b in vix], p)
+        if reading is None:
+            return []
+        label = reading.label
+        if label == TREND:
+            direction = Direction.LONG if reading.above_ma else Direction.SHORT
+            impact, urgency = reading.efficiency, 0.0
+        elif label == PANIC:
+            direction = Direction.FLAT
+            impact, urgency = reading.vix_percentile, min(1.0, max(0.0, (reading.vix_spike - 1.0) / 0.5))
+        else:
+            direction, impact, urgency = Direction.FLAT, 1.0 - reading.efficiency, 0.0
+        day = _day(spy[-1]).isoformat()
+        fits = ", ".join(STRATEGIES_BY_MARKET_TYPE[label])
+        summary = (
+            f"Mercado {label} al cierre del {day} (eficiencia {reading.efficiency:.2f}, VIX percentil "
+            f"{reading.vix_percentile:.0%}, subida del VIX x{reading.vix_spike:.2f}, "
+            f"caída de SPY {reading.drawdown:.1%}). "
+            f"Encajan: {fits}. Solo informa."
+        )
+        return [
+            MarketEvent(
+                event_id=f"{MARKET_TYPE_CATEGORY}:{self.market.symbol}:{label}:{day}",
+                detected_at=max(spy[-1].available_at, self._fear.known_at(vix[-1])),
+                category=MARKET_TYPE_CATEGORY,
+                instruments=(),
+                impact=min(1.0, max(0.0, impact)),
+                expected_direction=direction,
+                urgency=urgency,
+                confidence=p.confidence,
+                summary=summary,
+            )
+        ]

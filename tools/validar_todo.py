@@ -64,6 +64,8 @@ from risk.costs import CostModel
 from risk.limits import RiskLimits, load_risk_limits
 from strategies.base_strategy import BaseStrategy
 from strategies.breakout import BreakoutStrategy
+from strategies.context import SectorStrengthStrategy
+from strategies.key_levels import KeyLevelsStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
@@ -72,6 +74,7 @@ from strategies.pairs import PairsStrategy
 from strategies.panic_rebound import PanicReboundStrategy
 from strategies.params import resolve_params_by_class
 from strategies.seasonality import SeasonalityStrategy
+from strategies.timeframes import MultiTimeframeStrategy
 from strategies.trend import TrendStrategy
 from strategies.trend_v2 import TrendV2Strategy
 from strategies.tsmom import TimeSeriesMomentumStrategy
@@ -306,7 +309,21 @@ class StrategySpec:
 
 # Parámetros que no son de ventaja (fiabilidad o interruptores): nunca se mueven en la rejilla (I3).
 ALWAYS_EXCLUDED = ("min_universe", "full_universe", "squeeze_mode", "max_staleness_days")
-_INT_SUFFIXES = {"window", "period", "ma", "bars", "lookback", "skip", "days", "memory", "short", "mid", "long"}
+_INT_SUFFIXES = {
+    "window",
+    "period",
+    "ma",
+    "bars",
+    "lookback",
+    "skip",
+    "days",
+    "memory",
+    "short",
+    "mid",
+    "long",
+    "width",
+    "touches",
+}
 _RSI_MIRROR = MirrorGrid("rsi_oversold", "rsi_overbought", ((25.0, 75.0), (35.0, 65.0)))
 _TREND_GRID = GridSpec(
     i3_base={"slow_ma": 100.0, "donchian_window": 50.0},
@@ -364,6 +381,25 @@ def catalog() -> list[StrategySpec]:
             GridSpec(
                 exclude=("enter_pct", "full_pct", "exit_pct")
             ),  # percentiles ligados entre sí (full > enter > exit)
+        ),
+        # C30 (análisis profesional): registradas para validar; APAGADAS (no están en default_strategies) hasta aprobar.
+        StrategySpec(
+            "multi_timeframe_v1",
+            lambda c, p: MultiTimeframeStrategy(p),
+            GridSpec(vary=("fast_ma", "slow_ma", "full_gap"), exclude=("min_frames",)),
+        ),
+        StrategySpec(
+            "key_levels_v1",
+            lambda c, p: KeyLevelsStrategy(p),
+            GridSpec(
+                vary=("lookback", "pivot_width", "cluster_atr", "min_touches", "entry_atr", "stop_atr"),
+                exclude=("full_touches", "volume_bins", "hvn_mult", "confirm_bounce", "atr_period"),
+            ),
+        ),
+        StrategySpec(
+            "sector_strength_v1",
+            lambda c, p: SectorStrengthStrategy(c.reader, c.universe, p, vix=c.vix),
+            GridSpec(vary=("rs_window", "top_fraction", "bottom_fraction", "rs_span")),
         ),
         StrategySpec(
             "earnings_v1",

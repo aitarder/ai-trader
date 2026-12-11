@@ -47,6 +47,21 @@ regime_v1:
   lookback_bars: 260         # sesiones de SPY que se recorren para reconstruir la histéresis
   max_staleness_days: 5      # si la última vela de SPY o VIX es más antigua → sin datos → sin evento
   confidence: 0.5            # fiabilidad del evento (sin calibrar)
+# Tipo de mercado (C30, events/regime.py): tendencia / lateral / pánico a partir de SPY y el VIX. Solo informa; no opera.
+# PROVISIONAL, sin validar. Pánico = VIX en percentil alto Y (subida rápida o SPY cayendo); tendencia = SPY con eficiencia
+# de Kaufman alta; lateral = el resto. Sin estado: la misma as_of da siempre la misma etiqueta.
+market_type_v1:
+  er_window: 40              # velas de SPY para la eficiencia de Kaufman (0 = lateral, 1 = tendencia pura)
+  trend_er: 0.25             # eficiencia por encima = tendencia
+  trend_ma: 50               # media con la que se dice si la tendencia es alcista o bajista
+  rank_window: 252           # velas del VIX para su percentil
+  panic_pct: 0.90            # percentil del VIX por encima = candidato a pánico
+  spike_window: 10           # velas previas del VIX con las que se mide la subida rápida
+  spike_ratio: 1.25          # VIX >= N x la media previa = subida rápida
+  dd_window: 20              # velas en las que se mide la caída de SPY desde su máximo
+  panic_drawdown: 0.05       # caída desde el máximo >= 5 % también confirma el pánico
+  max_staleness_days: 5      # última vela de SPY o VIX más antigua que esto → sin evento
+  confidence: 0.5            # fiabilidad del evento (sin calibrar)
 # Put/call de Cboe como CONFIRMACIÓN de miedo, con peso bajo (bloque C14, events/put_call.py). PROVISIONAL.
 # Hay evento si la media de smoothing_days días está por encima de su percentil high_percentile de las
 # percentile_window medias anteriores (sin mirar al futuro). Dato de la sesión D conocido desde las 00:00 UTC de D+1.
@@ -83,3 +98,32 @@ news_v1:
   store_path: var/news/news.sqlite   # var/ no se sube al repo
   anthropic_key_env: ANTHROPIC_API_KEY
   finnhub_key_env: FINNHUB_API_KEY
+
+# Noticias en directo, calendario y informes (bloque C29, events/live/). PROVISIONAL: los decide Carlos con Sebastián.
+# Las claves NUNCA van aquí (FINNHUB_API_KEY y ANTHROPIC_API_KEY se leen del entorno; ver news_v1 y earnings_v1).
+live_v1:
+  poll_minutes: 5               # cada cuántos minutos se piden noticias (Finnhub gratis: 60 llamadas/min en total)
+  important_min_importance: 0.6 # importancia (0..1) a partir de la cual una noticia es "importante" (la usa S34)
+  important_max_age_minutes: 120  # una noticia importante deja de disparar decisiones pasado este tiempo
+  rules_confidence: 0.4         # fiabilidad de las reglas simples (sin calibrar; Haiku, si se activa, usa la suya)
+  # Calendario: regla "no abrir operaciones X horas antes del evento y bajar riesgo ese día".
+  calendar:
+    min_importance: 0.5          # eventos con menos importancia no cuentan
+    no_open_hours_before: 2.0    # PROVISIONAL: sin aperturas nuevas desde 2 h antes del evento
+    no_open_minutes_after: 30    # ... y hasta 30 min después (la reacción inicial es la más caótica)
+    risk_multiplier_event_day: 0.5   # el día del evento el riesgo por operación se multiplica por esto (0..1]
+    earnings_lookahead_days: 14  # resultados de empresas: solo se consultan los próximos N días
+    macro_applies_to_crypto: false   # decisión #34: sin cripto por ahora
+    # Datos macro (Finnhub gratis NO da calendario económico: va aquí a mano con el calendario oficial de la Fed/BLS).
+    # Formato: {name, at (UTC, ISO 8601 con Z), importance (0..1)}. Las fechas de ejemplo NO son oficiales: rellenar.
+    macro_events: []
+    #  - {name: "IPC EE. UU. (BLS)", at: "2027-01-13T13:30:00Z", importance: 0.8}
+    #  - {name: "Empleo EE. UU. (nóminas no agrícolas)", at: "2027-01-08T13:30:00Z", importance: 0.8}
+    #  - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-01-27T19:00:00Z", importance: 1.0}
+  # Informes con Claude (solo explican, nunca deciden). Sin ANTHROPIC_API_KEY se escribe texto plano.
+  briefing:
+    model_id: claude-haiku-5-5
+    max_tokens: 600
+    open_report_minutes_before_open: 30   # informe de apertura: 30 min antes de las 09:30 de Nueva York
+    close_report_minutes_after_close: 15  # informe de cierre: 15 min después de las 16:00 de Nueva York
+    max_news: 8                  # noticias importantes incluidas en cada informe
