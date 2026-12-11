@@ -2,19 +2,23 @@ import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { NotesPanel } from "../components/Nota";
 import { Avatar } from "../components/Presence";
-import { Card, Empty, ErrorState, Segmented } from "../components/ui";
-import { useResource } from "../lib/api";
+import { Card, Empty, ErrorState, Segmented, useToast } from "../components/ui";
+import { ApiError, useApiClient, useResource } from "../lib/api";
 import { useConnected, useTeamMe } from "../lib/equipo";
 import { ago, dateTime } from "../lib/format";
 import {
   ACTION_LABEL,
   NOTE_KIND_LABEL,
   activityDetail,
+  showCode,
   type Activity,
+  type Invite,
+  type Member,
   type NoteKind,
 } from "../lib/typesEquipo";
+import { CreateForm } from "./Acceso";
 
-type Tab = "actividad" | "notas";
+type Tab = "actividad" | "notas" | "invitar" | "miembros";
 
 /** Pantalla «Equipo»: quién está conectado, qué ha hecho cada uno y las notas compartidas. */
 export function Equipo() {
@@ -75,10 +79,15 @@ export function Equipo() {
           options={[
             { value: "actividad", label: "Actividad" },
             { value: "notas", label: "Notas" },
+            { value: "invitar", label: "Invitar" },
+            { value: "miembros", label: "Miembros" },
           ]}
         />
       </div>
-      {tab === "actividad" ? <ActivityList team={me.data.equipo} /> : <Notes />}
+      {tab === "actividad" ? <ActivityList team={me.data.equipo} /> : null}
+      {tab === "notas" ? <Notes /> : null}
+      {tab === "invitar" ? <Invites teamOn={me.data.modo_equipo} onCreated={me.refresh} /> : null}
+      {tab === "miembros" ? <Members teamOn={me.data.modo_equipo} /> : null}
     </>
   );
 }
@@ -165,6 +174,143 @@ function Notes() {
       }
     >
       <NotesPanel kind={null} refId={null} filterKind={kind} archived={archived} showLink />
+    </Card>
+  );
+}
+
+/** S23b: códigos de invitación de un solo uso (caducan a las 48 h). Si aún no hay equipo, aquí se crea. */
+function Invites({ teamOn, onCreated }: { teamOn: boolean; onCreated: () => void }) {
+  const api = useApiClient();
+  const toast = useToast();
+  const list = useResource<{ invitaciones: Invite[] }>(teamOn ? "/equipo/invitaciones" : null, 30_000);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const rows = list.data?.invitaciones ?? [];
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      list.refresh();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast("Código copiado");
+    } catch {
+      toast(`Cópialo a mano: ${code}`);
+    }
+  };
+
+  if (!teamOn) {
+    return (
+      <Card title="Crear el equipo" subtitle="Aún no hay equipo en este servidor. Tú serás el administrador y luego podrás invitar a los demás.">
+        <CreateForm onDone={onCreated} />
+      </Card>
+    );
+  }
+  return (
+    <Card
+      title="Invitar"
+      subtitle="Genera un código y pásaselo a quien quieras. Vale una sola vez y caduca a las 48 horas."
+      actions={
+        <button className="btn primary small" disabled={busy} onClick={() => act(() => api("/equipo/invitaciones", { method: "POST" }))}>
+          Generar código
+        </button>
+      }
+      flush
+    >
+      {error ? <p className="muted" role="alert" style={{ padding: "0 20px" }}>{error}</p> : null}
+      {list.error && !list.data ? (
+        <ErrorState error={list.error} onRetry={list.refresh} />
+      ) : rows.length === 0 ? (
+        <Empty icon="equipo" title="Sin invitaciones">Pulsa «Generar código» para invitar a alguien.</Empty>
+      ) : (
+        <div className="list">
+          {rows.map((i) => (
+            <div key={i.codigo} style={{ display: "flex", gap: 12, alignItems: "center", padding: "10px 20px", borderTop: "1px solid var(--hairline)" }}>
+              <strong className="mono" style={{ fontSize: 16, letterSpacing: 1 }}>{showCode(i.codigo)}</strong>
+              <div style={{ flex: 1, minWidth: 0 }} className="muted">
+                {i.estado === "activa" ? `Caduca ${dateTime(i.caduca)}` : null}
+                {i.estado === "usada" ? `Usada por ${i.usada_por ?? "alguien"}` : null}
+                {i.estado === "caducada" ? "Caducada" : null}
+                {i.estado === "revocada" ? "Revocada" : null}
+                <span style={{ fontSize: 12.5 }}> · creada por {i.creada_por}</span>
+              </div>
+              {i.estado === "activa" ? (
+                <>
+                  <button className="btn small" onClick={() => copy(i.codigo)}>Copiar</button>
+                  <button
+                    className="btn small ghost"
+                    disabled={busy}
+                    onClick={() => act(() => api(`/equipo/invitaciones/${encodeURIComponent(i.codigo)}`, { method: "DELETE" }))}
+                  >
+                    Revocar
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** S23b: quién tiene acceso. Quitar a alguien le corta el acceso al momento (no puedes quitarte a ti mismo). */
+function Members({ teamOn }: { teamOn: boolean }) {
+  const api = useApiClient();
+  const list = useResource<{ nombre_equipo: string | null; yo: string; miembros: Member[] }>(teamOn ? "/equipo/miembros" : null, 30_000);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!teamOn) {
+    return (
+      <Card title="Miembros">
+        <Empty icon="equipo" title="Aún no hay equipo">Créalo en la sección «Invitar».</Empty>
+      </Card>
+    );
+  }
+  const remove = async (name: string) => {
+    if (!window.confirm(`¿Quitar el acceso a ${name}? Dejará de poder entrar con su token.`)) return;
+    setError(null);
+    try {
+      await api(`/equipo/miembros/${encodeURIComponent(name)}`, { method: "DELETE" });
+      list.refresh();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+  const rows = list.data?.miembros ?? [];
+  return (
+    <Card title="Miembros" subtitle={list.data?.nombre_equipo ? `Equipo «${list.data.nombre_equipo}»` : undefined} flush>
+      {error ? <p className="muted" role="alert" style={{ padding: "0 20px" }}>{error}</p> : null}
+      {list.error && !list.data ? (
+        <ErrorState error={list.error} onRetry={list.refresh} />
+      ) : (
+        <div className="list">
+          {rows.map((m) => (
+            <div key={m.usuario} style={{ display: "flex", gap: 12, alignItems: "center", padding: "10px 20px", borderTop: "1px solid var(--hairline)" }}>
+              <Avatar name={m.usuario} />
+              <div style={{ flex: 1 }}>
+                <strong>{m.usuario}</strong>
+                {m.usuario === list.data?.yo ? <span className="muted"> (tú)</span> : null}
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {m.origen === "configuracion" ? "Definido en el .env del servidor" : m.desde ? `Se unió ${dateTime(m.desde)}` : "Creado desde la app"}
+                </div>
+              </div>
+              {m.usuario !== list.data?.yo && m.origen === "app" ? (
+                <button className="btn small ghost" onClick={() => remove(m.usuario)}>Quitar acceso</button>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   );
 }

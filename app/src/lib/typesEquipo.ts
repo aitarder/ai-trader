@@ -83,3 +83,35 @@ export function activityDetail(a: Activity): string {
 export function initials(name: string): string {
   return name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
 }
+
+// S23b: crear el equipo e invitar desde la app.
+
+export interface TeamState {
+  hay_equipo: boolean;
+  nombre_equipo: string | null;
+}
+
+export interface TeamJoined {
+  token: string;
+  usuario: string;
+}
+
+export interface Invite {
+  codigo: string;
+  creada_por: string;
+  creada: string;
+  caduca: string;
+  usada_por: string | null;
+  estado: "activa" | "usada" | "caducada" | "revocada";
+}
+
+export interface Member {
+  usuario: string;
+  origen: "app" | "configuracion";
+  desde: string | null;
+}
+
+/** «K7MQ4XPD» → «K7MQ-4XPD» (solo para leerlo mejor; el servidor acepta con o sin guion). */
+export function showCode(code: string): string {
+  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+}

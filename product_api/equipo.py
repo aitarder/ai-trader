@@ -12,9 +12,12 @@ La lógica está aquí y se prueba sin FastAPI; las rutas (``/equipo/...``) est�
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import os
 import re
+import secrets
 import threading
 import uuid
 from collections.abc import Mapping
@@ -185,12 +188,32 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 class TeamService:
     """Presencia (memoria), actividad y notas (JSONL en ``directory``). Seguro entre hilos."""
 
-    def __init__(self, directory: Path, *, enabled: bool, users: tuple[TeamUser, ...] = ()) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        enabled: bool,
+        users: tuple[TeamUser, ...] = (),
+        store: TeamStore | None = None,
+    ) -> None:
         self.directory = directory
-        self.enabled = enabled  # modo equipo configurado: solo entonces se apunta la actividad
+        self._enabled = enabled
         self.users = users
+        self.store = store  # S23b: usuarios creados desde la app (se suman a ``users``)
         self._lock = threading.Lock()
         self._seen: dict[str, tuple[datetime, str | None]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        """Modo equipo activo: configurado en el .env/YAML o con usuarios creados desde la app."""
+        return self._enabled or (self.store is not None and self.store.has_stored_users())
+
+    @property
+    def names(self) -> list[str]:
+        """Todos los miembros: los de configuración y los creados desde la app."""
+        if self.store is None:
+            return [u.name for u in self.users]
+        return [m["usuario"] for m in self.store.members()]
 
     @property
     def activity_path(self) -> Path:
@@ -362,3 +385,272 @@ class TeamService:
             self.notes_path, {"op": "archivar", "id": nid, "at": (now or _now()).isoformat(), "archivada": archived}
         )
         return self._fold_notes()[nid]
+
+
+# --- equipo creado desde la app (S23b) -------------------------------------------------------------------------
+#
+# Todo lo de arriba sigue igual (TEAM_USERS, config/equipo.yaml, API_TOKEN). Esto SE SUMA: usuarios guardados en
+# ``<AI_TRADER_HOME>/equipo/usuarios.json`` (el token solo como hash sha256 + sal) e invitaciones de un solo uso en
+# ``<AI_TRADER_HOME>/equipo/invitaciones.json``.
+
+INVITE_HOURS = 48
+INVITE_CODE_LENGTH = 8
+INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # sin 0/O/1/I/L: se lee y se dicta sin confusiones
+MAX_FAILED_JOINS = 5
+JOIN_WINDOW_MINUTES = 15
+TEAM_NAME_MAX = 60
+
+
+def _hash_token(token: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}:{token}".encode()).hexdigest()
+
+
+def normalize_code(code: str) -> str:
+    """``" k7mq-4xpd "`` → ``"K7MQ4XPD"`` (se admiten espacios y guiones al escribirlo)."""
+    return re.sub(r"[\s-]", "", code).upper()
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(dict(data), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class TeamStore:
+    """Usuarios e invitaciones guardados en disco (``directory`` = ``<AI_TRADER_HOME>/equipo``). Seguro entre hilos."""
+
+    def __init__(self, directory: Path, *, static_users: tuple[TeamUser, ...] = ()) -> None:
+        self.directory = directory
+        self.static_users = static_users  # los de TEAM_USERS / config: cuentan para «ya hay equipo»
+        self._lock = threading.RLock()
+        self._failed: dict[str, list[datetime]] = {}
+
+    @property
+    def users_path(self) -> Path:
+        return self.directory / "usuarios.json"
+
+    @property
+    def invites_path(self) -> Path:
+        return self.directory / "invitaciones.json"
+
+    # lectura
+
+    def _users(self) -> list[dict[str, Any]]:
+        raw = _read_json(self.users_path).get("usuarios")
+        return [u for u in raw if isinstance(u, dict)] if isinstance(raw, list) else []
+
+    def team_name(self) -> str | None:
+        name = _read_json(self.users_path).get("nombre_equipo")
+        return str(name) if name else None
+
+    def stored_names(self) -> list[str]:
+        return [str(u.get("nombre")) for u in self._users()]
+
+    def has_stored_users(self) -> bool:
+        return bool(self._users())
+
+    def has_team(self) -> bool:
+        return bool(self.static_users) or self.has_stored_users()
+
+    def members(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = [
+            {"usuario": u.name, "origen": "configuracion", "desde": None} for u in self.static_users
+        ]
+        known = {r["usuario"] for r in rows}
+        rows += [
+            {"usuario": str(u.get("nombre")), "origen": "app", "desde": u.get("creado")}
+            for u in self._users()
+            if str(u.get("nombre")) not in known
+        ]
+        return rows
+
+    def identify(self, token: str) -> str | None:
+        """Nombre del usuario guardado cuyo token es ``token``; ``None`` si ninguno."""
+        if not token:
+            return None
+        found: str | None = None
+        for u in self._users():  # sin cortar al primero: el tiempo no delata nada
+            if _same(_hash_token(token, str(u.get("sal", ""))), str(u.get("hash", ""))):
+                found = str(u.get("nombre"))
+        return found
+
+    # escritura de usuarios
+
+    def _add_user(self, name: str, now: datetime) -> str:
+        """Añade ``name`` con un token nuevo (se devuelve una sola vez). Llamar con el candado tomado."""
+        data = _read_json(self.users_path)
+        users = [u for u in data.get("usuarios", []) if isinstance(u, dict)]
+        token = secrets.token_urlsafe(24)
+        salt = secrets.token_hex(8)
+        users.append({"nombre": name, "sal": salt, "hash": _hash_token(token, salt), "creado": now.isoformat()})
+        data["usuarios"] = users
+        _write_json(self.users_path, data)
+        return token
+
+    def _valid_name(self, name: str) -> str:
+        name = name.strip().lower()
+        if not NAME_RE.match(name):
+            raise TeamProblemError(422, "el usuario solo puede tener letras minúsculas, números, - y _ (máximo 32)")
+        if name in {m["usuario"] for m in self.members()} or name in (ADMIN_USER, LOCAL_USER):
+            raise TeamProblemError(409, f"el usuario «{name}» ya existe: elige otro nombre")
+        return name
+
+    def create_team(self, team_name: str, user: str, now: datetime | None = None) -> dict[str, str]:
+        """Primer usuario (administrador). Solo si todavía no hay ningún usuario, ni de configuración ni guardado."""
+        team_name = team_name.strip()
+        if not 0 < len(team_name) <= TEAM_NAME_MAX:
+            raise TeamProblemError(422, f"el nombre del equipo debe tener entre 1 y {TEAM_NAME_MAX} caracteres")
+        with self._lock:
+            if self.has_team():
+                raise TeamProblemError(409, "ya hay un equipo creado: pide un código de invitación para unirte")
+            name = self._valid_name(user)
+            data = _read_json(self.users_path)
+            data["nombre_equipo"] = team_name
+            _write_json(self.users_path, data)
+            token = self._add_user(name, now or _now())
+        return {"token": token, "usuario": name}
+
+    # invitaciones
+
+    def _invites(self) -> list[dict[str, Any]]:
+        raw = _read_json(self.invites_path).get("invitaciones")
+        return [i for i in raw if isinstance(i, dict)] if isinstance(raw, list) else []
+
+    def _save_invites(self, rows: list[dict[str, Any]]) -> None:
+        _write_json(self.invites_path, {"invitaciones": rows})
+
+    @staticmethod
+    def _state(inv: Mapping[str, Any], now: datetime) -> str:
+        if inv.get("usada_por"):
+            return "usada"
+        if inv.get("revocada"):
+            return "revocada"
+        if str(inv.get("caduca", "")) <= now.isoformat():
+            return "caducada"
+        return "activa"
+
+    def create_invite(self, by: str, now: datetime | None = None) -> dict[str, Any]:
+        at = now or _now()
+        with self._lock:
+            rows = self._invites()
+            taken = {str(i.get("codigo")) for i in rows}
+            code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_CODE_LENGTH))
+            while code in taken:
+                code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_CODE_LENGTH))
+            inv = {
+                "codigo": code,
+                "creada_por": by,
+                "creada": at.isoformat(),
+                "caduca": (at + timedelta(hours=INVITE_HOURS)).isoformat(),
+                "usada_por": None,
+                "revocada": False,
+            }
+            self._save_invites([*rows, inv])
+        return {**inv, "estado": "activa"}
+
+    def list_invites(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        at = now or _now()
+        with self._lock:
+            rows = [{**i, "estado": self._state(i, at)} for i in self._invites()]
+        rows.sort(key=lambda r: str(r.get("creada", "")), reverse=True)
+        return rows
+
+    def revoke_invite(self, code: str, now: datetime | None = None) -> dict[str, Any]:
+        at = now or _now()
+        code = normalize_code(code)
+        with self._lock:
+            rows = self._invites()
+            for inv in rows:
+                if inv.get("codigo") == code:
+                    if self._state(inv, at) == "usada":
+                        raise TeamProblemError(400, "ese código ya se usó: no hay nada que revocar")
+                    inv["revocada"] = True
+                    self._save_invites(rows)
+                    return {**inv, "estado": "revocada"}
+        raise TeamProblemError(404, "no existe esa invitación")
+
+    # unirse (sin autenticación): con límite de intentos fallidos por IP
+
+    def _blocked(self, ip: str, now: datetime) -> bool:
+        limit = now - timedelta(minutes=JOIN_WINDOW_MINUTES)
+        recent = [t for t in self._failed.get(ip, []) if t > limit]
+        self._failed[ip] = recent
+        return len(recent) >= MAX_FAILED_JOINS
+
+    def join(self, code: str, user: str, ip: str, now: datetime | None = None) -> dict[str, str]:
+        at = now or _now()
+        with self._lock:
+            if self._blocked(ip, at):
+                raise TeamProblemError(
+                    429, f"demasiados intentos fallidos: espera {JOIN_WINDOW_MINUTES} minutos antes de probar otra vez"
+                )
+            try:
+                return self._join(normalize_code(code), user, at)
+            except TeamProblemError as p:
+                if p.status == 400:  # solo cuenta el código malo, no un nombre repetido
+                    self._failed.setdefault(ip, []).append(at)
+                raise
+
+    def _join(self, code: str, user: str, at: datetime) -> dict[str, str]:
+        rows = self._invites()
+        inv = next((i for i in rows if _same(str(i.get("codigo", "")), code)), None)
+        if inv is None:
+            raise TeamProblemError(400, "ese código no existe: revisa que lo has copiado entero")
+        state = self._state(inv, at)
+        if state == "usada":
+            raise TeamProblemError(400, "ese código ya se ha usado: pide uno nuevo")
+        if state == "caducada":
+            raise TeamProblemError(400, f"ese código ha caducado (valen {INVITE_HOURS} horas): pide uno nuevo")
+        if state == "revocada":
+            raise TeamProblemError(400, "ese código se ha cancelado: pide uno nuevo")
+        name = self._valid_name(user)
+        token = self._add_user(name, at)
+        inv["usada_por"] = name
+        inv["usada"] = at.isoformat()
+        self._save_invites(rows)
+        return {"token": token, "usuario": name}
+
+    # miembros
+
+    def remove_member(self, actor: str, name: str) -> dict[str, Any]:
+        name = name.strip().lower()
+        if name == actor:
+            raise TeamProblemError(400, "no puedes quitarte a ti mismo")
+        with self._lock:
+            if name in {u.name for u in self.static_users}:
+                raise TeamProblemError(400, f"«{name}» está definido en el .env o en config/equipo.yaml: quítalo allí")
+            data = _read_json(self.users_path)
+            users = [u for u in data.get("usuarios", []) if isinstance(u, dict)]
+            kept = [u for u in users if u.get("nombre") != name]
+            if len(kept) == len(users):
+                raise TeamProblemError(404, f"no existe el miembro «{name}»")
+            data["usuarios"] = kept
+            _write_json(self.users_path, data)
+        return {"ok": True, "quitado": name}
+
+
+def identify_with_store(
+    header: str | None, *, users: tuple[TeamUser, ...], store: TeamStore | None, api_token: str | None
+) -> str | None:
+    """Como ``identify`` pero sumando los usuarios guardados desde la app. Sin ninguno guardado, es ``identify``."""
+    if store is None or not store.has_stored_users():
+        return identify(header, users=users, api_token=api_token)
+    sent = header[len("Bearer ") :] if header and header.startswith("Bearer ") else ""
+    for user in users:
+        if sent and _same(sent, user.token):
+            return user.name
+    stored = store.identify(sent)
+    if stored is not None:
+        return stored
+    if api_token and sent and _same(sent, api_token):
+        return ADMIN_USER
+    return None
