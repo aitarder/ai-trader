@@ -72,3 +72,18 @@ live_analysis:
   news_min_importance: 0.7    # noticia importante (C29): importancia mínima 0..1
   news_max_age_minutes: 30    # ignora noticias más viejas que esto
   cooldown_minutes: 30        # tras un disparo, ese activo no vuelve a disparar en este tiempo
+
+# Bloque S36: lo profesional conectado al motor en vivo. Todo APAGADO por defecto (apagado, el motor es el de S34).
+#  - calendar: antes de ABRIR una posición se consulta el calendario de C29 (events.live.EventCalendar): sin entradas
+#    nuevas desde unas horas antes de un evento macro o de resultados (motivo en el diario) y, ese día, menos riesgo por
+#    operación. No toca las salidas ni los stops. Los eventos macro se escriben a mano en config/events (live_v1).
+#  - news: las noticias importantes de C29 (Finnhub + clasificador, clave FINNHUB_API_KEY; con ANTHROPIC_API_KEY las
+#    clasifica Claude, si no, reglas) son el disparador "noticia" de live_analysis. Solo tiene efecto con
+#    live_analysis.enabled: true. Una noticia de todo el mercado solo dispara los símbolos de market_wide_symbols.
+#  - briefings: informe antes de la apertura y tras el cierre (Claude si hay clave; si no, texto plano), guardado en
+#    engine_state/informes/ (ultimo_apertura.txt, ultimo_cierre.txt) y apuntado en el diario. Solo explica.
+live_pro:
+  calendar: false
+  news: false
+  briefings: false
+  market_wide_symbols: []     # p. ej. [SPY, QQQ]: activos que dispara una noticia macro/geopolítica sin tickers

@@ -59,7 +59,8 @@ from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
-from engine.live_analysis import LiveAnalysis, LiveAnalysisConfig, Trigger
+from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
+from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
@@ -102,6 +103,7 @@ class LiveConfig:
     lock_path: Path = field(default=Path("engine_state/live.lock"))
     store_path: Path | None = None  # almacén de velas propio (S24); None = el de config/data
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
+    pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -150,6 +152,7 @@ class LiveConfig:
             lock_path=Path(str(data.get("lock_path") or "engine_state/live.lock")),
             store_path=Path(str(data["store_path"])) if data.get("store_path") else None,
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
+            pro=LiveProConfig.from_dict(data.get("live_pro")),
         )
 
     @classmethod
@@ -344,6 +347,7 @@ class LiveSession:
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
+    briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -402,6 +406,11 @@ class LiveSession:
             for trigger in triggers:
                 self._run_trigger(trigger, now)
         return triggers
+
+    def report(self, now: datetime) -> str | None:
+        """S36: lanza el informe de apertura o de cierre si toca (ver ``engine.live_pro.BriefingRunner``). No lanza."""
+        require_utc("now", now)
+        return self.briefing.tick(now) if self.briefing is not None else None
 
     def _run_trigger(self, trigger: Trigger, now: datetime) -> None:
         assert self.analysis is not None
@@ -482,12 +491,21 @@ def build_session(
         allocated_capital=allocated,
         mode=MODE,
         config=engine_config,
-        event_sources=event_sources,
+        event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
     )
     state_dir = engine_config.state_path.parent if engine_config.state_path is not None else None
     return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
+
+
+def _market_type_sources(params: Any, reader: BarReader) -> tuple[EventSource, ...]:
+    """S36: con ``market_type.enabled`` (config/portfolio), el tipo de mercado de C30 llega al director."""
+    if not params.market_type.enabled:
+        return ()
+    from events.regime import MarketTypeEventSource
+
+    return (MarketTypeEventSource(reader),)
 
 
 def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
@@ -540,7 +558,11 @@ def _wait(
 
 
 def _build_analysis(
-    client: Any, config: LiveConfig, settings: IbkrSettings, journal: EngineJournal
+    client: Any,
+    config: LiveConfig,
+    settings: IbkrSettings,
+    journal: EngineJournal,
+    news: ImportantNewsSource | None = None,
 ) -> LiveAnalysis | None:
     """S34: precios en directo de IBKR (sin cripto, máx. ``max_lines``). Sin soporte en el cliente → None."""
     from execution.live_quotes import IbkrQuoteFeed
@@ -559,7 +581,7 @@ def _build_analysis(
         journal.record_note(
             Note(now, f"análisis en directo: sin línea para {skipped} (cripto, no operable o tope)"), MODE
         )
-    return LiveAnalysis(config.analysis, feed)  # news: la conectará C29 (events/) cuando esté en main
+    return LiveAnalysis(config.analysis, feed, news)  # news: noticias de C29 (S36, ``engine.live_pro``) o ninguna
 
 
 def _analysis_tick(
@@ -581,6 +603,18 @@ def _safe_analyze(session: LiveSession, now: datetime) -> None:
         pass  # el paso normal tiene el candado: el siguiente ciclo lo intenta
     except Exception as exc:
         print(f"Error en el análisis en directo: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def _safe_report(session: LiveSession, now: datetime) -> None:
+    report = getattr(session, "report", None)
+    if report is None:
+        return
+    try:
+        kind = report(now)
+        if kind is not None:
+            print(f"{now.isoformat(timespec='minutes')}: informe de {kind} guardado", flush=True)
+    except Exception as exc:  # un informe nunca debe parar el motor
+        print(f"Error en el informe: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _load_ml_model() -> WeightModel | None:
@@ -662,8 +696,22 @@ def main(
             capital=args.capital,
             ml_model=_load_ml_model(),
         )
+        news: ImportantNewsSource | None = None
+        if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
+            parts = build_pro(
+                config.pro,
+                universe=config.universe,
+                journal=journal,
+                mode=MODE,
+                state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
+                analysis_enabled=config.analysis.enabled,
+            )
+            if parts.calendar is not None and config.pro.calendar:
+                session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
+            session.briefing = parts.briefing
+            news = parts.news
         if config.analysis.enabled:
-            session.analysis = _build_analysis(client, config, settings, session.journal)
+            session.analysis = _build_analysis(client, config, settings, session.journal, news)
     except (ValueError, OSError) as exc:
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
@@ -693,6 +741,8 @@ def main(
         while True:
             beat()
             now = clock()
+            if args.bucle:
+                _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)
             if (
                 args.bucle
                 and not session.has_commands()

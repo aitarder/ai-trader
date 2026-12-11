@@ -8,6 +8,7 @@
 - Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
 - Última vela evaluada de cada activo (para no volver a decidir sobre la misma vela tras reiniciar).
 - Último ``now`` (el reloj nunca retrocede).
+- S36: libro de operaciones cerradas (presupuesto diario del director) y contador del techo diario de ``risk/``.
 
 Se guarda en JSON con escritura atómica (archivo temporal + renombrado).
 """
@@ -108,6 +109,10 @@ class EngineState:
     known_positions: dict[Instrument, tuple[float, float]] = field(default_factory=dict)
     action_blocked: dict[Instrument, str] = field(default_factory=dict)  # activo → día UTC (AAAA-MM-DD)
     delisted: dict[Instrument, datetime] = field(default_factory=dict)  # deslistados ya liquidados (S13)
+    # S36: operaciones cerradas netas de costes (para el presupuesto diario del director) y contador del techo diario de
+    # entradas de risk/ (``DailyEntryLimit.to_dict``). Vacíos = estado guardado por una versión anterior.
+    ledger: dict[str, Any] = field(default_factory=dict)
+    entry_limit: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,6 +144,8 @@ class EngineState:
             ],
             "action_blocked": [{"instrument": instrument_to_dict(i), "day": d} for i, d in self.action_blocked.items()],
             "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
+            "ledger": self.ledger,
+            "entry_limit": self.entry_limit,
         }
 
     @classmethod
@@ -172,6 +179,8 @@ class EngineState:
                 instrument_from_dict(e["instrument"]): str(e["day"]) for e in data.get("action_blocked", [])
             },
             delisted={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data.get("delisted", [])},
+            ledger=dict(data.get("ledger") or {}),
+            entry_limit=dict(data.get("entry_limit") or {}),
         )
 
 
