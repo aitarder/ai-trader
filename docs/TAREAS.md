@@ -56,6 +56,15 @@ construye pero queda **apagado** hasta que los dos lo activen tras validación y
 | --- | --- | --- | --- | --- |
 | S33 | Sebastián | Modo dinero real | `feat/modo-real` | Interruptor «Dinero real» con **confirmación de los dos**, tope de capital y pérdida máxima, solo estrategias aprobadas, escalado gradual, «parar todo» siempre visible. Se entrega **apagado**: la cuenta real sigue bloqueada hasta que los dos lo activen |
 
+### Fase 3b · Analizar como un trader profesional, sin parar (pedido de Carlos, 11 dic)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| S34 | Sebastián | Análisis en directo y disparadores | `feat/analisis-directo` | Precios en directo de IBKR (gratis) para el universo; además de la decisión de cada vela, **disparadores** entre velas (salto brusco, volumen anormal, noticia importante de C29) que piden una decisión extra. Sin cripto por ahora (decisión #34) |
+| C29 | Carlos | Noticias en directo y calendario | `feat/noticias-directo` | Noticias de Finnhub casi en tiempo real, clasificadas por importancia y sentido por activo (sin mirar el futuro); calendario de datos macro y resultados: no abrir justo antes y bajar riesgo esos días. Informe con Claude antes de la apertura y al cierre (solo explica). Amplía `events/` sin duplicar `earnings.py` ni `regime.py` |
+| C30 | Carlos | Análisis profesional | `feat/analisis-pro` | Varios plazos a la vez (semana, día, hora), tipo de mercado (tendencia, lateral, pánico) para elegir estrategias, niveles clave (soportes, resistencias, volumen), contexto (VIX, dólar, tipos) y fuerza relativa por sectores. Como estrategias o datos nuevos; cada una pasa validación |
+| S35 | Sebastián | Director con tope diario y gestión profesional | `feat/director-gestion-pro` | **Máximo de operaciones al día decidido y medido por el director** (según la ventaja neta de costes que va midiendo) con un techo fijo en `risk/` que nunca se pasa; plan por operación con entrada, stop y objetivo y **beneficio esperado ≥ 2 veces el riesgo**; tamaño según volatilidad, salidas parciales, evitar la apertura; **riesgo por operación 2 %** (decisión #35) revisando que cuadre con los demás límites |
+
 **Decisiones que necesita la Versión 2:** capital y pérdida máxima para el real; cortos sí/no; umbrales de aprobado;
 futuros (paquete de datos) sí/no; firma de pago sí/no; cómo funcionan los modos semiautomático y automático.
 
