@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
+serde_json = "1"  # S25: lo usa generate_context con el plugin updater
 tauri-plugin-shell = "2"  # S22: arrancar el servidor local (sidecar) desde Rust
 
 # S25: actualizaciones firmadas (solo escritorio). Se activa solo si `plugins.updater.pubkey` de tauri.conf.json no está vacía.
