@@ -90,6 +90,8 @@ from product_api import (
     aprendizaje,
     conexiones,
     conexiones_routes,
+    config_bot,
+    config_bot_routes,
     dinero_real,
     equipo,
     equipo_routes,
@@ -147,6 +149,12 @@ class ApiSettings:
         journal = Path(str(engine.get("journal_path") or "engine_state/journal.jsonl"))
         state = Path(str(engine.get("state_path") or "engine_state/engine_state.json")).parent
         env = read_dotenv(root / ".env")
+        # S40: API_TOKEN y NTFY_TEMA también pueden venir del llavero (puestos desde la app); el .env manda
+        for name in ("API_TOKEN", "NTFY_TEMA"):
+            if not env.get(name):
+                stored = conexiones.ConexionesService(project_root()).stored(name)
+                if stored:
+                    env[name] = stored
         token = env.get("API_TOKEN") or None
         team = equipo.merge_users(
             equipo.parse_team_users(env.get("TEAM_USERS")), equipo.users_from_config(_team_config(), env)
@@ -514,6 +522,7 @@ def create_app(
     lab_config: LabConfig | None = None,
     validation_runner: ValidationRunner | None = None,
     conexiones_service: conexiones.ConexionesService | None = None,
+    config_bot_service: config_bot.ConfigBotService | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
@@ -776,8 +785,16 @@ def create_app(
         last_price=_last_close,
     )
     red.add_routes(app, deps, version=_version())  # S28: /hola (pública, sin datos) y /tailscale
+    if config_bot_service is None:  # S40
+        config_bot_service = config_bot.ConfigBotService(
+            project_root(), approvals_path=settings.state_dir / "strategies_approved.json"
+        )
+    app.state.config_bot = config_bot_service  # S39 (gestor del motor) puede poner aquí su restart_engine
     notifier = notificaciones.Notifier(
-        settings.ntfy, lambda: _journal_entries(settings), settings.state_dir / "notificaciones.json"
+        settings.ntfy,
+        lambda: _journal_entries(settings),
+        settings.state_dir / "notificaciones.json",
+        allowed=config_bot_service.avisos_permitidos,
     )
     notificaciones.add_routes(app, deps, notifier)
     app.state.notifier = notifier  # python -m product_api lo arranca en segundo plano
@@ -786,6 +803,7 @@ def create_app(
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()
     conexiones_routes.add_routes(app, conexiones_service, deps, note)
+    config_bot_routes.add_routes(app, config_bot_service, conexiones_service, deps, equipo_routes.who, note)
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

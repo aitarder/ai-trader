@@ -21,7 +21,7 @@ import json
 import os
 import threading
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -94,6 +94,9 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
     return out
 
 
+TAG_CATEGORY = {"moneybag": "operaciones", "shield": "bloqueos", "warning": "errores"}  # S40: qué recibir
+
+
 class Notifier:
     """Manda los avisos nuevos. ``entries`` lee el diario; ``send`` es la llamada a ntfy (falsa en los tests)."""
 
@@ -103,7 +106,9 @@ class Notifier:
         entries: Callable[[], Sequence[Mapping[str, Any]]],
         cursor_path: Path,
         send: Callable[[NtfyConfig, Message], None] | None = None,
+        allowed: Callable[[], Collection[str]] | None = None,
     ) -> None:
+        self.allowed = allowed  # S40: categorías que el usuario quiere recibir (None = todas)
         self.config = config
         self.entries = entries
         self.cursor_path = cursor_path
@@ -134,7 +139,9 @@ class Notifier:
             return 0
         try:
             seen = self._seen()
-            new = [m for m in messages_from_entries(self.entries()) if m.key not in seen]
+            all_new = [m for m in messages_from_entries(self.entries()) if m.key not in seen]
+            ok = None if self.allowed is None else set(self.allowed())
+            new = [m for m in all_new if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             if len(new) > MAX_PER_ROUND:
                 summary = Message(
                     "resumen",
@@ -148,7 +155,7 @@ class Notifier:
             else:
                 for m in new:
                     self.send(self.config, m)
-            seen.update(m.key for m in new)
+            seen.update(m.key for m in all_new)
             self._save(seen)
             self.last_error = None
             return len(new) if len(new) <= MAX_PER_ROUND else 1
