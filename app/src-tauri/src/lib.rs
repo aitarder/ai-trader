@@ -17,7 +17,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -149,13 +149,105 @@ fn buscar_actualizacion(app: &tauri::AppHandle) {
     });
 }
 
+/// S41: manda un aviso a la interfaz (que sigue viva aunque la ventana esté escondida).
+fn avisar_interfaz(app: &tauri::AppHandle, nombre: &str) {
+    if let Some(ventana) = app.get_webview_window("main") {
+        let _ = ventana.eval(&format!("window.dispatchEvent(new CustomEvent('{nombre}'))"));
+    }
+}
+
+fn mostrar_ventana(app: &tauri::AppHandle) {
+    if let Some(ventana) = app.get_webview_window("main") {
+        let _ = ventana.show();
+        let _ = ventana.unminimize();
+        let _ = ventana.set_focus();
+    }
+}
+
+/// S41: salir de verdad (la interfaz ya ha preguntado y parado el bot). Cierra también el servidor local.
+#[tauri::command]
+fn salir(app: tauri::AppHandle) {
+    parar_servidor(&app);
+    app.exit(0);
+}
+
+/// S41: icono en la bandeja con menú: Abrir, Estado del bot, Parar todo, Salir.
+#[cfg(desktop)]
+fn crear_bandeja(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let abrir = MenuItem::with_id(app, "abrir", "Abrir AI Trader", true, None::<&str>)?;
+    let estado = MenuItem::with_id(app, "estado", "Estado del bot", true, None::<&str>)?;
+    let parar = MenuItem::with_id(app, "parar", "Parar todo (kill-switch)", true, None::<&str>)?;
+    let salir_item = MenuItem::with_id(app, "salir", "Salir", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&abrir, &estado, &parar, &salir_item])?;
+
+    let mut constructor = TrayIconBuilder::with_id("principal")
+        .tooltip("AI Trader")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, evento| match evento.id.as_ref() {
+            "abrir" => mostrar_ventana(app),
+            "estado" => {
+                mostrar_ventana(app);
+                avisar_interfaz(app, "ai-trader-estado");
+            }
+            "parar" => {
+                mostrar_ventana(app);
+                avisar_interfaz(app, "ai-trader-parar-todo");
+            }
+            "salir" => {
+                mostrar_ventana(app);
+                avisar_interfaz(app, "ai-trader-salir");
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, evento| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = evento {
+                mostrar_ventana(tray.app_handle());
+            }
+        });
+    if let Some(icono) = app.default_window_icon() {
+        constructor = constructor.icon(icono.clone());
+    }
+    constructor.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let constructor = tauri::Builder::default();
+    // S41: arranque al iniciar sesión; el sistema lo lanza con `--escondida` (abre solo en la bandeja).
+    #[cfg(desktop)]
+    let constructor = constructor.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        Some(vec!["--escondida"]),
+    ));
+    constructor
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .manage(Servidor(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![salir])
+        // S41: cerrar la ventana la esconde en la bandeja; el servidor y el bot siguen funcionando.
+        .on_window_event(|ventana, evento| {
+            if let WindowEvent::CloseRequested { api, .. } = evento {
+                api.prevent_close();
+                let _ = ventana.hide();
+            }
+        })
         .setup(|app| {
+            #[cfg(desktop)]
+            {
+                if let Err(e) = crear_bandeja(app.handle()) {
+                    eprintln!("AI Trader: no se ha podido crear el icono de la bandeja: {e}");
+                }
+                if std::env::args().any(|a| a == "--escondida") {
+                    if let Some(ventana) = app.get_webview_window("main") {
+                        let _ = ventana.hide();
+                    }
+                }
+            }
             if actualizador_configurado(app.handle()) {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             }

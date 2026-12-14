@@ -18,6 +18,30 @@ const ENGINE: Record<EngineState, { label: string; tone: string }> = {
   sin_datos: { label: "Sin datos del motor", tone: "warn" },
 };
 
+/** S41: motor e IB Gateway de ESTE ordenador (si el servidor no tiene /bot-local, no se dibuja nada). */
+function BotEsteOrdenador() {
+  const r = useResource<{ activo: boolean; motor: { estado: string; detalle: string }; gateway?: { instalado: boolean; estado: string; puerto_abierto: boolean } }>(
+    "/bot-local/estado",
+    15_000,
+  );
+  const d = r.data;
+  if (!d) return null;
+  return (
+    <div style={{ gridColumn: "1 / -1" }}>
+      <dt>Este ordenador es el bot</dt>
+      <dd>
+        <span className={`pill ${d.motor.estado === "en_marcha" ? "good" : ""}`}>Motor: {d.motor.estado}</span>{" "}
+        {d.gateway ? (
+          <span className={`pill ${d.gateway.puerto_abierto ? "good" : d.gateway.instalado ? "warn" : ""}`}>
+            IB Gateway: {d.gateway.instalado ? d.gateway.estado : "no instalado"}
+          </span>
+        ) : null}
+        <span className="muted" style={{ display: "block", fontSize: 12, fontWeight: 400, marginTop: 4 }}>{d.motor.detalle}</span>
+      </dd>
+    </div>
+  );
+}
+
 export function Salud({ status }: { status: Status | null }) {
   const { settings } = useSettings();
   const res = useResource<Health>("/salud", 30_000);
@@ -98,6 +122,7 @@ export function Salud({ status }: { status: Status | null }) {
                 )}
               </dd>
             </div>
+            <BotEsteOrdenador />
             <IntegridadAviso />
           </dl>
 

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permisos de la ventana principal: lo básico y notificaciones. Nada de archivos ni comandos del sistema.",
   "windows": ["main"],
-  "permissions": ["core:default", "notification:default"]
+  "permissions": ["core:default", "notification:default", "autostart:allow-enable", "autostart:allow-disable", "autostart:allow-is-enabled", "shell:allow-open"]
 }

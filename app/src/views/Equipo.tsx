@@ -24,7 +24,11 @@ type Tab = "actividad" | "notas" | "invitar" | "miembros";
 export function Equipo() {
   const me = useTeamMe();
   const connected = useConnected(me.data !== null);
-  const [tab, setTab] = useState<Tab>("actividad");
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = sessionStorage.getItem("equipo-tab"); // S41: «Invitar» desde Ajustes → Bot
+    sessionStorage.removeItem("equipo-tab");
+    return t === "invitar" ? "invitar" : "actividad";
+  });
 
   if (me.error && !me.data) {
     return (
