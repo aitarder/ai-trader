@@ -1,3 +1,4 @@
+import { BuscarBot } from "../components/BuscarBot";
 import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Segmented } from "../components/ui";
@@ -195,6 +196,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
                 <label htmlFor="as-url">Dirección del servidor del equipo</label>
                 <input id="as-url" className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} spellCheck={false} placeholder="http://100.x.y.z:8765" />
               </div>
+              <BuscarBot onPick={setUrl} />
               <div className="form-row">
                 <div className="field" style={{ flex: 1 }}>
                   <label htmlFor="as-user">Tu nombre</label>

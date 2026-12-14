@@ -375,6 +375,13 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
     if (sec !== undefined) return sec as T;
   }
 
+  // S28: Tailscale y avisos al móvil (demostración)
+  if (route === "GET /tailscale")
+    return { tailscale: true, mi_ip: "100.64.0.2", aparatos: 3, encendidos: 2, servidores: [{ nombre: "surface", ip: "100.64.0.1", sistema: "windows", url: "http://100.64.0.1:8765", version: "0.0.1" }], ayuda: null } as T;
+  if (route === "GET /notificaciones")
+    return { movil: true, servidor: "https://ntfy.sh", tema: "ai-trader-demo-xxxxxxxx", ultimo_error: null, ayuda: null } as T;
+  if (route === "POST /notificaciones/prueba") return { enviado: true } as T;
+
   if (url.pathname.startsWith("/equipo/")) {
     const team = demoEquipoRequest(method, url, b, now);
     if (team !== undefined) return team as T;
