@@ -120,6 +120,25 @@ Dónde se guarda: `equipo/usuarios.json` e `invitaciones.json` dentro de la carp
 carpeta del proyecto). Los tokens se guardan solo como hash: si alguien pierde el suyo, se le quita y se le invita
 otra vez. Si el servidor tiene un `API_TOKEN`, hace falta ese token para crear el equipo la primera vez.
 
+## Más fácil: que la app encuentre el servidor sola (S28)
+
+En **Ajustes → Servidor del equipo** (o en el asistente del primer arranque, opción «equipo») pulsa **Buscar el bot en
+Tailscale**. La app mira los aparatos encendidos de vuestra red de Tailscale y rellena la URL del que tenga el bot. Solo
+te queda poner tu usuario y tu token. Si no encuentra ninguno, te dice qué falta (normalmente, arrancar la API con
+`--host`).
+
+## Avisos en el móvil (S28)
+
+Operaciones, bloqueos de riesgo y errores del motor llegan al móvil aunque la app esté cerrada, con **ntfy** (gratis):
+
+1. En el ordenador del motor, pon en el `.env` `NTFY_TEMA=` seguido de un nombre largo y secreto, por ejemplo
+   `ai-trader-carlos-sebas-7f3k9q`. Reinicia la API.
+2. En el móvil instala la app **ntfy** (App Store o Google Play) y suscríbete a ese mismo tema.
+3. En **Ajustes → Preferencias → Avisos en el móvil**, pulsa **Probar**: debe llegar un aviso.
+
+Quien sepa el nombre del tema puede leer los avisos (no llevan claves ni dinero, solo símbolo, cantidad, precio y
+motivo), así que no lo compartáis.
+
 ## Si algo falla
 
 | Síntoma | Qué mirar |

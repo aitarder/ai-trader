@@ -137,7 +137,7 @@ vol_sizing:
 # Salidas parciales (opcional, apagado): el plan describe cerrar close_fraction de la posición al llegar a +at_r R y, si
 # move_stop_to_breakeven, mover el stop a la entrada. Ejecutarlas es cosa del motor (bloque propuesto en el PR de S35).
 partial_exits:
-  enabled: false
+  enabled: true    # 14 dic: encendido (S38 ya está en main). En IBKR se aplica cuando entre el PR 130; hasta entonces el motor avisa y no la hace
   move_stop_to_breakeven: true
   levels:
     - {at_r: 1.0, close_fraction: 0.5}

@@ -61,10 +61,15 @@ from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
+from engine.market_calendar import UsMarketCalendar
+from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
+from execution.ledger import Ledger
+from execution.order_style import DAILY_SPACING, OrderStyle
+from execution.real_mode import Gate, RealMode, RealModeConfig, periods_from_equity
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
@@ -104,6 +109,7 @@ class LiveConfig:
     store_path: Path | None = None  # almacén de velas propio (S24); None = el de config/data
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
     pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
+    realtime: RealtimeConfig = field(default_factory=RealtimeConfig)  # S29: escáner + calendario real (apagado)
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -153,6 +159,7 @@ class LiveConfig:
             store_path=Path(str(data["store_path"])) if data.get("store_path") else None,
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
             pro=LiveProConfig.from_dict(data.get("live_pro")),
+            realtime=RealtimeConfig.from_dict(data.get("realtime")),
         )
 
     @classmethod
@@ -308,18 +315,32 @@ def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetim
 _ALWAYS_OPEN = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
 
 
-def market_open(now: datetime, universe: Sequence[Instrument], data_config: DataConfig, *, grace: timedelta) -> bool:
+def market_open(
+    now: datetime,
+    universe: Sequence[Instrument],
+    data_config: DataConfig,
+    *,
+    grace: timedelta,
+    calendar: UsMarketCalendar | None = None,
+) -> bool:
     """True si toca dar pasos: algún activo es cripto/forex o la sesión de su bolsa está abierta.
 
     La ventana de una bolsa va de la apertura al cierre + retraso de ``data/`` + ``grace``, para recoger la vela de
     cierre en cuanto está disponible. Sin hora de apertura en ``config/data`` se toman las 8 h antes del cierre.
     Fines de semana fuera; los festivos se cuentan como sesión (un paso de más no hace nada: no hay vela nueva).
+    Con ``calendar`` (S29, motor en tiempo real) las bolsas de Nueva York usan el calendario real: sin pasos en
+    festivos y con el cierre anticipado de las 13:00.
     """
     require_utc("now", now)
     for instrument in universe:
         if instrument.asset_class in _ALWAYS_OPEN:
             return True
         session = data_config.sessions.close_for(instrument)
+        if calendar is not None and session.timezone == "America/New_York":
+            delay = data_config.delay_for(instrument.asset_class) + grace
+            if us_market_open(calendar, now, after_close=partial(_plus, delay)):
+                return True
+            continue
         local_day = now.astimezone(ZoneInfo(session.timezone)).date()
         for day in (local_day, local_day - timedelta(days=1)):
             if day.weekday() >= 5:
@@ -329,6 +350,10 @@ def market_open(now: datetime, universe: Sequence[Instrument], data_config: Data
             if opens <= now <= close + data_config.delay_for(instrument.asset_class) + grace:
                 return True
     return False
+
+
+def _plus(delta: timedelta, moment: datetime) -> datetime:
+    return moment + delta
 
 
 @dataclass(slots=True)
@@ -462,6 +487,8 @@ def build_session(
     capital: float | None = None,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     ml_model: WeightModel | None = None,
+    mode: str = MODE,
+    strategy_ids: frozenset[str] | None = None,
 ) -> LiveSession:
     """Monta el motor de paper con las piezas reales (las mismas que ``engine.backtest``) e ``IbkrBroker``."""
     settings = settings or IbkrSettings.load()
@@ -478,18 +505,26 @@ def build_session(
     # Estrategias y director: precios ajustados point-in-time (C3); IBKR ejecuta a precios reales.
     reader = GuardedReader(AdjustedReader(raw, actions))
     kill_switch = KillSwitch()
-    broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe)
+    # S31: órdenes limitadas / al cierre (apagado por defecto); «diarias» = activos con velas de 1 día o más.
+    daily = [a.instrument for a in config.assets if (source_timeframe(a.source) or timedelta(0)) >= DAILY_SPACING]
+    style = OrderStyle.from_config().with_daily(daily)
+    broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe, order_style=style)
     engine = Engine(
         reader=reader,
         universe=config.universe,
-        strategies=default_strategies(reader, config.universe),
+        # S33: en real solo las estrategias aprobadas (validación y paper); None = todas (paper)
+        strategies=[
+            s
+            for s in default_strategies(reader, config.universe)
+            if strategy_ids is None or s.strategy_id in strategy_ids
+        ],
         director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,
         allocated_capital=allocated,
-        mode=MODE,
+        mode=mode,
         config=engine_config,
         event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
@@ -625,12 +660,119 @@ def _load_ml_model() -> WeightModel | None:
     return model
 
 
+def _open_session(
+    config: LiveConfig,
+    client: Any,
+    settings: IbkrSettings,
+    store: BarStore,
+    data_config: DataConfig,
+    journal: EngineJournal,
+    engine_config: EngineConfig,
+    capital: float | None,
+    mode: str = MODE,
+    strategy_ids: frozenset[str] | None = None,
+) -> LiveSession:
+    """Monta la sesión con sus extras (S36 y S34). Se usa al arrancar y al cambiar el universo del día (S29)."""
+    session = build_session(
+        settings=settings,
+        client=client,
+        config=config,
+        store=store,
+        data_config=data_config,
+        journal=journal,
+        engine_config=engine_config,
+        actions=_load_actions(data_config, store),
+        capital=capital,
+        ml_model=_load_ml_model(),
+        mode=mode,
+        strategy_ids=strategy_ids,
+    )
+    news: ImportantNewsSource | None = None
+    if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
+        parts = build_pro(
+            config.pro,
+            universe=config.universe,
+            journal=journal,
+            mode=MODE,
+            state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
+            analysis_enabled=config.analysis.enabled,
+        )
+        if parts.calendar is not None and config.pro.calendar:
+            session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
+        session.briefing = parts.briefing
+        news = parts.news
+    if config.analysis.enabled:
+        session.analysis = _build_analysis(client, config, settings, session.journal, news)
+    return session
+
+
+def _close_session(session: LiveSession) -> None:
+    analysis = getattr(session, "analysis", None)
+    if analysis is not None and hasattr(analysis.feed, "close"):
+        analysis.feed.close()
+    session.broker.disconnect()
+
+
+def held_instruments(settings: IbkrSettings) -> list[Instrument]:
+    """Activos con posición abierta según el libro propio (S29: nunca salen del universo del día)."""
+    try:
+        ledger = Ledger.load(settings.ledger_path)
+    except (OSError, ValueError):
+        return []
+    return [p.instrument for p in ledger.positions.values() if p.quantity != 0]
+
+
+def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: datetime) -> LiveConfig:
+    """``config`` con el universo del plan del día; deja en el diario qué entró y qué se quedó fuera."""
+    assets = tuple(LiveAsset(a.instrument, a.source) for a in plan.assets)
+    text = (
+        f"motor en tiempo real: {len(assets)} activos, {plan.lines_used} líneas de datos "
+        f"(tope {config.realtime.max_lines})"
+    )
+    if plan.left_out:
+        text += f"; fuera por falta de líneas: {len(plan.left_out)}"
+    journal.record_note(Note(now, text), MODE)
+    for warning in plan.warnings:
+        journal.record_note(Note(now, f"motor en tiempo real: {warning}"), MODE)
+    return replace(config, assets=assets)
+
+
+def _load_scanner(client: Any) -> WatchlistSource | None:
+    """Escáner de C25 si está instalado (``scanner.build_live_source(client)``); si no, solo el universo fijo."""
+    import importlib
+
+    try:
+        module: Any = importlib.import_module("scanner")
+    except ImportError:
+        print("AVISO: motor en tiempo real sin escáner (C25 no está instalado): se usa el universo fijo.")
+        return None
+    build = getattr(module, "build_live_source", None)
+    if build is None:
+        print("AVISO: el escáner no tiene build_live_source(client): se usa el universo fijo.")
+        return None
+    source: WatchlistSource = build(client)
+    return source
+
+
+def _real_gate(real: RealMode, now: datetime) -> Gate:
+    """Puerta del modo real con el resultado neto y los periodos del diario REAL (``<state_dir>/journal.jsonl``)."""
+    path = real.config.state_dir / "journal.jsonl"
+    points: list[tuple[datetime, float]] = []
+    if path.exists():
+        from engine.journal import read_journal
+
+        points = [(e.at, e.equity) for e in read_journal(path).equity]
+    net = (points[-1][1] - points[0][1]) if len(points) > 1 else 0.0
+    return real.gate(now, net_pnl=net, days_positive=periods_from_equity(points, real.config.scale_every_days))
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Callable[[float], None] = time_module.sleep,
     client_factory: Callable[[], Any] | None = None,
+    scanner_factory: Callable[[Any], WatchlistSource | None] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine.live", description="Motor operando en IBKR paper")
     when = parser.add_mutually_exclusive_group(required=True)
@@ -654,12 +796,32 @@ def main(
         help="si al arrancar IBKR tiene posiciones que el libro no conoce, las toma como del sistema a su coste de "
         "IBKR (el cash del sistema baja en lo que costaron). Por defecto el motor se para para que lo revise alguien",
     )
+    parser.add_argument(
+        "--real",
+        action="store_true",
+        help="S33: DINERO REAL. Solo arranca si la puerta de execution/real_mode está abierta (los dos confirmaron)",
+    )
     parser.add_argument("--pasos", type=int, default=None, help=argparse.SUPPRESS)  # tests: límite de --bucle
     args = parser.parse_args(argv)
 
     try:
         config = LiveConfig.from_config()
         engine_config = EngineConfig.from_config()
+        real: RealMode | None = None
+        real_gate: Gate | None = None
+        if args.real:  # S33: estado, libro y diario propios; capital y estrategias de la puerta
+            real = RealMode(RealModeConfig.from_config())
+            real_gate = _real_gate(real, clock())
+            if not real_gate.open:
+                print("Dinero real BLOQUEADO:\n  - " + "\n  - ".join(real_gate.reasons), file=sys.stderr)
+                return 5
+            rdir = real.config.state_dir
+            engine_config = replace(
+                engine_config,
+                state_path=rdir / "engine_state.json",
+                journal_path=rdir / "journal.jsonl",
+                allocated_capital=real_gate.capital,
+            )
         data_config = load_data_config()
         store_path = config.store_path or data_config.store_path
         store = BarStore(ParquetBackend(store_path))
@@ -681,37 +843,44 @@ def main(
             ignore_symbols=settings.ignore_symbols | parse_symbols(args.ignorar),
             on_startup_mismatch="adopt" if args.adoptar_posiciones else settings.on_startup_mismatch,
         )
+        if real is not None and real_gate is not None:
+            env_real = {**read_dotenv(ROOT / ".env"), **os.environ}
+            settings = settings.for_real(
+                real_gate,
+                port=int(env_real.get("IBKR_PORT_REAL") or 7496),
+                account=real.config.account,
+                ledger_path=real.config.state_dir / "ledger.json",
+            )
+            print(f"DINERO REAL: cuenta {real.config.account}, capital {real_gate.capital:,.0f}")
         if settings.ignore_symbols:
             print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
         client = client_factory()
-        session = build_session(
-            settings=settings,
-            client=client,
-            config=config,
-            store=store,
-            data_config=data_config,
-            journal=journal,
-            engine_config=engine_config,
-            actions=_load_actions(data_config, store),
-            capital=args.capital,
-            ml_model=_load_ml_model(),
-        )
-        news: ImportantNewsSource | None = None
-        if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
-            parts = build_pro(
-                config.pro,
-                universe=config.universe,
-                journal=journal,
-                mode=MODE,
-                state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
-                analysis_enabled=config.analysis.enabled,
+        calendar: UsMarketCalendar | None = None
+        realtime: RealtimeUniverse | None = None
+        if config.realtime.enabled:  # S29: universo del día = posiciones + fijos + escáner, sin pasar de las líneas
+            calendar = UsMarketCalendar()
+            scanner = (scanner_factory or _load_scanner)(client)
+            realtime = RealtimeUniverse(
+                config.realtime, [(a.instrument, a.source) for a in config.assets], scanner, calendar=calendar
             )
-            if parts.calendar is not None and config.pro.calendar:
-                session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
-            session.briefing = parts.briefing
-            news = parts.news
-        if config.analysis.enabled:
-            session.analysis = _build_analysis(client, config, settings, session.journal, news)
+            config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock())
+            check_store_timeframes(config.assets, store, store_path)
+
+        def open_session(cfg: LiveConfig, client: Any) -> LiveSession:
+            return _open_session(
+                cfg,
+                client,
+                settings,
+                store,
+                data_config,
+                journal,
+                engine_config,
+                real_gate.capital if real_gate is not None else args.capital,
+                mode="real" if real is not None else MODE,
+                strategy_ids=frozenset(real.config.approved_strategies) if real is not None else None,
+            )
+
+        session = open_session(config, client)
     except (ValueError, OSError) as exc:
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
@@ -741,12 +910,30 @@ def main(
         while True:
             beat()
             now = clock()
+            if real is not None and not _real_gate(real, now).open:
+                # Alguien lo apagó, caducó o se alcanzó la pérdida máxima: el motor real se para. Los stops siguen
+                # vivos en IBKR (GTC) protegiendo lo abierto; «parar todo» desde la app los cierra si hace falta.
+                print("Dinero real apagado: el motor real se detiene.", file=sys.stderr)
+                return 5
+            if realtime is not None and client_factory is not None:
+                plan = realtime.assets(now, held_instruments(settings))
+                if set(plan.instruments) != set(config.universe):
+                    try:
+                        new_config = _apply_plan(config, plan, journal, now)
+                        check_store_timeframes(new_config.assets, store, store_path)
+                        _close_session(session)
+                        client = client_factory()
+                        session = open_session(new_config, client)
+                        config = new_config
+                        print(f"{now.isoformat(timespec='minutes')}: universo del día: {len(config.assets)} activos")
+                    except (ValueError, OSError) as exc:
+                        print(f"Universo del día no aplicado (sigue el anterior): {exc}", file=sys.stderr)
             if args.bucle:
                 _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)
             if (
                 args.bucle
                 and not session.has_commands()
-                and not market_open(now, config.universe, data_config, grace=2 * interval)
+                and not market_open(now, config.universe, data_config, grace=2 * interval, calendar=calendar)
             ):
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
@@ -789,10 +976,7 @@ def main(
     finally:
         if watchdog is not None:
             watchdog.stop()
-        analysis = getattr(session, "analysis", None)
-        if analysis is not None and hasattr(analysis.feed, "close"):
-            analysis.feed.close()
-        session.broker.disconnect()
+        _close_session(session)
         if isinstance(journal, JsonlJournal):
             journal.close()
 

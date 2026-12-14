@@ -1,5 +1,7 @@
 # Empezar aquí: AI Trader en tu ordenador
 
+> **Desde cero, en una página:** [`docs/PONER_EN_MARCHA.md`](docs/PONER_EN_MARCHA.md) (Surface, Tailscale, ntfy, configuración y arranque).
+
 AI Trader es un sistema que investiga, decide y opera en **simulación (paper)**, con reglas de riesgo que mandan
 sobre todo. No promete rentabilidad: mide si hay ventaja real después de costes. **Solo opera en paper**: los puertos
 de cuenta real están bloqueados en el código.

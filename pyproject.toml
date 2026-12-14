@@ -20,7 +20,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["tools*", "core*", "engine*", "data*", "risk*", "strategies*", "portfolio*", "events*", "validation*",
-           "backtest_and_sim*", "execution*", "engine_ai*", "product_api*"]
+           "backtest_and_sim*", "execution*", "engine_ai*", "product_api*", "scanner*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

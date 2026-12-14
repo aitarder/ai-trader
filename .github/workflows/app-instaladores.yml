@@ -121,14 +121,20 @@ jobs:
           python -m pip install ".[api,sources,ibkr,ai,llavero]" pyarrow pyinstaller
           $root = (Get-Location).Path
           $paquetes = "core","data","engine","engine_ai","events","execution","portfolio","product_api","risk",
-                      "strategies","validation","backtest_and_sim","tools","uvicorn"
+                      "strategies","validation","backtest_and_sim","scanner","tools","uvicorn"
           $collect = $paquetes | ForEach-Object { "--collect-submodules"; $_ }
           # S26: llavero de Windows (keyring elige su backend al ejecutar, PyInstaller no lo ve solo)
           $collect += "--collect-submodules", "keyring", "--hidden-import", "keyring.backends.Windows"
+          # S33: manifiesto de integridad (S27) de los archivos que van sueltos en el instalador; el código va dentro
+          # del ejecutable, que protegen la firma del instalador y la del actualizador.
+          python -m tools.generar_manifiesto --raiz "$root" --salida "$env:RUNNER_TEMP\manifiesto_integridad.json" `
+            --incluir "config/*.example.yaml" ".env.example"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python -m PyInstaller --noconfirm --onefile --name servidor-app `
             --paths "$root" `
             --add-data "$root\config\*.example.yaml;config" `
             --add-data "$root\.env.example;." `
+            --add-data "$env:RUNNER_TEMP\manifiesto_integridad.json;." `
             @collect `
             --distpath "$env:RUNNER_TEMP\pyi-dist" --workpath "$env:RUNNER_TEMP\pyi-build" `
             --specpath "$env:RUNNER_TEMP" `
@@ -171,7 +177,7 @@ jobs:
           root="$(pwd)"
           collect=()
           for p in core data engine engine_ai events execution portfolio product_api risk strategies validation \
-                   backtest_and_sim tools uvicorn keyring; do
+                   backtest_and_sim scanner tools uvicorn keyring; do
             collect+=(--collect-submodules "$p")
           done
           # S26: llavero del sistema (keyring elige su backend al ejecutar, PyInstaller no lo ve solo)
@@ -180,10 +186,14 @@ jobs:
           else
             collect+=(--hidden-import keyring.backends.SecretService --hidden-import secretstorage --hidden-import jeepney)
           fi
+          # S33: manifiesto de integridad (S27) de los archivos sueltos del instalador (ver el paso de Windows)
+          python -m tools.generar_manifiesto --raiz "$root" --salida "$RUNNER_TEMP/manifiesto_integridad.json" \
+            --incluir "config/*.example.yaml" ".env.example"
           python -m PyInstaller --noconfirm --onefile --name servidor-app \
             --paths "$root" \
             --add-data "$root/config/*.example.yaml:config" \
             --add-data "$root/.env.example:." \
+            --add-data "$RUNNER_TEMP/manifiesto_integridad.json:." \
             "${collect[@]}" \
             --distpath "$RUNNER_TEMP/pyi-dist" --workpath "$RUNNER_TEMP/pyi-build" \
             --specpath "$RUNNER_TEMP" \

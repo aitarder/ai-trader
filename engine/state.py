@@ -116,6 +116,8 @@ class EngineState:
     entry_limit: dict[str, Any] = field(default_factory=dict)
     # S38: salidas parciales por activo (``engine.partial_exits.PartialState.to_dict``).
     partials: dict[Instrument, dict[str, Any]] = field(default_factory=dict)
+    # Pausa tras un stop: activo → (cuándo saltó, lado de la posición cerrada). Lo usa ``reentry_cooldown_hours``.
+    stopped_out: dict[Instrument, tuple[datetime, Direction]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -150,6 +152,10 @@ class EngineState:
             "ledger": self.ledger,
             "entry_limit": self.entry_limit,
             "partials": [{"instrument": instrument_to_dict(i), **v} for i, v in self.partials.items()],
+            "stopped_out": [
+                {"instrument": instrument_to_dict(i), "at": t.isoformat(), "direction": d.value}
+                for i, (t, d) in self.stopped_out.items()
+            ],
         }
 
     @classmethod
@@ -188,6 +194,10 @@ class EngineState:
             partials={
                 instrument_from_dict(e["instrument"]): {k: v for k, v in e.items() if k != "instrument"}
                 for e in data.get("partials", [])
+            },
+            stopped_out={
+                instrument_from_dict(e["instrument"]): (parse_dt(e["at"]), Direction(e["direction"]))
+                for e in data.get("stopped_out", [])
             },
         )
 

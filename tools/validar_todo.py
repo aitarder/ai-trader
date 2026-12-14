@@ -977,7 +977,7 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
         if actions_path is not None and actions_path.exists():
             actions = load_actions_csv(actions_path, store.instruments(), sessions=data_config.sessions)
         options = Options(args.parametros, args.meseta_amplia, args.rapido, tuple(dict.fromkeys(args.stops)))
-        text, _ = run_validation(
+        text, outcomes = run_validation(
             store=store,
             spec=spec,
             data_config=data_config,
@@ -995,6 +995,21 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
         print(f"No se pudo validar: {exc}", file=sys.stderr)
         return 2
 
+    if args.marco != HOURLY and not args.rapido:
+        # Autonomía con aviso (14 dic): lo que pasa la validación vota solo tras 24 h de plazo de veto.
+        from engine.narrator import append_notices
+        from engine.strategy_roster import record_validation, roster_settings
+
+        results = {
+            o.strategy_id: (o.report.passed, outcome_line(o))
+            for o in outcomes
+            if o.status == "ok" and o.report is not None
+        }
+        approvals_path, _ = roster_settings()
+        notices = record_validation(approvals_path, results, datetime.now(UTC))
+        append_notices(notices, datetime.now(UTC))
+        for line in notices:
+            print(line)
     if args.marco == HOURLY:
         header = f"> Marco temporal: velas de **1 h** de la sesión (`{store_path}`). " + " ".join(notes)
         text = header.rstrip() + "\n\n" + text

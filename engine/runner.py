@@ -151,12 +151,17 @@ class EngineConfig:
     allocated_capital: float | None = None  # None = el de config/risk_limits
     state_path: Path | None = None
     journal_path: Path | None = None
+    # Pausa tras un stop CON PÉRDIDA: durante estas horas no se vuelve a entrar en el MISMO activo y lado (el
+    # contrario sí). Un trader no recompra al día siguiente lo que le acaba de sacar el stop. 0 = sin pausa.
+    reentry_cooldown_hours: float = 0.0
 
     def __post_init__(self) -> None:
         if self.lookback_bars < 1:
             raise ValueError("lookback_bars debe ser positivo")
         if self.pending_order_timeout <= timedelta(0):
             raise ValueError("pending_order_timeout debe ser positivo")
+        if not (math.isfinite(self.reentry_cooldown_hours) and self.reentry_cooldown_hours >= 0):
+            raise ValueError("reentry_cooldown_hours debe ser un número >= 0")
         if self.allocated_capital is not None and not (
             math.isfinite(self.allocated_capital) and self.allocated_capital > 0
         ):
@@ -178,6 +183,9 @@ class EngineConfig:
             raise ValueError(f"allocated_capital debe ser un número o null, recibido {capital!r}")
         state_path = data.get("state_path")
         journal_path = data.get("journal_path")
+        cooldown = data.get("reentry_cooldown_hours", 0)
+        if isinstance(cooldown, bool) or not isinstance(cooldown, int | float):
+            raise ValueError(f"reentry_cooldown_hours debe ser un número, recibido {cooldown!r}")
 
         return cls(
             lookback_bars=lookback,
@@ -186,6 +194,7 @@ class EngineConfig:
             allocated_capital=float(capital) if capital is not None else None,
             state_path=Path(state_path) if state_path else None,
             journal_path=Path(journal_path) if journal_path else None,
+            reentry_cooldown_hours=float(cooldown),
         )
 
     @classmethod
@@ -573,6 +582,9 @@ class Engine:
                     # El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor.
                     del self._state.stops[fill.instrument]
                     self._state.partials.pop(fill.instrument, None)
+                    known = self._state.known_positions.get(fill.instrument)
+                    if known is None or _is_loss(held_stop.direction, known[1], fill.price):
+                        self._state.stopped_out[fill.instrument] = (now, held_stop.direction)
                     self.journal.record_note(
                         Note(
                             now,
@@ -923,7 +935,12 @@ class Engine:
             )
             return None
 
-        proposal = self._stop_proposal(instrument, now, positions.get(instrument), last.close)
+        held = positions.get(instrument)
+        proposal = self._stop_proposal(instrument, now, held, last.close)
+        if proposal is not None and held is not None:
+            side = Direction.LONG if held.quantity > 0 else Direction.SHORT
+            if _is_loss(side, held.avg_price, last.close):  # tras un stop trailing en ganancia la tendencia sigue
+                self._state.stopped_out[instrument] = (now, side)
         if proposal is None:
             partial = self._partial_exit(instrument, now, positions.get(instrument), last.close, projected)
             if partial is not None:
@@ -936,6 +953,8 @@ class Engine:
             proposal = self.director.propose(instrument, signals, relevant, projected, now)
             if proposal is None:
                 return None
+            if self._cooling_down(instrument, proposal, held, now):
+                return None
             scaled = self._calendar_scaled(proposal, positions, now)
             if scaled is None:
                 return None
@@ -943,6 +962,31 @@ class Engine:
         self._check_proposal(instrument, proposal, now)
 
         return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
+
+    def _cooling_down(
+        self, instrument: Instrument, proposal: TradeProposal, held: Position | None, now: datetime
+    ) -> bool:
+        """True si es una entrada en el mismo activo y lado que un stop reciente (``reentry_cooldown_hours``)."""
+        stopped = self._state.stopped_out.get(instrument)
+        if stopped is None:
+            return False
+        at, side = stopped
+        hours = self.config.reentry_cooldown_hours
+        if hours <= 0 or now - at >= timedelta(hours=hours):
+            self._state.stopped_out.pop(instrument, None)
+            return False
+        if proposal.direction is not side or held is not None:
+            return False
+        self.journal.record_note(
+            Note(
+                now,
+                f"pausa tras el stop del {at:%Y-%m-%d %H:%M}: no se vuelve a entrar {side.value} hasta "
+                f"{at + timedelta(hours=hours):%Y-%m-%d %H:%M} ({proposal.reason})",
+                instrument,
+            ),
+            self.mode,
+        )
+        return True
 
     def _evaluate_and_submit(
         self,
@@ -1261,6 +1305,11 @@ def _non_finite_fields(state: PortfolioState) -> list[str]:
         if not (math.isfinite(p.quantity) and math.isfinite(p.last_price))
     ]
     return bad
+
+
+def _is_loss(side: Direction, avg_price: float, exit_price: float) -> bool:
+    """True si salir a ``exit_price`` pierde dinero frente a la entrada (sin costes)."""
+    return exit_price < avg_price if side is Direction.LONG else exit_price > avg_price
 
 
 def _notes(verdict: RiskVerdict, price: float) -> str:

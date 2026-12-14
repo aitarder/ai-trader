@@ -1,7 +1,9 @@
+import { BuscarBot } from "../components/BuscarBot";
+import { DineroReal } from "./DineroReal";
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
-import { ApiError, apiRequest, useApiClient, type Resource } from "../lib/api";
+import { ApiError, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
 import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
 import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
@@ -30,6 +32,7 @@ export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Stat
       <Seguridad onLock={onLock} />
       <Capital status={status} />
       <ModeCard status={status} />
+      <DineroReal />
       <Preferences />
       <Alertas />
       <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>
@@ -225,6 +228,7 @@ function Preferences() {
           }}
         />
       </div>
+      <MobileNotifications />
       <div className="settings-row">
         <div className="text">
           <strong>Apariencia</strong>
@@ -315,6 +319,7 @@ function TeamServer({ status }: { status: Resource<Status> }) {
             <input id="team-token" className="input" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
           </div>
         </div>
+        <BuscarBot onPick={setUrl} />
         <div className="form-row" style={{ alignItems: "center" }}>
           <button type="submit" className="btn primary" disabled={busy}>Guardar y probar conexión</button>
           {test ? (
@@ -332,5 +337,38 @@ function TeamServer({ status }: { status: Resource<Status> }) {
         </span>
       </form>
     </Card>
+  );
+}
+
+/** S28: avisos al móvil con ntfy, configurados en el .env del servidor (NTFY_TEMA). */
+function MobileNotifications() {
+  const api = useApiClient();
+  const toast = useToast();
+  const st = useResource<{ movil: boolean; tema: string | null; ultimo_error: string | null; ayuda: string | null }>("/notificaciones");
+  return (
+    <div className="settings-row">
+      <div className="text">
+        <strong>Avisos en el móvil</strong>
+        <span>
+          {st.data?.movil
+            ? `Encendidos: suscríbete al tema «${st.data.tema}» en la app ntfy del móvil.${st.data.ultimo_error ? ` Último error: ${st.data.ultimo_error}` : ""}`
+            : st.data?.ayuda ?? "Operaciones, alertas y errores en el móvil, aunque la app esté cerrada."}
+        </span>
+      </div>
+      <button
+        className="btn small ghost"
+        disabled={!st.data?.movil}
+        onClick={async () => {
+          try {
+            await api("/notificaciones/prueba", { method: "POST" });
+            toast("Aviso de prueba enviado al móvil.");
+          } catch (e) {
+            toast(e instanceof Error ? e.message : String(e));
+          }
+        }}
+      >
+        <Icon name="bell" size={13} /> Probar
+      </button>
+    </div>
   );
 }
