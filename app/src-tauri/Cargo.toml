@@ -17,6 +17,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-notification = "2"
 tauri-plugin-shell = "2"  # S22: arrancar el servidor local (sidecar) desde Rust
 
+# S25: actualizaciones firmadas (solo escritorio). Se activa solo si `plugins.updater.pubkey` de tauri.conf.json no está vacía.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
 [profile.release]
 codegen-units = 1
 lto = true

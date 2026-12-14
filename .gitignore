@@ -50,3 +50,4 @@ servidor/ib_password.txt
 
 # Servidor de la app hecho con PyInstaller (S22): se genera en Actions, no se sube
 app/src-tauri/binaries/servidor-app*
+app/src-tauri/tauri.ci.conf.json
