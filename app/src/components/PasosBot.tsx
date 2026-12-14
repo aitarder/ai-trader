@@ -100,7 +100,7 @@ export function PasosBot() {
   const est = useResource<Estado>("/bot-local/estado", 5000);
   const gw = useResource<Gw>("/bot-local/gateway", 5000);
   const ts = useResource<Ts>("/bot-local/tailscale", 8000);
-  const found = useResource<{ encontrados: { ruta: string }[] }>("/bot-local/importar");
+  const found = useResource<{ encontrados: { ruta: string }[]; importado?: { origen: string } | null }>("/bot-local/importar");
   const [usuario, setUsuario] = useState("");
   const [password, setPassword] = useState("");
   const [traido, setTraido] = useState(false);
@@ -131,7 +131,7 @@ export function PasosBot() {
     !!g?.instalado,
     !!g?.configurado,
     !!t?.instalado && !!t?.sesion,
-    traido || !hallazgo,
+    traido || !!found.data?.importado || !hallazgo,
     est.data?.motor.estado === "en_marcha",
     false, // invitar: siempre disponible, nunca «obligatorio»
   ];

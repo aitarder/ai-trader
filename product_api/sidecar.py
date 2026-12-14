@@ -120,6 +120,7 @@ def free_port(preferred: int) -> int:
         return int(sock.getsockname()[1])
 
 
+CLOSE_GRACE_SECONDS = 20.0  # tiempo máximo para parar motor e IB Gateway al cerrar la app
 _active_hub: Any = None  # S39: el gestor del bot de esta app (para pararlo al cerrar)
 
 
@@ -287,9 +288,16 @@ def main(
     engine = (start_engine or _default_start_engine)(home) if args.motor == "auto" and not managed else None
 
     def _close() -> None:
-        stop_process(engine)
-        shutdown_hub()
-        exit_now(0)
+        # Pase lo que pase al parar (un hijo que no responde…), el servidor se va: si no, quedaría huérfano
+        # ocupando el puerto 8765 y la app siguiente no podría arrancar el suyo.
+        guard = threading.Timer(CLOSE_GRACE_SECONDS, exit_now, args=(0,))
+        guard.daemon = True
+        guard.start()
+        try:
+            stop_process(engine)
+            shutdown_hub()
+        finally:
+            exit_now(0)
 
     if args.vigilar_entrada:
         stream = stdin if stdin is not None else (private_stdin() if sys.stdin is not None else None)

@@ -228,7 +228,7 @@ def add_routes(
 
     @app.get("/bot-local/importar", dependencies=guard)
     def importar_detectar() -> dict[str, Any]:
-        return {"encontrados": importar.detect(), "destino": str(hub.home)}
+        return {"encontrados": importar.detect(), "destino": str(hub.home), "importado": importar.imported(hub.home)}
 
     @app.post("/bot-local/importar", dependencies=guard)
     def importar_ahora(body: ImportarIn, request: Request) -> dict[str, Any]:

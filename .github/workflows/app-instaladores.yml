@@ -229,6 +229,14 @@ jobs:
           find "$datos" | head -30 || true
           [ "$ok" = "1" ] || { echo "la API empaquetada no ha respondido en 127.0.0.1:8765"; exit 1; }
           echo "La API empaquetada responde."
+      # Como la abre la app (entrada por tubería + --vigilar-entrada), en las 3 plataformas: librerías del motor dentro,
+      # rutas que lanzan programas sin colgarse (Windows, 0.3.3) y salida limpia al cerrar. Si falla, no se publica.
+      - name: Probar el servidor empaquetado como lo abre la app
+        shell: bash
+        run: |
+          exe="$RUNNER_TEMP/pyi-dist/servidor-app"
+          if [ "${{ matrix.familia }}" = "windows" ]; then exe="$exe.exe"; fi
+          python tools/probar_servidor_empaquetado.py "$exe" --carpeta "$RUNNER_TEMP/datos-prueba-app" --puerto 8766
       # ---------------------------------------------------------------------------------------------------------
       - run: npm ci
         working-directory: app

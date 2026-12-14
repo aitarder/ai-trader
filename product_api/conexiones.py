@@ -20,7 +20,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -143,7 +143,15 @@ class ConexionesService:
         data.update(ibkr_host=host, ibkr_puerto=port, ibkr_cuenta=account, ollama_url=url.rstrip("/"))
         self.home.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._apply_ibkr_env(data)
         return data
+
+    def _apply_ibkr_env(self, data: Mapping[str, Any]) -> None:
+        """Lo guardado aquí manda ya, sin reiniciar la app: el gestor del motor lee el puerto del entorno en cada
+        intento y el motor lo hereda al arrancar (antes se quedaba el valor leído al abrir la app)."""
+        for key, var in (("ibkr_host", "IBKR_HOST"), ("ibkr_puerto", "IBKR_PORT"), ("ibkr_cuenta", "IBKR_ACCOUNT")):
+            if data.get(key) not in ("", None):
+                self.env[var] = str(data[key])
 
     # --- secretos ----------------------------------------------------------------------------------------------
 

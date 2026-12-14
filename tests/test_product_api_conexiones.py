@@ -195,3 +195,15 @@ def test_rutas(tmp_path: Path) -> None:
     assert c.post("/conexiones/probar/claude", headers=H).json()["ok"] is True
     assert c.post("/conexiones/probar/ibkr", headers=H).json()["ok"] is True
     assert c.post("/conexiones/probar/otro", headers=H).status_code == 422
+
+
+def test_guardar_el_puerto_se_aplica_ya_sin_reiniciar(tmp_path: Path) -> None:
+    """El gestor del motor lee IBKR_PORT del entorno: lo guardado en el asistente manda al momento.
+
+    En la Surface, el motor siguió buscando el 7497 tras cambiar a 4002 hasta reiniciar la app.
+    """
+    env = {"IBKR_PORT": "7497"}
+    s = svc(tmp_path, env=env)
+    s.put({"ibkr_puerto": 4002, "ibkr_cuenta": "dur933797"})
+    assert env["IBKR_PORT"] == "4002"
+    assert env["IBKR_ACCOUNT"] == "DUR933797"

@@ -12,14 +12,28 @@ Se copia: ``engine_state/`` (diario, estado, avisos, registros; sin candados), `
 from __future__ import annotations
 
 import fnmatch
+import json
 import shutil
 import sys
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 SKIP_PATTERNS = ("*.lock", "*.pid", "*.tmp", "__pycache__")
 MARKERS = ("engine_state", ".env", "engine", "config")
+
+
+MARK = ".importado.json"  # en el destino: de dónde y cuándo se trajo el bot (la guía lo da por hecho al reabrir)
+
+
+def imported(dest: Path) -> dict[str, Any] | None:
+    """Origen y fecha del último «Traer mi bot» a ``dest``, o ``None`` si nunca se trajo."""
+    try:
+        data = json.loads((dest / MARK).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def candidates(platform: str | None = None, env: Mapping[str, str] | None = None) -> list[Path]:
@@ -127,6 +141,10 @@ def import_bot(
             warnings.append(
                 "Tu .env apunta a un puerto de dinero real (7496/4001): el motor de la app no arrancará así."
             )
+    (dest / MARK).write_text(
+        json.dumps({"origen": str(source), "fecha": datetime.now(UTC).isoformat(timespec="seconds")}),
+        encoding="utf-8",
+    )
     if notify:
         notify(f"Importado desde {source}: {len(report['copiados'])} archivos")
     return {

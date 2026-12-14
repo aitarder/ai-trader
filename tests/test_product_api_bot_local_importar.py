@@ -120,3 +120,12 @@ def test_panel_del_equipo_solo_con_tokens() -> None:
     assert listener.listening and listener.address == "http://100.64.0.1:8765"
     listener.stop()
     assert not listener.listening
+
+
+def test_queda_marcado_como_traido_para_la_guia(tmp_path: Path) -> None:
+    """La guía da el paso 5 por hecho también tras reiniciar la app (antes volvía a «ahora»)."""
+    src, dst = make_old_bot(tmp_path / "old"), tmp_path / "new"
+    assert importar.imported(dst) is None
+    importar.import_bot(src, dst)
+    marca = importar.imported(dst)
+    assert marca is not None and marca["origen"] == str(src.resolve())
