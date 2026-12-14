@@ -43,7 +43,7 @@ class RiskLimits:
     # Techo fijo de entradas nuevas por día (decisión #34, S35). ``None`` = sin techo (compatible).
     # El director decide cuántas hace falta (presupuesto adaptativo) pero NUNCA puede pasar de este número.
     max_trades_per_day: int | None = None
-    # Decisión #36 (Sebastián): False = el kill-switch SOLO se activa a mano (app/API). Llegar a ``max_total_drawdown``
+    # Decisión #39 (Sebastián): False = el kill-switch SOLO se activa a mano (app/API). Llegar a ``max_total_drawdown``
     # o un estado no finito ya no lo activan solos: se avisa en el diario/veredicto. ``True`` = comportamiento antiguo.
     kill_switch_auto: bool = True
 

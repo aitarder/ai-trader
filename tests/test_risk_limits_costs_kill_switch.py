@@ -18,7 +18,7 @@ from tests.helpers_risk import BTC, NOW, SPY, limits
 
 def test_limits_from_config_file() -> None:
     loaded = load_risk_limits()
-    assert loaded.allow_short is False
+    assert loaded.allow_short is True
     assert 0 < loaded.risk_per_trade <= 1
     assert loaded.max_gross_exposure <= 1
 

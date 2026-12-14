@@ -55,7 +55,7 @@ def all_long() -> list[Signal]:
 
 def test_example_config_loads_and_validates() -> None:
     p = load_params()
-    assert p.min_probability == 0.55 and p.full_probability == 0.56 and p.base_risk == 0.02  # decisión #37
+    assert p.min_probability == 0.55 and p.full_probability == 0.56 and p.base_risk == 0.02  # decisión #40
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
     assert p.correlation_groups == (
         CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),

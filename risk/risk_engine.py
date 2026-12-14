@@ -127,7 +127,7 @@ class RiskEngine:
         reasons: list[str] = []
 
         # Llegar al drawdown máximo ACTIVA el kill-switch (y sigue activo hasta que lo quite una persona), salvo con
-        # ``kill_switch_auto: false`` (decisión #36): entonces solo queda marcado en ``checks["drawdown"]`` como aviso.
+        # ``kill_switch_auto: false`` (decisión #39): entonces solo queda marcado en ``checks["drawdown"]`` como aviso.
         if _at_limit(state.drawdown, self.limits.max_total_drawdown):
             checks["drawdown"] = True
         if self.limits.kill_switch_auto and checks["drawdown"]:

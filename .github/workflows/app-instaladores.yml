@@ -1,28 +1,103 @@
 name: Instaladores de la app
-# Crea los instaladores de Mac (.dmg) y Windows (.exe y .msi) y los deja en un borrador de Release de GitHub.
-# Se lanza a mano: pestaña Actions → "Instaladores de la app" → Run workflow.
-# S22: el de Windows lleva dentro el servidor (API + motor, hecho con PyInstaller desde product_api/sidecar.py):
-# se instala y se abre desde el menú Inicio sin Python ni comandos. Un push a feat/instalador-windows lo construye
-# para probarlo (sin crear Release) y deja el .exe como artifact del run.
+# Crea los instaladores de la app: Windows (.exe y .msi), Mac (.dmg, Apple Silicon e Intel) y Linux (AppImage y .deb).
+# Todos llevan dentro el servidor (API + motor, hecho con PyInstaller desde product_api/sidecar.py): se instalan y
+# se abren sin Python ni comandos.
+#
+# Cuándo se lanza:
+# - push a main y "Run workflow" (Actions -> "Instaladores de la app") en main: construye y PUBLICA en la Release fija
+#   "app-ultima" (enlace de descarga estable, assets reemplazados en cada ejecución) + latest.json del actualizador.
+# - "Run workflow" en otra rama, o push a feat/instalador-windows / feat/instaladores-todos: solo construye y deja los
+#   instaladores como artifacts del run (sin tocar la Release).
+#
+# Actualizaciones firmadas (S25): si existe el secreto TAURI_SIGNING_PRIVATE_KEY y la clave pública está en
+# app/src-tauri/tauri.conf.json (plugins.updater.pubkey), el build firma y genera latest.json. Si falta alguna de las dos
+# cosas, el build sigue sin firmar y lo avisa (ver docs/INSTALAR.md, "Activar las actualizaciones").
 on:
   workflow_dispatch:
   push:
-    branches: [feat/instalador-windows]
+    branches: [main, feat/instalador-windows, feat/instaladores-todos]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+concurrency:
+  group: instaladores-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: write
+env:
+  TAG_FIJO: app-ultima
 jobs:
+  # Decide si se publica y deja la Release fija lista (sin assets viejos, apuntando a este commit).
+  preparar:
+    runs-on: ubuntu-latest
+    outputs:
+      publicar: ${{ steps.decidir.outputs.publicar }}
+    steps:
+      - id: decidir
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "publicar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publicar=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Rama ${{ github.ref_name }}: solo se construye (artifacts); la Release app-ultima solo se publica desde main."
+          fi
+      - name: Release fija app-ultima (crear o vaciar)
+        if: steps.decidir.outputs.publicar == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG_FIJO" --repo "$REPO" >/dev/null 2>&1; then
+            gh release view "$TAG_FIJO" --repo "$REPO" --json assets --jq '.assets[].name' | while IFS= read -r nombre; do
+              gh release delete-asset "$TAG_FIJO" "$nombre" --repo "$REPO" --yes
+            done
+            # El tag es solo un marcador: se mueve al commit que se construye ahora.
+            gh api -X PATCH "repos/$REPO/git/refs/tags/$TAG_FIJO" -f sha="$GITHUB_SHA" -F force=true
+            gh release edit "$TAG_FIJO" --repo "$REPO" --draft=false --prerelease=false --latest=false
+          else
+            gh release create "$TAG_FIJO" --repo "$REPO" --target "$GITHUB_SHA" --latest=false \
+              --title "AI Trader (última versión)" \
+              --notes "Instaladores de la última versión de main. Guía: docs/INSTALAR.md"
+          fi
+
   build:
+    needs: preparar
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
-            args: --target universal-apple-darwin
+            familia: mac
+            etiqueta: Mac-AppleSilicon
+            rust_targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles app,dmg
+          - platform: macos-15-intel
+            familia: mac
+            etiqueta: Mac-Intel
+            rust_targets: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles app,dmg
           - platform: windows-latest
-            args: --config src-tauri/tauri.sidecar.conf.json
+            familia: windows
+            etiqueta: Windows
+            rust_targets: ""
+            args: ""
+          - platform: ubuntu-22.04
+            familia: linux
+            etiqueta: Linux
+            rust_targets: ""
+            args: --bundles appimage,deb
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
+    env:
+      PUBLICAR: ${{ needs.preparar.outputs.publicar }}
     steps:
       - uses: actions/checkout@v4
+      - name: Dependencias de Linux (WebKit y herramientas de empaquetado)
+        if: matrix.familia == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libgtk-3-dev libssl-dev patchelf xdg-utils
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -30,17 +105,16 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_targets }}
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri -> target
-      # --- S22: servidor local dentro del instalador de Windows ----------------------------------------------
       - uses: actions/setup-python@v5
-        if: matrix.platform == 'windows-latest'
         with:
           python-version: "3.12"
+      # --- S22: servidor local dentro del instalador de Windows (sin cambios) ---------------------------------
       - name: Servidor de la app (PyInstaller)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.familia == 'windows'
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
@@ -65,7 +139,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\pyi-dist\servidor-app.exe" "app\src-tauri\binaries\servidor-app-$triple.exe"
           Get-ChildItem "app\src-tauri\binaries"
       - name: Probar el servidor empaquetado (arranca y responde)
-        if: matrix.platform == 'windows-latest'
+        if: matrix.familia == 'windows'
         shell: pwsh
         run: |
           $exe = "$env:RUNNER_TEMP\pyi-dist\servidor-app.exe"
@@ -87,24 +161,199 @@ jobs:
           Get-ChildItem -Recurse $datos | Select-Object -First 30 FullName
           if (-not $ok) { throw "la API empaquetada no ha respondido en 127.0.0.1:8765" }
           Write-Host "La API empaquetada responde."
+      # --- S25: lo mismo para Mac y Linux ----------------------------------------------------------------------
+      - name: Servidor de la app (PyInstaller)
+        if: matrix.familia != 'windows'
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[api,sources,ibkr,ai,llavero]" pyarrow pyinstaller
+          root="$(pwd)"
+          collect=()
+          for p in core data engine engine_ai events execution portfolio product_api risk strategies validation \
+                   backtest_and_sim tools uvicorn keyring; do
+            collect+=(--collect-submodules "$p")
+          done
+          # S26: llavero del sistema (keyring elige su backend al ejecutar, PyInstaller no lo ve solo)
+          if [ "${{ matrix.familia }}" = "mac" ]; then
+            collect+=(--hidden-import keyring.backends.macOS)
+          else
+            collect+=(--hidden-import keyring.backends.SecretService --hidden-import secretstorage --hidden-import jeepney)
+          fi
+          python -m PyInstaller --noconfirm --onefile --name servidor-app \
+            --paths "$root" \
+            --add-data "$root/config/*.example.yaml:config" \
+            --add-data "$root/.env.example:." \
+            "${collect[@]}" \
+            --distpath "$RUNNER_TEMP/pyi-dist" --workpath "$RUNNER_TEMP/pyi-build" \
+            --specpath "$RUNNER_TEMP" \
+            "$root/product_api/sidecar.py"
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          mkdir -p app/src-tauri/binaries
+          cp "$RUNNER_TEMP/pyi-dist/servidor-app" "app/src-tauri/binaries/servidor-app-$triple"
+          chmod +x "app/src-tauri/binaries/servidor-app-$triple"
+          ls -l app/src-tauri/binaries
+      - name: Probar el servidor empaquetado (arranca y responde)
+        if: matrix.familia != 'windows'
+        shell: bash
+        run: |
+          exe="$RUNNER_TEMP/pyi-dist/servidor-app"
+          "$exe" -m engine.backtest --help | head -2
+          datos="$RUNNER_TEMP/datos-prueba"
+          "$exe" --carpeta "$datos" --motor no >"$RUNNER_TEMP/servidor.out" 2>"$RUNNER_TEMP/servidor.err" &
+          pid=$!
+          ok=0
+          for i in $(seq 1 90); do
+            codigo="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8765/estado || true)"
+            if [ "$codigo" != "000" ] && [ -n "$codigo" ]; then ok=1; break; fi
+            sleep 2
+          done
+          kill "$pid" 2>/dev/null || true
+          cat "$RUNNER_TEMP/servidor.out" "$RUNNER_TEMP/servidor.err" || true
+          find "$datos" | head -30 || true
+          [ "$ok" = "1" ] || { echo "la API empaquetada no ha respondido en 127.0.0.1:8765"; exit 1; }
+          echo "La API empaquetada responde."
       # ---------------------------------------------------------------------------------------------------------
       - run: npm ci
         working-directory: app
+      # Configuración extra del build: servidor dentro (siempre) + artefactos del actualizador (solo con clave y firma).
+      - name: Configuración del build (servidor y firma del actualizador)
+        id: cfg
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os
+          base = "app/src-tauri/"
+          cfg = json.load(open(base + "tauri.sidecar.conf.json"))
+          pubkey = json.load(open(base + "tauri.conf.json")).get("plugins", {}).get("updater", {}).get("pubkey", "").strip()
+          clave = os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").strip()
+          firmar = bool(clave and pubkey)
+          if firmar:
+              extra = json.load(open(base + "tauri.updater.conf.json"))
+              cfg.setdefault("bundle", {}).update(extra["bundle"])
+          else:
+              faltan = []
+              if not clave:
+                  faltan.append("el secreto TAURI_SIGNING_PRIVATE_KEY")
+              if not pubkey:
+                  faltan.append("la clave publica en app/src-tauri/tauri.conf.json (plugins.updater.pubkey)")
+              print("::warning title=Sin actualizaciones firmadas::Falta " + " y ".join(faltan)
+                    + ". El instalador se construye SIN firmar y la app no se actualizara sola (docs/INSTALAR.md).")
+          json.dump(cfg, open(base + "tauri.ci.conf.json", "w"), indent=2)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as salida:
+              salida.write("firmar=" + ("true" if firmar else "false") + "\n")
+          PY
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
-          # Solo el lanzamiento a mano crea el borrador de Release; el push de prueba solo construye.
-          tagName: ${{ github.event_name == 'workflow_dispatch' && 'app-v__VERSION__' || '' }}
-          releaseName: ${{ github.event_name == 'workflow_dispatch' && 'AI Trader __VERSION__' || '' }}
-          releaseBody: "Instaladores de la app de escritorio. Mac: AI.Trader_..._universal.dmg · Windows: AI.Trader_..._x64-setup.exe (con el servidor dentro: no hace falta Python)"
-          releaseDraft: true
-          args: ${{ matrix.args }}
-      - name: Subir el instalador de Windows como artifact
-        if: matrix.platform == 'windows-latest'
+          # Solo main sube a la Release fija (la crea/vacía el job "preparar"). El resto solo construye.
+          tagName: ${{ env.PUBLICAR == 'true' && 'app-ultima' || '' }}
+          releaseName: ${{ env.PUBLICAR == 'true' && 'AI Trader (última versión)' || '' }}
+          releaseDraft: false
+          prerelease: false
+          # latest.json lo escribe el job "publicar" (los jobs en paralelo se pisarían al editarlo).
+          uploadUpdaterJson: false
+          args: --config src-tauri/tauri.ci.conf.json ${{ matrix.args }}
+      - name: Nombres fijos para el enlace de descarga (y subida a la Release)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fijos"
+          find app/src-tauri/target -type f -path '*/release/bundle/*' \
+            \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' \) |
+          while IFS= read -r f; do
+            ext="${f##*.}"
+            cp "$f" "$RUNNER_TEMP/fijos/AI-Trader-${{ matrix.etiqueta }}.$ext"
+          done
+          ls -l "$RUNNER_TEMP/fijos"
+          if [ "$PUBLICAR" = "true" ]; then
+            gh release upload "$TAG_FIJO" "$RUNNER_TEMP"/fijos/* --repo "${{ github.repository }}" --clobber
+          fi
+      - name: Subir los instaladores como artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Trader-Windows-instalador
-          path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
+          name: AI-Trader-${{ matrix.etiqueta }}-instalador
+          path: |
+            ${{ runner.temp }}/fijos/*
           if-no-files-found: error
+
+  # latest.json del actualizador: se genera a partir de las firmas (.sig) que hayan quedado en la Release.
+  publicar:
+    needs: [preparar, build]
+    if: ${{ always() && needs.preparar.outputs.publicar == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: latest.json (actualizador de Tauri)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib, subprocess, urllib.parse
+
+          repo, tag = os.environ["REPO"], os.environ["TAG_FIJO"]
+          version = json.load(open("app/src-tauri/tauri.conf.json"))["version"]
+
+
+          def gh(*args: str) -> str:
+              return subprocess.run(["gh", *args, "--repo", repo], check=True, capture_output=True, text=True).stdout
+
+
+          assets = [a["name"] for a in json.loads(gh("release", "view", tag, "--json", "assets"))["assets"]]
+          print("Assets en la Release:", *assets, sep="\n  ")
+
+
+          def plataformas(nombre: str) -> list[str]:
+              """Qué plataformas del actualizador sirve este archivo (None si no es un paquete de actualización)."""
+              bajo = nombre.lower()
+              if bajo.endswith(".app.tar.gz"):
+                  if "aarch64" in bajo:
+                      return ["darwin-aarch64"]
+                  if "x64" in bajo or "x86_64" in bajo:
+                      return ["darwin-x86_64"]
+                  return ["darwin-aarch64", "darwin-x86_64"]  # universal
+              if bajo.endswith("-setup.exe"):
+                  return ["windows-x86_64"]
+              if bajo.endswith(".appimage"):
+                  return ["linux-x86_64"]
+              return []
+
+
+          carpeta = pathlib.Path(os.environ["RUNNER_TEMP"]) / "firmas"
+          carpeta.mkdir(exist_ok=True)
+          plataformas_json: dict[str, dict[str, str]] = {}
+          for nombre in assets:
+              if not nombre.endswith(".sig") or nombre[:-4] not in assets:
+                  continue
+              paquete = nombre[:-4]
+              claves = plataformas(paquete)
+              if not claves:
+                  continue
+              gh("release", "download", tag, "--pattern", nombre, "--dir", str(carpeta), "--clobber")
+              firma = (carpeta / nombre).read_text().strip()
+              url = f"https://github.com/{repo}/releases/download/{tag}/{urllib.parse.quote(paquete)}"
+              for clave in claves:
+                  plataformas_json[clave] = {"signature": firma, "url": url}
+
+          if not plataformas_json:
+              print("::warning title=Sin latest.json::No hay paquetes firmados (.sig) en la Release: la app no se actualizara sola.")
+              raise SystemExit(0)
+          latest = {
+              "version": version,
+              "notes": f"AI Trader {version}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": plataformas_json,
+          }
+          destino = pathlib.Path(os.environ["RUNNER_TEMP"]) / "latest.json"
+          destino.write_text(json.dumps(latest, indent=2))
+          print(destino.read_text())
+          gh("release", "upload", tag, str(destino), "--clobber")
+          PY

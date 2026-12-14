@@ -4,7 +4,7 @@
 
 min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada). Calibrado
                          # 14 dic (14 ETF 2020-23): 0.52 PF 0.87, 0.55 PF 1.02, 0.58 PF 0.72 → se queda 0.55 (pico, no meseta)
-full_probability: 0.56   # decisión #37: riesgo completo (base_risk) en cuanto se pasa min_probability (antes 0.75: el
+full_probability: 0.56   # decisión #40: riesgo completo (base_risk) en cuanto se pasa min_probability (antes 0.75: el
                          # riesgo escalaba con p y salía 0,2-0,5 %, y la comisión mínima se comía la ventaja)
 base_risk: 0.02          # decisión #35 (antes 0.005); riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
                          # DECISIÓN #35 (2 %): el techo de risk/ ya es 0.02; para que el director PROPONGA 2 % poner aquí 0.02 (en

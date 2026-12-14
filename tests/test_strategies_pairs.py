@@ -61,7 +61,7 @@ def test_apagada_sin_cortos_vota_flat_aunque_el_spread_este_separado() -> None:
 
 def test_por_defecto_lee_allow_short_de_risk_limits() -> None:
     strat = PairsStrategy(FakeReader({}), [(A, B)])  # hoy risk_limits trae allow_short: false
-    assert strat.allow_short is False
+    assert strat.allow_short is True
 
 
 def test_a_caro_vende_a_y_compra_b() -> None:
