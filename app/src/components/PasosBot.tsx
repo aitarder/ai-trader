@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 
 // S42: instalar IB Gateway y Tailscale desde la app + guía paso a paso de «Este ordenador es el bot».
@@ -144,7 +144,7 @@ export function PasosBot() {
       "Listo: el inicio de sesión automático está preparado.",
     ).then(() => setPassword(""));
 
-  const textos: { titulo: string; que: string; cuerpo: JSX.Element; falla: string }[] = [
+  const textos: { titulo: string; que: string; cuerpo: ReactElement; falla: string }[] = [
     {
       titulo: "Tu cuenta de IBKR de práctica (paper)",
       que: "Es la cuenta con dinero de mentira donde el bot practica. La app guarda el usuario y la contraseña solo en este ordenador.",
