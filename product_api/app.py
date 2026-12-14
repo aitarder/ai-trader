@@ -42,6 +42,8 @@ Rutas (JSON):
   simulación (paper), así que los otros dos se guardan pero aún no se aplican (``aplicado: false``).
 - ``POST /kill-switch`` ``{"motivo": "..."}`` · ``POST /kill-switch/desactivar`` ``{"quien": "sebas"}``.
 - S30 (``product_api/pantallas.py``): ``/mercado``, ``/escaner``, ``/riesgo`` y ``/paper-real``.
+- S28: ``GET /hola`` (pública: solo «soy un AI Trader»), ``GET /tailscale`` (busca el bot en la red privada) y
+  ``/notificaciones`` (avisos al móvil con ntfy; ``product_api/red.py`` y ``notificaciones.py``).
 - S23 (``product_api/equipo.py``): modo equipo con ``TEAM_USERS`` en ``.env``; ``/equipo/yo``, ``/equipo/conectados``,
   ``/equipo/latido``, ``/equipo/actividad`` y ``/equipo/notas``. ``python -m product_api --host <ip>`` para escuchar
   en otra dirección (exige tokens).
@@ -92,6 +94,8 @@ from product_api import (
     funcional,
     funcional_routes,
     pantallas,
+    notificaciones,
+    red,
     seguridad,
     seguridad_routes,
 )
@@ -121,6 +125,7 @@ class ApiSettings:
     proposals_path: Path | None = None  # S7d: None = el de config/engine_ai
     team_users: tuple[equipo.TeamUser, ...] = ()  # S23: modo equipo (vacío = como siempre)
     team_dir: Path | None = None  # S23b: <AI_TRADER_HOME>/equipo (usuarios e invitaciones creados desde la app)
+    ntfy: notificaciones.NtfyConfig = field(default_factory=notificaciones.NtfyConfig)  # S28: avisos al móvil
 
     @property
     def status_path(self) -> Path:
@@ -154,7 +159,17 @@ class ApiSettings:
             runs_dir=root / "runs",
             reports_dir=root / "reports",
             web_dir=web if (web / "index.html").exists() else None,
+            ntfy=notificaciones.NtfyConfig.from_env(env),
         )
+
+
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("ai-trader")
+    except PackageNotFoundError:
+        return "dev"
 
 
 def _team_config() -> dict[str, Any]:
@@ -758,6 +773,12 @@ def create_app(
         limits=load_risk_limits,
         last_price=_last_close,
     )
+    red.add_routes(app, deps, version=_version())  # S28: /hola (pública, sin datos) y /tailscale
+    notifier = notificaciones.Notifier(
+        settings.ntfy, lambda: _journal_entries(settings), settings.state_dir / "notificaciones.json"
+    )
+    notificaciones.add_routes(app, deps, notifier)
+    app.state.notifier = notifier  # python -m product_api lo arranca en segundo plano
     if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()

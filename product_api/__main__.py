@@ -43,7 +43,11 @@ def main() -> int:
     if args.host not in equipo.LOCAL_HOSTS:
         who = ", ".join(u.name for u in settings.team_users) or "API_TOKEN único"
         print(f"Modo equipo: escuchando en {args.host}:{args.puerto} (acceso: {who})")
-    uvicorn.run(create_app(settings), host=args.host, port=args.puerto, access_log=not args.silencioso)
+    app = create_app(settings)
+    if settings.ntfy.enabled:  # S28: avisos al móvil (ntfy) en segundo plano
+        app.state.notifier.start()
+        print(f"Avisos al móvil encendidos (ntfy, tema {settings.ntfy.topic[:4]}…)")
+    uvicorn.run(app, host=args.host, port=args.puerto, access_log=not args.silencioso)
     return 0
 
 
