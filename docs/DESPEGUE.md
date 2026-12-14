@@ -11,8 +11,16 @@ confirme el anterior.**
 1. `git fetch` y mira `docs/hechos/S39.md`, `S40.md`, `S41.md`, `S42.md` en `origin/main` (deben existir).
 2. Que la Release fija tenga el instalador de Windows:
    `gh api repos/aitarder/ai-trader/releases/tags/app-ultima --jq '[.assets[].name]'` → debe salir
-   `AI-Trader-Windows.exe` (y una versión `0.3.2` o mayor en los nombres). Si no está, mira el último run de
-   *Instaladores de la app* en Actions: si está en marcha, dile que espere unos minutos; si falló, arréglalo.
+   `AI-Trader-Windows.exe` (y la versión en los nombres, p. ej. `AI.Trader_0.3.2_x64-setup.exe`). Si no está, mira el
+   último run de *Instaladores de la app* en Actions: si está en marcha, dile que espere; si falló, lee la anotación
+   del job. «The job was not started because recent account payments have failed or your spending limit…» = se
+   acabaron los minutos gratis de GitHub Actions (repo privado): no es un fallo del código; díselo a tu humano
+   (soluciones: subir el límite de gasto en *Billing & plans* de la organización aitarder, hacer público el repo,
+   o esperar al día 1 del mes). Mientras tanto sirve la versión que haya publicada.
+   - **0.3.2 o mayor**: guía de 7 pasos con botones «Instalar IB Gateway» e «Instalar Tailscale».
+   - **0.3.1**: tarjeta «Este ordenador es el bot» con IB Gateway y Tailscale, pero **sin** botones de instalar ni
+     guía de 7 pasos: si falta IB Gateway o Tailscale, que use «Abrir la descarga» / el enlace que enseña la app,
+     lo instale con todo por defecto y pulse «Comprobar otra vez». El resto del despegue es igual.
 3. `gh api 'repos/aitarder/ai-trader/pulls?state=open'`: si hay PR abiertos de la app, avísale antes de seguir.
 
 ## 1. Preparar la Surface (2 min)
@@ -45,7 +53,7 @@ Al abrir la app sale el asistente. En «¿Dónde corre el bot?» → **Este orde
 
 ## 4. Dejarlo fino (5 min)
 
-1. *Ajustes → Bot en este ordenador*: activar **Arrancar al iniciar Windows**.
+1. *Ajustes → tarjeta «Este ordenador es el bot»*: activar **Arrancar la app al iniciar sesión**.
 2. *Ajustes → Bloqueo con PIN*: poner un PIN.
 3. *Configuración del bot*:
    - **Datos y claves**: clave de **Finnhub** (noticias) y, si la tienen, de Claude.

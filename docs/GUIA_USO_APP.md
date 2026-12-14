@@ -108,7 +108,7 @@ operaciones, stops, informes de apertura y cierre, y errores.
 **Si este ordenador va a ser el bot** (por ejemplo la Surface):
 
 1. Instala la app como arriba. En el asistente elige **«Este ordenador es el bot»**.
-2. *Ajustes → Bot en este ordenador*:
+2. *Ajustes → tarjeta «Este ordenador es el bot»*:
    - **Traer mi bot de C:\AITrader** (si ya lo tenías montado a mano: copia diario, estado y ajustes; no borra nada).
    - Pon tu **usuario y contraseña de IBKR paper** en el asistente: se guardan en el llavero.
    - **IB Gateway:** si no está instalado, la app te da el enlace oficial y los pasos; después lo arranca sola en
