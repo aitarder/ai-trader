@@ -1,6 +1,6 @@
 [package]
 name = "ai-trader"
-version = "0.3.2"
+version = "0.3.3"
 description = "AI Trader: app de escritorio"
 edition = "2021"
 rust-version = "1.77"
