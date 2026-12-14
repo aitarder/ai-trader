@@ -20,11 +20,15 @@ import { Backtests } from "./views/Backtests";
 import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
 import { Equipo } from "./views/Equipo";
+import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
+import { Mercado } from "./views/Mercado";
 import { MonteCarlo } from "./views/MonteCarlo";
 import { Panel } from "./views/Panel";
+import { PaperReal } from "./views/PaperReal";
 import { Posiciones } from "./views/Posiciones";
+import { Riesgo } from "./views/Riesgo";
 
 // Los gráficos de velas cargan su librería solo al abrirlos.
 const Graficos = lazy(() => import("./views/Graficos").then((m) => ({ default: m.Graficos })));
@@ -32,6 +36,10 @@ const Graficos = lazy(() => import("./views/Graficos").then((m) => ({ default: m
 type Section =
   | "panel"
   | "posiciones"
+  | "mercado"
+  | "escaner"
+  | "riesgo"
+  | "paperreal"
   | "estadisticas"
   | "diario"
   | "graficos"
@@ -48,8 +56,12 @@ type Group = "Cuenta" | "Análisis" | "Agente" | "Sistema";
 const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; title: string; subtitle: string }[] = [
   { id: "panel", group: "Cuenta", label: "Panel", icon: "panel", title: "Panel", subtitle: "Cómo va la cuenta ahora mismo" },
   { id: "posiciones", group: "Cuenta", label: "Posiciones", icon: "posiciones", title: "Posiciones", subtitle: "Lo que hay abierto y sus stops" },
+  { id: "riesgo", group: "Cuenta", label: "Riesgo", icon: "stop", title: "Riesgo", subtitle: "Cuánto podría perder en un mal día y cómo va cada límite" },
+  { id: "paperreal", group: "Cuenta", label: "Paper y real", icon: "table", title: "Paper frente a real", subtitle: "Los resultados de cada cuenta uno al lado del otro, y «Probar» en el pasado" },
   { id: "estadisticas", group: "Cuenta", label: "Estadísticas", icon: "estadisticas", title: "Estadísticas", subtitle: "Aciertos, ganancias y pérdidas del agente, netos de costes" },
   { id: "diario", group: "Cuenta", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
+  { id: "mercado", group: "Análisis", label: "Mercado en vivo", icon: "chart", title: "Mercado en vivo", subtitle: "Precio, voto de cada estrategia, decisión y motivo" },
+  { id: "escaner", group: "Análisis", label: "Escáner", icon: "refresh", title: "Escáner", subtitle: "Los activos que sigue hoy el motor y por qué" },
   { id: "graficos", group: "Análisis", label: "Gráficos", icon: "velas", title: "Gráficos", subtitle: "Velas con entradas, salidas, stops e indicadores de cada estrategia" },
   { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
   { id: "estrategias", group: "Análisis", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
@@ -221,6 +233,10 @@ export function App() {
               <>
             {section === "panel" && <Panel status={status} goTo={setSection} />}
             {section === "posiciones" && <Posiciones status={status} />}
+            {section === "riesgo" && <Riesgo />}
+            {section === "paperreal" && <PaperReal />}
+            {section === "mercado" && <Mercado />}
+            {section === "escaner" && <Escaner />}
             {section === "estadisticas" && <Estadisticas />}
             {section === "diario" && <Diario />}
             {section === "graficos" && (
