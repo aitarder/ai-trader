@@ -37,6 +37,7 @@ from product_api.bot_local import (
     terminate_tree,
     utf8_env,
 )
+from product_api.instalar_app import Installer, InstallSpec
 
 GATEWAY_PORT_PAPER = 4002
 GATEWAY_DOWNLOAD_URL = "https://www.interactivebrokers.com/en/trading/ibgateway-stable.php"
@@ -56,6 +57,55 @@ TWO_FA_NOTICE = (
     "Si tu cuenta usa verificación en dos pasos (IBKR Mobile), mira el móvil la primera vez y aprueba el inicio "
     "de sesión. Si caduca, IBC lo reintenta solo; IBKR pide aprobarlo de nuevo cada semana."
 )
+
+GATEWAY_INSTALL_BASE = "https://download2.interactivebrokers.com/installers/ibgateway/stable-standalone/"
+GATEWAY_INSTALL_FILES = {
+    "win": "ibgateway-stable-standalone-windows-x64.exe",
+    "mac": "ibgateway-stable-standalone-macos-x64.dmg",
+    "linux": "ibgateway-stable-standalone-linux-x64.sh",
+}
+GATEWAY_INSTALL_HOSTS = frozenset({"download2.interactivebrokers.com"})
+GATEWAY_MIN_BYTES = 50_000_000
+
+
+def gateway_install_spec(platform: str) -> InstallSpec:
+    """Instalador OFICIAL de IB Gateway (estable) para este sistema y cómo se lanza."""
+    family = "win" if platform.startswith("win") else "mac" if platform == "darwin" else "linux"
+    name = GATEWAY_INSTALL_FILES[family]
+    if family == "win":
+        window = (
+            "Va a salir una ventana de Windows que pregunta «¿Quieres permitir que esta aplicación haga cambios?»: "
+            "pulsa «Sí». La instalación es silenciosa y tarda 1-2 minutos; no tienes que pulsar nada más."
+        )
+
+        def launch(path: Path) -> list[str] | None:
+            return [str(path), "-q"]  # install4j: modo silencioso
+
+    elif family == "mac":
+        window = (
+            "Se abrirá el instalador de IB Gateway (un disco .dmg): arrastra o pulsa «Siguiente» con las opciones "
+            "por defecto y, si te pide la contraseña del Mac, escríbela."
+        )
+
+        def launch(path: Path) -> list[str] | None:
+            return ["open", str(path)]
+
+    else:
+        window = "Se abrirá el instalador de IB Gateway en modo silencioso; tarda 1-2 minutos."
+
+        def launch(path: Path) -> list[str] | None:
+            return ["sh", str(path), "-q"]
+
+    return InstallSpec(
+        nombre="IB Gateway",
+        url=GATEWAY_INSTALL_BASE + name,
+        archivo=name,
+        min_bytes=GATEWAY_MIN_BYTES,
+        hosts=GATEWAY_INSTALL_HOSTS,
+        lanzar=launch,
+        ventana=window,
+    )
+
 
 FetchJson = Callable[[str], Any]
 Download = Callable[[str], bytes]
@@ -258,6 +308,7 @@ class GatewayManager:
         port_open: PortOpen = _default_port_open,
         relaunch_after: float = 60.0,
         poll: float = 0.5,
+        installer: Installer | None = None,
     ) -> None:
         import os
 
@@ -270,6 +321,11 @@ class GatewayManager:
         self._download = download
         self._port_open = port_open
         self.log = home / "engine_state" / "gateway.log"
+        self.installer = installer or Installer(
+            gateway_install_spec(self.platform),
+            folder=home / "descargas",
+            detect=lambda: detect_gateway(self.platform, self.env) is not None,
+        )
         self.supervisor = Supervisor(
             SupervisorSpec(
                 name="IB Gateway",

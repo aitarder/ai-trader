@@ -14,7 +14,10 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
+
+from product_api.instalar_app import Installer, InstallSpec
 
 DOWNLOADS = {
     "win": "https://tailscale.com/download/windows",
@@ -28,6 +31,66 @@ STATE_TEXT = {
     "Starting": "Tailscale está arrancando. Espera unos segundos y vuelve a comprobar.",
     "NoState": "Tailscale no ha terminado de arrancar. Espera unos segundos y vuelve a comprobar.",
 }
+TAILSCALE_WIN_URL = "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe"
+TAILSCALE_HOSTS = frozenset({"pkgs.tailscale.com"})
+TAILSCALE_LINUX_COMMAND = "curl -fsSL https://tailscale.com/install.sh | sh"
+TAILSCALE_MIN_BYTES = 10_000_000
+
+
+def tailscale_install_spec(platform: str) -> InstallSpec:
+    """Windows: instalador oficial; Mac: abre la descarga oficial; Linux: solo muestra el comando (no se ejecuta)."""
+    family = _family(platform)
+    if family == "win":
+        return InstallSpec(
+            nombre="Tailscale",
+            url=TAILSCALE_WIN_URL,
+            archivo="tailscale-setup-latest.exe",
+            min_bytes=TAILSCALE_MIN_BYTES,
+            hosts=TAILSCALE_HOSTS,
+            lanzar=lambda path: [str(path)],
+            ventana=(
+                "Va a salir una ventana de Windows que pregunta si permites cambios: pulsa «Sí». Después se abre "
+                "el instalador de Tailscale: pulsa «Install» y espera. Al acabar, inicia sesión con la cuenta "
+                "del equipo."
+            ),
+        )
+    if family == "mac":
+        return InstallSpec(
+            nombre="Tailscale",
+            url=DOWNLOADS["mac"],
+            archivo="",
+            min_bytes=0,
+            hosts=frozenset({"tailscale.com"}),
+            abrir_url=DOWNLOADS["mac"],
+            ayuda_manual=(
+                "He abierto la descarga oficial en tu navegador. Instala Tailscale desde la App Store o el "
+                "instalador, ábrelo y pulsa «Comprobar otra vez»."
+            ),
+        )
+    return InstallSpec(
+        nombre="Tailscale",
+        url=None,
+        archivo="",
+        min_bytes=0,
+        hosts=frozenset(),
+        comando_manual=TAILSCALE_LINUX_COMMAND,
+        ayuda_manual=(
+            "En Linux no ejecuto scripts por ti: abre una terminal, copia este comando oficial, pégalo y "
+            "pulsa Intro. Luego vuelve y pulsa «Comprobar otra vez»."
+        ),
+    )
+
+
+def tailscale_installer(folder: Path, platform: str | None = None) -> Installer:
+    def detect() -> bool:
+        from product_api import red
+
+        return red._tailscale_cmd() is not None
+
+    platform = sys.platform if platform is None else platform
+    return Installer(tailscale_install_spec(platform), folder=folder / "descargas", detect=detect)
+
+
 Run = Callable[[Sequence[str]], str]
 
 

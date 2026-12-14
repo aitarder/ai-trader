@@ -20,6 +20,7 @@ from product_api import importar, tailscale_app
 from product_api.bot_local import BotLocalService
 from product_api.conexiones import ConexionesService
 from product_api.gateway_local import GatewayError, GatewayManager
+from product_api.instalar_app import Installer
 
 LOCAL_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
@@ -36,6 +37,7 @@ class BotLocalHub:
         gateway: GatewayManager | None = None,
         listener: tailscale_app.TeamListener | None = None,
         tailscale: Callable[..., dict[str, Any]] = tailscale_app.estado,
+        tailscale_installer: Installer | None = None,
     ) -> None:
         self.home = home
         self.service = service or BotLocalService(home)
@@ -44,6 +46,7 @@ class BotLocalHub:
         )
         self.listener = listener or tailscale_app.TeamListener()
         self._tailscale = tailscale
+        self.tailscale_installer = tailscale_installer or tailscale_app.tailscale_installer(home)
         self.port = 8765
 
     def tailscale(self) -> dict[str, Any]:
@@ -104,6 +107,13 @@ class ImportarIn(BaseModel):
     carpeta: str = Field(max_length=500)
     sobrescribir: bool = False
     con_datos: bool = False
+
+
+def _with_program(state: dict[str, Any], installer: Installer, detect: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Al acabar (listo o manual) vuelve a detectar y añade el estado del programa."""
+    if state["fase"] in ("listo", "manual") and not installer.running:
+        return {**state, "programa": detect()}
+    return state
 
 
 def add_routes(
@@ -177,6 +187,28 @@ def add_routes(
             raise HTTPException(422, f"No se ha podido descargar o escribir IBC: {exc}") from exc
         note(request, "gateway_preparar", {})  # nunca el usuario ni la contraseña
         return out
+
+    @app.post("/bot-local/gateway/instalar", dependencies=guard)
+    def gateway_instalar(request: Request) -> dict[str, Any]:
+        only_local(request)
+        out = hub.gateway.installer.start()
+        note(request, "gateway_instalar", {})
+        return _with_program(out, hub.gateway.installer, hub.gateway.estado)
+
+    @app.get("/bot-local/gateway/instalar/estado", dependencies=guard)
+    def gateway_instalar_estado() -> dict[str, Any]:
+        return _with_program(hub.gateway.installer.estado(), hub.gateway.installer, hub.gateway.estado)
+
+    @app.post("/bot-local/tailscale/instalar", dependencies=guard)
+    def tailscale_instalar(request: Request) -> dict[str, Any]:
+        only_local(request)
+        out = hub.tailscale_installer.start()
+        note(request, "tailscale_instalar", {})
+        return _with_program(out, hub.tailscale_installer, hub.tailscale)
+
+    @app.get("/bot-local/tailscale/instalar/estado", dependencies=guard)
+    def tailscale_instalar_estado() -> dict[str, Any]:
+        return _with_program(hub.tailscale_installer.estado(), hub.tailscale_installer, hub.tailscale)
 
     @app.post("/bot-local/gateway/{accion}", dependencies=guard)
     def gateway_accion(accion: str, request: Request) -> dict[str, Any]:

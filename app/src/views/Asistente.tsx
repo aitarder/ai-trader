@@ -1,5 +1,6 @@
 import { BuscarBot } from "../components/BuscarBot";
 import { useState } from "react";
+import { PasosBot } from "../components/PasosBot";
 import { Icon } from "../components/Icon";
 import { Card, Segmented } from "../components/ui";
 import { ApiError, apiRequest, useApiClient } from "../lib/api";
@@ -189,7 +190,10 @@ export function Asistente({ onClose }: { onClose: () => void }) {
             ]}
           />
           {donde === "local" ? (
-            <p className="muted">El bot y la API correrán aquí. En los siguientes pasos conectas IBKR y la IA.</p>
+            <>
+              <p className="muted">El bot y la API correrán aquí. Sigue estos pasos: la app detecta lo que ya tienes hecho.</p>
+              <PasosBot />
+            </>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
               <div className="field">
