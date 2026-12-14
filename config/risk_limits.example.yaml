@@ -4,10 +4,12 @@
 
 allocated_capital: 10000        # solo valor inicial del simulador; en marcha manda PortfolioState.allocated_capital
 risk_per_trade: 0.02            # máximo a perder por operación si salta el stop (2 % del capital asignado, decisión #35)
-max_daily_loss: 0.03            # decisión #36 (14 dic): pérdida diaria que bloquea nuevas entradas (3 %). Con 2 % por
+max_daily_loss: 0.03            # decisión #39 (14 dic): pérdida diaria que bloquea nuevas entradas (3 %). Con 2 % por
                                 # operación, tras un stop completo aún cabe un segundo intento con riesgo reducido
 max_total_drawdown: 0.10        # drawdown que activa el kill-switch (10 %); con 2 % por operación son 5 pérdidas completas
                                 # seguidas. SIN CAMBIAR: la pérdida máxima total es decisión pendiente de Carlos y Sebastián
+kill_switch_auto: false         # decisión #39 (Sebastián, 14 dic): el kill-switch SOLO se activa a mano (app/API). Llegar a
+                                # max_total_drawdown ya no lo activa: queda como aviso. true = comportamiento antiguo (#28)
 max_trades_per_day: 8           # TECHO FIJO de entradas nuevas por día (decisión #34, S35); el director decide cuántas
                                 # hace falta (presupuesto diario) pero nunca pasa de aquí. Cierres y stops no cuentan
 max_exposure_per_asset: 0.20    # valor de una posición / capital asignado. Con 2 % de riesgo este tope manda cuando el stop es < 10 %:

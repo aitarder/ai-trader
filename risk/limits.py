@@ -43,6 +43,9 @@ class RiskLimits:
     # Techo fijo de entradas nuevas por día (decisión #34, S35). ``None`` = sin techo (compatible).
     # El director decide cuántas hace falta (presupuesto adaptativo) pero NUNCA puede pasar de este número.
     max_trades_per_day: int | None = None
+    # Decisión #39 (Sebastián): False = el kill-switch SOLO se activa a mano (app/API). Llegar a ``max_total_drawdown``
+    # o un estado no finito ya no lo activan solos: se avisa en el diario/veredicto. ``True`` = comportamiento antiguo.
+    kill_switch_auto: bool = True
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RiskLimits:
@@ -62,6 +65,9 @@ class RiskLimits:
             isinstance(max_trades, bool) or not isinstance(max_trades, int) or max_trades < 1
         ):
             raise ValueError(f"'max_trades_per_day' debe ser un entero >= 1 (o faltar), recibido {max_trades!r}")
+        auto = data.get("kill_switch_auto", True)
+        if not isinstance(auto, bool):
+            raise ValueError(f"'kill_switch_auto' debe ser true o false, recibido {auto!r}")
         return cls(
             allocated_capital=float(capital),
             risk_per_trade=_fraction(data, "risk_per_trade"),
@@ -71,6 +77,7 @@ class RiskLimits:
             max_gross_exposure=_fraction(data, "max_gross_exposure"),
             allow_short=allow_short,
             max_trades_per_day=max_trades,
+            kill_switch_auto=auto,
         )
 
 

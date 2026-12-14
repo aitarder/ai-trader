@@ -111,7 +111,7 @@ class RiskEngine:
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now debe llevar zona horaria (UTC)")
-        if _at_limit(state.drawdown, self.limits.max_total_drawdown):
+        if self.limits.kill_switch_auto and _at_limit(state.drawdown, self.limits.max_total_drawdown):
             self.kill_switch.activate(
                 f"drawdown {state.drawdown:.2%} >= máximo {self.limits.max_total_drawdown:.2%}", now
             )
@@ -126,9 +126,11 @@ class RiskEngine:
         checks = dict.fromkeys(CHECK_KEYS, False)
         reasons: list[str] = []
 
-        # Llegar al drawdown máximo ACTIVA el kill-switch (y sigue activo hasta que lo quite una persona).
+        # Llegar al drawdown máximo ACTIVA el kill-switch (y sigue activo hasta que lo quite una persona), salvo con
+        # ``kill_switch_auto: false`` (decisión #39): entonces solo queda marcado en ``checks["drawdown"]`` como aviso.
         if _at_limit(state.drawdown, self.limits.max_total_drawdown):
             checks["drawdown"] = True
+        if self.limits.kill_switch_auto and checks["drawdown"]:
             self.kill_switch.activate(
                 f"drawdown {state.drawdown:.2%} >= máximo {self.limits.max_total_drawdown:.2%}", now
             )

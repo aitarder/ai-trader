@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from core.config import load_config
 from core.contracts import AssetClass, Instrument
 from risk.costs import CostModel, CostParams
 from risk.kill_switch import KillSwitch
@@ -164,3 +165,13 @@ def test_kill_switch_estado_invalido_no_cierra_y_se_guarda() -> None:
     assert KillSwitch.from_dict(normal.to_dict()).closes_positions
     invalid.deactivate()
     assert not invalid.invalid_state
+
+
+def test_kill_switch_auto_por_defecto_y_validado() -> None:
+    """Sin la clave, comportamiento antiguo (automático); un valor que no es bool es un error."""
+    base = load_config("risk_limits")
+    data = {k: v for k, v in base.items() if k != "kill_switch_auto"}
+    assert RiskLimits.from_dict(data).kill_switch_auto is True
+    assert RiskLimits.from_dict({**data, "kill_switch_auto": False}).kill_switch_auto is False
+    with pytest.raises(ValueError):
+        RiskLimits.from_dict({**data, "kill_switch_auto": "false"})

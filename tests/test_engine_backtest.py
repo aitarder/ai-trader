@@ -153,13 +153,23 @@ def test_stops_solo_cuando_el_cierre_cruza_el_nivel(result: BacktestResult) -> N
 
 
 def test_kill_switch_por_drawdown_frena_las_entradas() -> None:
-    limits = replace(load_risk_limits(), max_total_drawdown=0.002)
+    """Modo automático antiguo (``kill_switch_auto: true``)."""
+    limits = replace(load_risk_limits(), max_total_drawdown=0.002, kill_switch_auto=True)
     res = backtest(market(), limits=limits)
     assert res.kill_switch_active
     first = min(d.decided_at for d in res.decisions if d.verdict.checks.get("drawdown"))
     later = [d for d in res.decisions if d.decided_at > first and d.verdict.proposal.direction is not Direction.FLAT]
     assert later and all(d.verdict.decision is RiskDecision.BLOCK for d in later)
     assert all(d.verdict.checks["kill_switch"] for d in later)
+
+
+def test_kill_switch_solo_manual_no_salta_por_drawdown() -> None:
+    """Decisión #39: con ``kill_switch_auto: false`` el drawdown máximo solo avisa y el bot sigue operando."""
+    limits = replace(load_risk_limits(), max_total_drawdown=0.002, kill_switch_auto=False)
+    res = backtest(market(), limits=limits)
+    assert not res.kill_switch_active
+    flagged = [d for d in res.decisions if d.verdict.checks.get("drawdown")]
+    assert flagged and not any(d.verdict.checks["kill_switch"] for d in flagged)
 
 
 def test_lector_de_ejecucion_separado() -> None:

@@ -641,10 +641,19 @@ class Engine:
         no saltaría nunca. Se activa el kill-switch como ``invalid_state`` (bloquea entradas y anula las pendientes,
         pero NO cierra: con datos rotos no se manda nada al broker) y se avisa en el diario. Sin más decisiones."""
         reason = f"estado de la cuenta no finito ({', '.join(invalid)}): solo se bloquea, NO se cierran posiciones"
-        if not self.kill_switch.active:
-            self.kill_switch.activate(reason, now, invalid_state=True)
-        self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
-        self._apply_kill_switch(now)
+        limits = getattr(self.risk, "limits", None)
+        if not getattr(limits, "kill_switch_auto", True):
+            # Decisión #39: el kill-switch solo se activa a mano. Este paso no decide nada (nada se manda al broker)
+            # y se avisa; risk/ además rechaza cualquier entrada con un estado no finito.
+            reason = (
+                f"estado de la cuenta no finito ({', '.join(invalid)}): paso sin decisiones (kill-switch solo manual)"
+            )
+            self.journal.record_note(Note(now, f"AVISO: {reason}"), self.mode)
+        else:
+            if not self.kill_switch.active:
+                self.kill_switch.activate(reason, now, invalid_state=True)
+            self.journal.record_note(Note(now, f"kill-switch activado: {reason}"), self.mode)
+            self._apply_kill_switch(now)
         self._state.last_now = now
         self._save()
         return StepResult(now=now, state=state, fills=fills, decisions=())
