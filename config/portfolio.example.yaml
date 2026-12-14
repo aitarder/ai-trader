@@ -25,7 +25,7 @@ correlation_groups:
     rho: 0.4
 
 # Director v2 (S9). Decidido (#26): un FLAT con confidence 0 es una abstención (no cuenta
-# en el denominador)? false = regla (1) de S2 tal cual (todo FLAT cuenta). Con true, las estrategias especialistas
+# en el denominador). false = regla (1) de S2 tal cual (todo FLAT cuenta). Con true, las estrategias especialistas
 # (pánico, resultados, cambio de mes) pueden abrir aunque haya muchas otras fuera de su ámbito.
 abstain_zero_confidence: true   # decisión #26 (7 dic), aplicada el 14 dic
 
