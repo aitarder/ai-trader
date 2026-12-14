@@ -88,6 +88,7 @@ from portfolio.ml_weights import MLConfig
 from product_api import (
     analisis_grafico,
     aprendizaje,
+    bot_local_routes,
     conexiones,
     conexiones_routes,
     dinero_real,
@@ -514,6 +515,7 @@ def create_app(
     lab_config: LabConfig | None = None,
     validation_runner: ValidationRunner | None = None,
     conexiones_service: conexiones.ConexionesService | None = None,
+    bot_local_hub: bot_local_routes.BotLocalHub | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
@@ -786,6 +788,10 @@ def create_app(
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()
     conexiones_routes.add_routes(app, conexiones_service, deps, note)
+    # S39: el bot dentro de la app (motor vigilado, IB Gateway con IBC, Tailscale, importar). No arranca nada solo.
+    hub = bot_local_hub or bot_local_routes.BotLocalHub(project_root(), conexiones_service)
+    app.state.bot_local = hub
+    bot_local_routes.add_routes(app, hub, deps, note)
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

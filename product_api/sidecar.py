@@ -120,12 +120,53 @@ def free_port(preferred: int) -> int:
         return int(sock.getsockname()[1])
 
 
+_active_hub: Any = None  # S39: el gestor del bot de esta app (para pararlo al cerrar)
+
+
+def shutdown_hub() -> None:
+    """Para el motor, IB Gateway y el panel del equipo si los lanzó esta app (nada queda huérfano)."""
+    hub = _active_hub
+    if hub is not None:
+        try:
+            hub.shutdown()
+        except Exception as exc:  # al cerrar no debe fallar nada
+            print(f"Al cerrar: {exc}", flush=True)
+
+
+def start_team_panel(app: Any, hub: Any, port: int) -> None:
+    """S39: con ``panel_equipo`` activo, escucha también en la IP de Tailscale (solo si hay tokens de equipo)."""
+    from product_api import equipo, tailscale_app
+    from product_api.app import ApiSettings
+
+    if not hub.service.config.panel_equipo:
+        return
+    ip = tailscale_app.estado(port=port).get("mi_ip")
+    settings = ApiSettings.load()
+    why = equipo.check_exposed_host(str(ip), users=settings.team_users, api_token=settings.token) if ip else None
+    allowed = why is None
+    if not allowed and settings.team_dir is not None:
+        allowed = equipo.TeamStore(settings.team_dir, static_users=settings.team_users).has_stored_users()
+    hub.start_team_listener(app, port=port, ip=ip, allowed=allowed, why_not=why)
+
+
 def _default_serve(port: int) -> None:
+    global _active_hub
     import uvicorn  # type: ignore[import-not-found,unused-ignore]
 
     from product_api.app import create_app
 
-    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_config=None)
+    app = create_app()
+    hub = app.state.bot_local
+    _active_hub = hub
+    try:
+        hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
+        start_team_panel(app, hub, port)
+    except Exception as exc:  # el bot no debe impedir que abra la app
+        print(f"Bot local: {exc}", flush=True)
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
+    finally:
+        shutdown_hub()
 
 
 def _default_start_engine(home: Path) -> subprocess.Popen[bytes] | None:
@@ -217,10 +258,15 @@ def main(
     os.chdir(home)
 
     port = free_port(args.puerto)
-    engine = (start_engine or _default_start_engine)(home) if args.motor == "auto" else None
+    # S39: con «este ordenador es el bot» activo, el motor lo lleva el gestor de la app (vigila y relanza).
+    from product_api.bot_local import BotLocalConfig
+
+    managed = BotLocalConfig.load(home).activo
+    engine = (start_engine or _default_start_engine)(home) if args.motor == "auto" and not managed else None
 
     def _close() -> None:
         stop_process(engine)
+        shutdown_hub()
         exit_now(0)
 
     stream = stdin or sys.stdin

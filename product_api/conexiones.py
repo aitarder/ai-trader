@@ -27,7 +27,13 @@ from typing import Any
 from execution.settings import PAPER_ACCOUNT_PREFIXES, REAL_MONEY_PORTS, read_dotenv
 
 KEYRING_SERVICE = "AI Trader"
-SECRET_NAMES: tuple[str, ...] = ("ANTHROPIC_API_KEY", "FINNHUB_API_KEY", "ALPHAVANTAGE_API_KEY", "IBKR_PASSWORD")
+SECRET_NAMES: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY",
+    "FINNHUB_API_KEY",
+    "ALPHAVANTAGE_API_KEY",
+    "IBKR_PASSWORD",
+    "IBKR_USUARIO",
+)
 PROBES: tuple[str, ...] = ("ibkr", "claude", "ollama", "finnhub", "alphavantage")
 TIMEOUT_S = 6.0
 DEFAULTS: dict[str, Any] = {
@@ -186,6 +192,19 @@ class ConexionesService:
         self.env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         with contextlib.suppress(OSError):
             os.chmod(self.env_path, 0o600)
+
+    def get_secret(self, name: str) -> str | None:
+        """Valor guardado (S39: solo para configurar IBC en este ordenador; las rutas nunca lo devuelven)."""
+        if name not in SECRET_NAMES:
+            return None
+        return self.env.get(name) or self._keyring_get(name) or read_dotenv(self.env_path).get(name) or None
+
+    def set_env_value(self, name: str, value: str) -> None:
+        """Fija ``NOMBRE=valor`` en el .env de la carpeta de datos (S39: IBKR_HOST, IBKR_PORT, IBKR_ACCOUNT)."""
+        if any(c in value for c in "\r\n"):
+            raise ConexionError("El valor no es válido.")
+        self._write_env(name, value)
+        self.env[name] = value
 
     def has_secret(self, name: str) -> bool:
         return bool(self.env.get(name) or self._keyring_get(name) or read_dotenv(self.env_path).get(name))
