@@ -15,8 +15,14 @@ enforce_stops: true
 # Una orden enviada sin ejecución pasado este tiempo se avisa en el diario (no se olvida: el broker la sigue
 # teniendo). Mientras está pendiente, el activo no recibe órdenes nuevas (evita duplicados).
 pending_order_timeout_hours: 120
+reentry_cooldown_hours: 72         # pausa tras un stop con pérdida: 3 días sin volver a entrar en el mismo activo y lado (14 dic; 0 = sin pausa)
 
 # Estado del motor (kill-switch, stops, órdenes pendientes) y diario en modo paper/live. Ignorado por git.
 state_path: engine_state/engine_state.json
 journal_path: engine_state/journal.jsonl
 
+
+# Estrategias que votan en paper y real (engine.strategy_roster): las 3 ★ + las que tools.validar_todo aprueba solo.
+# Una aprobación entra en vigor tras strategy_veto_hours (plazo para vetarla: python -m engine.strategy_roster --vetar ID).
+strategies_approved_path: engine_state/strategies_approved.json
+strategy_veto_hours: 24
