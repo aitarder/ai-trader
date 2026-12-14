@@ -48,25 +48,21 @@ descarga, para el servidor local, se instala y se reinicia sola (tarda unos segu
 (sin internet, sin firma), no pasa nada: sigue la versión actual. Para desactivarlo: variable de entorno
 `AI_TRADER_SIN_ACTUALIZAR=1`.
 
-### Activar las actualizaciones (se hace una sola vez)
-Hasta que se haga, los instaladores se construyen **sin firmar** y la app no se actualiza sola (el workflow lo avisa).
+### Actualizaciones automáticas (activadas en la 0.3.5)
+La clave pública está en `app/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) y la privada va en el secreto
+de GitHub `TAURI_SIGNING_PRIVATE_KEY` (sin contraseña). Con las dos, cada push a `main` firma los instaladores y
+publica `latest.json` en `app-ultima`.
 
-1. Genera la clave (en PowerShell, dentro de la carpeta `app`):
-   ```
-   npm ci
-   npx tauri signer generate --ci -w "$HOME\.tauri\ai-trader.key"
-   ```
-   Crea dos archivos: `ai-trader.key` (**privada**, nunca al repo ni a nadie) y `ai-trader.key.pub` (pública).
-   Con `--ci` no lleva contraseña. Si prefieres contraseña, quita `--ci` y guárdala como secreto
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-2. Copia el contenido de `ai-trader.key.pub` en `app/src-tauri/tauri.conf.json`, en `plugins.updater.pubkey`.
-3. Guarda la privada como secreto de GitHub (repo -> Settings -> Secrets and variables -> Actions -> New secret)
-   con nombre `TAURI_SIGNING_PRIVATE_KEY` y como valor el contenido de `ai-trader.key`. O con `gh`:
-   `Get-Content "$HOME\.tauri\ai-trader.key" -Raw | gh secret set TAURI_SIGNING_PRIVATE_KEY`
-4. Haz Merge a `main` (o lanza el workflow): ya firma y publica `latest.json`.
+Qué hace la app instalada: al abrirse y cada 30 min mira `latest.json`. Si hay una versión **mayor** que la suya,
+la descarga, avisa con una notificación, cierra el servidor y el motor, la instala y se vuelve a abrir; el servidor
+nuevo arranca IB Gateway y el motor solo. El instalador (también si se instala a mano encima) cierra antes todos
+los `servidor-app.exe` (`app/src-tauri/windows/hooks.nsh`), así ya no sale «Error opening file for writing».
 
-Guarda una copia de la clave privada en un sitio seguro: si se pierde, las apps ya instaladas no podrán
-actualizarse y habrá que reinstalar a mano.
+**Regla:** un cambio que deba llegar a la app instalada tiene que subir la versión en `app/package.json`,
+`app/src-tauri/Cargo.toml` y `app/src-tauri/tauri.conf.json`. Sin subirla, la app no ve nada nuevo.
+
+Si se pierde la clave privada, las apps instaladas ya no podrán actualizarse: habría que generar otra
+(`npx tauri signer generate --ci -w ai-trader.key`), cambiar la pública y reinstalar a mano una vez.
 
 ## Cómo se publican (para quien mantiene el repo)
 Workflow `.github/workflows/app-instaladores.yml`: se lanza con cada push a `main` y a mano (Actions -> "Instaladores de

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AI Trader",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "identifier": "com.aitrader.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -31,11 +31,11 @@
     "shortDescription": "Panel de control del motor de AI Trader",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" },
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": { "nsis": { "installMode": "currentUser", "installerHooks": "./windows/hooks.nsh" } }
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVFRUFGREMyMUM2RTY5MDIKUldRQ2FXNGN3djNxWHFldEZ6S3JLM244bWsvTTA5VXVBQks2ZVByb1lrNTZOajk5dWJ6bXVUcXYK",
       "endpoints": ["https://github.com/aitarder/ai-trader/releases/download/app-ultima/latest.json"],
       "windows": { "installMode": "passive" }
     }
