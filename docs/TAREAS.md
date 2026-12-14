@@ -65,6 +65,12 @@ construye pero queda **apagado** hasta que los dos lo activen tras validación y
 | C30 | Carlos | Análisis profesional | `feat/analisis-pro` | Varios plazos a la vez (semana, día, hora), tipo de mercado (tendencia, lateral, pánico) para elegir estrategias, niveles clave (soportes, resistencias, volumen), contexto (VIX, dólar, tipos) y fuerza relativa por sectores. Como estrategias o datos nuevos; cada una pasa validación |
 | S35 | Sebastián | Director con tope diario y gestión profesional | `feat/director-gestion-pro` | **Máximo de operaciones al día decidido y medido por el director** (según la ventaja neta de costes que va midiendo) con un techo fijo en `risk/` que nunca se pasa; plan por operación con entrada, stop y objetivo y **beneficio esperado ≥ 2 veces el riesgo**; tamaño según volatilidad, salidas parciales, evitar la apertura; **riesgo por operación 2 %** (decisión #35) revisando que cuadre con los demás límites |
 
+### Fase 3c · Análisis dibujado en el gráfico (vídeo de Carlos, 14 dic)
+
+| ID | Dueño | Bloque | Rama | Qué entregar |
+| --- | --- | --- | --- | --- |
+| S37 | Sebastián | Botón «Analizar este gráfico» | `feat/grafico-analizado` | Como en el vídeo (estilo LuxAlgo Quant): en Gráficos (y en el móvil por el panel remoto), un botón y un chat «Analiza mi gráfico» que **dibuja** sobre las velas los niveles clave y zonas de liquidez (C30), la idea de operación del director con entrada, stop y objetivo en cajas verde y roja (plan de S35), el camino esperado (mediana de Monte Carlo) y el tipo de mercado. Los dibujos los calcula el motor (determinista, reproducible); Claude solo los explica en texto y nunca da órdenes |
+
 **Decisiones que necesita la Versión 2:** capital y pérdida máxima para el real; cortos sí/no; umbrales de aprobado;
 futuros (paquete de datos) sí/no; firma de pago sí/no; cómo funcionan los modos semiautomático y automático.
 
