@@ -1,0 +1,373 @@
+"""Escáner diario (bloque C25): filtra por liquidez, puntúa por oportunidad y elige ~N activos.
+
+Flujo: ``SymbolSource`` (qué mirar: escáner de IBKR o lista amplia de la config) -> ``CandidateSource`` (datos del día
+ANTERIOR de cada símbolo) -> filtro de liquidez -> puntuación por percentiles -> top ``cap``. Se guarda el resultado y
+el porqué en ``engine_state/scanner.json`` (y una línea por escaneo en ``scanner_log.jsonl``).
+
+Puntuación (0-1): suma ponderada de cuatro factores. ``momentum``, ``gap`` y ``rel_volume`` son el percentil del valor
+absoluto entre los candidatos líquidos (los cortos están permitidos: caer fuerte también es oportunidad);
+``volatility`` es 1 cuando el ATR% es el objetivo y baja hacia 0 al alejarse.
+
+Point-in-time: un candidato con ``as_of > now`` lanza ``LookAheadError``. Sin red o con IBKR caído, ``today`` no
+revienta: devuelve la última lista guardada marcada ``stale``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+from zoneinfo import ZoneInfo
+
+from core.contracts import AssetClass, Instrument, LookAheadError
+from data.models import DataSourceUnavailableError
+from scanner.model import (
+    PICK_HELD,
+    PICK_ROTATION,
+    PICK_SCAN,
+    PICK_STALE,
+    Candidate,
+    ScannerConfig,
+    ScannerPick,
+)
+
+NY = ZoneInfo("America/New_York")
+
+
+class SymbolSource(Protocol):
+    """Qué activos mirar hoy (miles). Puede lanzar ``DataSourceUnavailableError``."""
+
+    def symbols(self, now: datetime) -> list[Instrument]: ...
+
+
+class CandidateSource(Protocol):
+    """Datos del día anterior de cada activo. Los que no tengan datos suficientes simplemente no salen."""
+
+    def candidates(
+        self, instruments: Sequence[Instrument], now: datetime, config: ScannerConfig
+    ) -> list[Candidate]: ...
+
+
+class SpreadSource(Protocol):
+    """Spread relativo en vivo de un grupo pequeño de símbolos (opcional)."""
+
+    def spreads(self, instruments: Sequence[Instrument]) -> dict[str, float]: ...
+
+
+# ------------------------------------------------------------------------------------------------ puntuación
+
+
+def _percentile_ranks(values: Sequence[float]) -> list[float]:
+    """Percentil 0-1 de cada valor (empates con el mismo rango medio). Un solo valor -> 0.5."""
+    n = len(values)
+    if n == 1:
+        return [0.5]
+    order = sorted(range(n), key=lambda i: values[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        avg = (i + j) / 2 / (n - 1)
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def liquidity_rejection(c: Candidate, config: ScannerConfig) -> str | None:
+    """Motivo de descarte por liquidez, o ``None`` si pasa."""
+    if c.price < config.min_price:
+        return "precio_minimo"
+    if c.avg_dollar_volume < config.min_dollar_volume:
+        return "volumen_dolares"
+    if c.spread_pct is not None and c.spread_pct > config.max_spread_pct:
+        return "spread"
+    return None
+
+
+def _reason(c: Candidate, factors: Mapping[str, float], config: ScannerConfig) -> str:
+    parts = [
+        f"momentum {c.momentum * 100:+.1f} % en {config.momentum_days} d",
+        f"volumen {c.volume_ratio:.1f}x lo normal",
+        f"hueco {c.gap_pct * 100:+.1f} %",
+        f"ATR {c.atr_pct * 100:.1f} %",
+        f"liquidez {c.avg_dollar_volume / 1e6:.0f} M$/día",
+    ]
+    if c.spread_pct is not None:
+        parts.append(f"spread {c.spread_pct * 100:.2f} %")
+    best = max(factors, key=lambda k: factors[k] * 1.0)
+    return f"punt. {sum(factors.values()):.2f}; destaca {best}; " + ", ".join(parts)
+
+
+def score_candidates(candidates: Sequence[Candidate], config: ScannerConfig) -> list[ScannerPick]:
+    """Puntúa candidatos YA líquidos y los devuelve ordenados de mejor a peor (rank desde 1)."""
+    if not candidates:
+        return []
+    mom = _percentile_ranks([abs(c.momentum) for c in candidates])
+    gap = _percentile_ranks([abs(c.gap_pct) for c in candidates])
+    rel = _percentile_ranks([c.volume_ratio for c in candidates])
+    w = config.weights
+    picks: list[ScannerPick] = []
+    for i, c in enumerate(candidates):
+        vol = max(0.0, 1.0 - abs(c.atr_pct - config.target_atr_pct) / config.target_atr_pct)
+        parts = {
+            "momentum": w["momentum"] * mom[i],
+            "volatility": w["volatility"] * vol,
+            "gap": w["gap"] * gap[i],
+            "rel_volume": w["rel_volume"] * rel[i],
+        }
+        picks.append(ScannerPick(c.instrument, sum(parts.values()), _reason(c, parts, config), PICK_SCAN, 0, parts))
+    picks.sort(key=lambda p: (-p.score, p.instrument.symbol))
+    return [replace(p, rank=n) for n, p in enumerate(picks, start=1)]
+
+
+@dataclass(frozen=True, slots=True)
+class ScanResult:
+    """Un escaneo completo: lo elegido y las cuentas de lo descartado."""
+
+    as_of: datetime
+    session: str  # fecha de la sesión (Nueva York) AAAA-MM-DD
+    source: str
+    reviewed: int  # símbolos revisados
+    with_data: int  # con datos suficientes
+    rejected: Mapping[str, int]
+    picks: tuple[ScannerPick, ...]
+    all_scored: tuple[ScannerPick, ...] = field(default=(), repr=False)  # para rotar sin volver a pedir datos
+
+
+def run_scan(
+    instruments: Sequence[Instrument],
+    source: CandidateSource,
+    config: ScannerConfig,
+    now: datetime,
+    *,
+    spread_source: SpreadSource | None = None,
+    label: str = "",
+) -> ScanResult:
+    """Un escaneo: datos -> liquidez -> puntuación -> top ``cap``. ``now`` debe llevar zona horaria."""
+    if now.tzinfo is None:
+        raise ValueError("now debe llevar zona horaria")
+    candidates = source.candidates(instruments, now, config)
+    rejected: dict[str, int] = {}
+    liquid: list[Candidate] = []
+    for c in candidates:
+        if c.as_of > now:
+            raise LookAheadError(
+                f"{c.instrument.symbol}: datos de {c.as_of.isoformat()} posteriores a {now.isoformat()}"
+            )
+        why = liquidity_rejection(c, config)
+        if why:
+            rejected[why] = rejected.get(why, 0) + 1
+        else:
+            liquid.append(c)
+    if spread_source is not None and liquid:
+        # el spread se pide solo a los mejores (las peticiones en vivo son caras)
+        short = score_candidates(liquid, config)[: config.cap * 2]
+        spreads = spread_source.spreads([p.instrument for p in short])
+        keep = {p.instrument.symbol for p in short}
+        refined: list[Candidate] = []
+        for c in liquid:
+            if c.instrument.symbol not in keep:
+                continue
+            sp = spreads.get(c.instrument.symbol)
+            c2 = replace(c, spread_pct=sp) if sp is not None else c
+            why = liquidity_rejection(c2, config)
+            if why:
+                rejected[why] = rejected.get(why, 0) + 1
+            else:
+                refined.append(c2)
+        liquid = refined
+    scored = score_candidates(liquid, config)
+    return ScanResult(
+        as_of=now.astimezone(UTC),
+        session=now.astimezone(NY).date().isoformat(),
+        source=label,
+        reviewed=len(instruments),
+        with_data=len(candidates),
+        rejected=rejected,
+        picks=tuple(scored[: config.cap]),
+        all_scored=tuple(scored),
+    )
+
+
+# ------------------------------------------------------------------------------------------------ estado
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class DailyScanner:
+    """Implementa ``ScannerSource``: escanea una vez por sesión y rota durante el día si se pide."""
+
+    def __init__(
+        self,
+        config: ScannerConfig,
+        symbol_sources: Sequence[tuple[str, SymbolSource]],
+        candidates: CandidateSource,
+        *,
+        spread_source: SpreadSource | None = None,
+        held_symbols: Callable[[], set[str]] | None = None,
+    ) -> None:
+        self._config = config
+        self._symbol_sources = list(symbol_sources)
+        self._candidates = candidates
+        self._spread = spread_source
+        self._held = held_symbols or (lambda: set())
+
+    # --- API pública (ScannerSource)
+    def today(self, now: datetime) -> list[ScannerPick]:
+        if now.tzinfo is None:
+            raise ValueError("now debe llevar zona horaria")
+        state = self._load_state()
+        session = now.astimezone(NY).date().isoformat()
+        try:
+            if state is None or state["session"] != session:
+                return self._scan_and_save(now, session, state)
+            picks = [ScannerPick.from_json(p) for p in state["picks"]]
+            if self._config.rotation_enabled and self._rotation_due(state, now):
+                picks = self._rotate(now, session, state, picks)
+            return self._with_held(picks)
+        except (DataSourceUnavailableError, OSError) as exc:
+            return self._stale(state, f"{type(exc).__name__}: {exc}")
+
+    # --- escaneo de la mañana
+    def _gather(self) -> tuple[list[Instrument], str]:
+        seen: dict[str, Instrument] = {}
+        used: list[str] = []
+        errors: list[str] = []
+        for name, source in self._symbol_sources:
+            try:
+                found = source.symbols(datetime.now(UTC))
+            except DataSourceUnavailableError as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            used.append(name)
+            for inst in found:
+                seen.setdefault(inst.symbol, inst)
+        if not seen:
+            raise DataSourceUnavailableError("el escáner no tiene de dónde sacar símbolos: " + "; ".join(errors))
+        return list(seen.values()), "+".join(used)
+
+    def _scan_and_save(self, now: datetime, session: str, previous: dict[str, Any] | None) -> list[ScannerPick]:
+        instruments, label = self._gather()
+        result = run_scan(instruments, self._candidates, self._config, now, spread_source=self._spread, label=label)
+        picks = list(result.picks)
+        if not picks:
+            raise DataSourceUnavailableError("ningún candidato pasó el filtro (¿sin datos del día anterior?)")
+        self._save(result, picks, now, "scan", previous)
+        return self._with_held(picks)
+
+    # --- rotación
+    def _rotation_due(self, state: Mapping[str, Any], now: datetime) -> bool:
+        last = datetime.fromisoformat(str(state.get("last_rotation_at") or state["as_of"]))
+        return now - last >= timedelta(hours=self._config.rotation_every_hours)
+
+    def _rotate(
+        self, now: datetime, session: str, state: dict[str, Any], current: list[ScannerPick]
+    ) -> list[ScannerPick]:
+        """Cambia como mucho ``rotation_max_swaps`` activos flojos por otros que ahora puntúan claramente más."""
+        cfg = self._config
+        instruments, label = self._gather()
+        result = run_scan(instruments, self._candidates, cfg, now, spread_source=self._spread, label=label)
+        fresh = {p.instrument.symbol: p for p in result.all_scored}
+        held = self._held()
+        # puntuación actual de lo que ya está en la lista (si ya no puntúa o no es líquido, vale 0)
+        current_scores = {
+            p.instrument.symbol: fresh[p.instrument.symbol].score if p.instrument.symbol in fresh else 0.0
+            for p in current
+        }
+        weakest = sorted((s for s in current_scores if s not in held), key=lambda s: current_scores[s])
+        newcomers = [p for p in result.all_scored if p.instrument.symbol not in current_scores]
+        out = {p.instrument.symbol: p for p in current}
+        swaps: list[str] = []
+        for new in newcomers:
+            if len(swaps) >= cfg.rotation_max_swaps or not weakest:
+                break
+            victim = weakest[0]
+            if new.score <= current_scores[victim] * (1.0 + cfg.rotation_margin) + 1e-12:
+                break  # ordenados: ya ningún otro supera al peor
+            weakest.pop(0)
+            del out[victim]
+            out[new.instrument.symbol] = replace(
+                new,
+                kind=PICK_ROTATION,
+                reason=f"rotación: entra por {new.score:.2f} y sale {victim} ({current_scores[victim]:.2f}); "
+                + new.reason,
+            )
+            swaps.append(f"{victim}->{new.instrument.symbol}")
+        # nunca pasa del tope, pase lo que pase
+        ordered = sorted(out.values(), key=lambda p: (-p.score, p.instrument.symbol))[: cfg.cap]
+        picks = [replace(p, rank=n) for n, p in enumerate(ordered, start=1)]
+        self._save(result, picks, now, "rotation", state, swaps=swaps)
+        return picks
+
+    # --- posiciones abiertas: nunca se sueltan
+    def _with_held(self, picks: list[ScannerPick]) -> list[ScannerPick]:
+        have = {p.instrument.symbol for p in picks}
+        extra = []
+        for sym in sorted(self._held() - have):
+            inst = Instrument(sym, AssetClass.STOCK, "USD", None)
+            extra.append(ScannerPick(inst, 0.0, "posición abierta: se sigue hasta cerrarla", PICK_HELD, 0))
+        return picks + extra
+
+    # --- estado en disco
+    def _load_state(self) -> dict[str, Any] | None:
+        path = self._config.state_path
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or "session" not in data or not isinstance(data.get("picks"), list):
+            return None
+        return data
+
+    def _stale(self, state: dict[str, Any] | None, why: str) -> list[ScannerPick]:
+        if state is None:
+            return self._with_held([])
+        picks = [replace(ScannerPick.from_json(p), kind=PICK_STALE) for p in state["picks"]]
+        return self._with_held(picks)
+
+    def _save(
+        self,
+        result: ScanResult,
+        picks: list[ScannerPick],
+        now: datetime,
+        event: str,
+        previous: Mapping[str, Any] | None,
+        *,
+        swaps: Sequence[str] = (),
+    ) -> None:
+        cfg = self._config
+        state = {
+            "version": 1,
+            "session": result.session,
+            "as_of": result.as_of.isoformat(),
+            "last_rotation_at": now.astimezone(UTC).isoformat(),
+            "event": event,
+            "source": result.source,
+            "reviewed": result.reviewed,
+            "with_data": result.with_data,
+            "rejected": dict(result.rejected),
+            "max_picks": cfg.cap,
+            "swaps": list(swaps),
+            "picks": [p.to_json() for p in picks],
+        }
+        try:
+            _atomic_write(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
+            line = {k: v for k, v in state.items() if k != "picks"}
+            line["symbols"] = [p.instrument.symbol for p in picks]
+            cfg.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with cfg.log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError:
+            pass  # sin disco no se pierde la lista del día; solo el registro

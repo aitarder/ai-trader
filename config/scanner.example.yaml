@@ -1,0 +1,52 @@
+# Escáner diario del mercado (bloque C25). Para cambiarlo, copia este archivo a config/scanner.yaml.
+# Cada mañana antes de la apertura revisa miles de acciones y ETF de EE. UU. con datos del día ANTERIOR (point-in-time)
+# y elige ~max_picks por oportunidad y liquidez. El motor en tiempo real (S29) lee la lista con ScannerSource.today().
+# APAGADO por defecto: apagado, nada cambia. Solo lectura de datos; no envía órdenes.
+enabled: false
+
+max_picks: 90          # activos de la lista del día
+max_lines: 100         # líneas de datos gratis de IBKR (tope duro)
+reserved_lines: 10     # se dejan libres (índices de referencia, posiciones fuera de lista...). max_picks + reserved <= max_lines
+
+# Qué cuenta como "oportunidad" (se normalizan y suman; solo importa la proporción).
+weights: {momentum: 0.30, volatility: 0.20, gap: 0.20, rel_volume: 0.30}
+momentum_days: 20      # ventana del momentum (retorno)
+avg_window_days: 20    # ventana del volumen medio y del ATR
+target_atr_pct: 0.025  # volatilidad "útil": ATR diario del 2,5 % del precio puntúa 1; muy quieto o muy loco, menos
+
+# Liquidez: lo que no pasa estos filtros ni se puntúa.
+liquidity:
+  min_price: 5.0                  # sin "penny stocks"
+  min_dollar_volume: 20000000     # volumen medio diario en dólares
+  max_spread_pct: 0.005           # spread máximo 0,5 % (solo si se conoce; el de IBKR se pide a los mejores)
+
+# Rotación durante el día (apagada por defecto): cada X horas se reescanea y se cambian como mucho max_swaps activos
+# flojos por otros que puntúan margin (15 %) más. Nunca pasa de max_picks y nunca suelta una posición abierta.
+rotation:
+  enabled: false
+  every_hours: 3
+  max_swaps: 10
+  margin: 0.15
+
+# Escáner de IBKR (reqScannerSubscription vía ib_async; gratis con IB Gateway abierto). Si no está conectado se
+# usa solo la lista de abajo.
+ibkr:
+  enabled: true
+  instruments: [STK, ETF.EQ.US]
+  location: STK.US.MAJOR
+  scan_codes: [TOP_PERC_GAIN, TOP_PERC_LOSE, HOT_BY_VOLUME, MOST_ACTIVE, HIGH_OPEN_GAP, LOW_OPEN_GAP]
+  rows_per_scan: 50
+
+# Lista amplia de respaldo (se suma a lo que devuelva IBKR). Puedes ampliarla a miles en config/scanner.yaml.
+# PROVISIONAL: grandes y líquidas de hoy (sesgo de supervivencia: sirve para operar HOY, no para backtests).
+fallback:
+  stocks: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, AVGO, AMD, NFLX, ORCL, ADBE, CRM, INTC, QCOM, MU, CSCO, IBM, TXN, AMAT,
+           LRCX, PANW, SNOW, PLTR, SHOP, UBER, ABNB, COIN, SQ, PYPL, JPM, BAC, WFC, C, GS, MS, SCHW, V, MA, AXP, BLK,
+           XOM, CVX, COP, OXY, SLB, UNH, JNJ, LLY, PFE, MRK, ABBV, TMO, ABT, MRNA, BMY, GILD, AMGN, VRTX, REGN,
+           WMT, COST, HD, LOW, TGT, MCD, SBUX, NKE, DIS, KO, PEP, PG, PM, CMG, BA, CAT, DE, GE, HON, LMT, RTX,
+           UPS, FDX, F, GM, RIVN, LCID, T, VZ, TMUS, CMCSA, AAL, DAL, UAL, CCL, MRVL, ARM, SMCI, DELL, HPQ, ROKU, SOFI]
+  etfs: [SPY, QQQ, IWM, DIA, EFA, EEM, VTI, VOO, TLT, IEF, SHY, HYG, LQD, GLD, SLV, USO, UNG, XLE, XLF, XLK, XLV,
+         XLY, XLP, XLI, XLU, XLB, XLRE, XLC, SMH, SOXX, XBI, KRE, ARKK, IBB, VNQ, TQQQ, SQQQ, SOXL, UVXY, KWEB, FXI, EWZ, EWJ]
+
+state_path: engine_state/scanner.json        # lista del día y por qué (JSON)
+log_path: engine_state/scanner_log.jsonl     # una línea por escaneo o rotación

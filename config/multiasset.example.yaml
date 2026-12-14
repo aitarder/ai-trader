@@ -1,0 +1,80 @@
+# Universo multiactivo (bloque C26). Para cambiarlo, copia este archivo a config/multiasset.yaml.
+# Lo lee scanner/multiasset.py y el motor en tiempo real (S29) lo suma a la lista del escáner.
+#
+# Reglas:
+# - Cada activo usa los costes (config/risk_limits: costs.exchanges) y la sesión (config/data: session_close) de su
+#   bolsa. Si un activo fuera de USD no tiene las dos cosas, el archivo da error al cargarse (nunca costes de EE. UU.).
+# - Ningún activo nuevo opera hasta pasar la validación (walk-forward): mientras no esté en approved_path se mira
+#   ("watch"), no se opera. La aprobación la escribe scanner.multiasset.approve() con su motivo.
+# - Las clases de locked_classes no se pueden encender: hace falta una decisión de Carlos y Sebastián
+#   (docs/DECISIONES.md) y quitarla de esta lista. Cripto: decisión #34 (por ahora sin cripto).
+#   Futuros micro y divisas: preparados, apagados hasta decidir.
+# yahoo: ticker para datos diarios gratis si no coincide con el símbolo (acciones europeas con sufijo).
+# Ojo: Yahoo da Londres en peniques (GBp); el precio de IBKR va en libras.
+# PROVISIONAL: la lista la revisa Carlos. Sesgo de supervivencia: son activos que existen HOY.
+
+approved_path: engine_state/assets_approved.json
+locked_classes: [crypto, future, forex]
+
+groups:
+  bonds:
+    enabled: true
+    asset: etf
+    exchange: ARCA
+    symbols: [TLT, IEF, SHY, AGG, BND, LQD, HYG, TIP, EMB]
+  metals:
+    enabled: true
+    asset: etf
+    exchange: ARCA
+    symbols: [GLD, IAU, SLV, GDX]
+  commodities:
+    enabled: true
+    asset: etf
+    exchange: ARCA
+    symbols: [DBC, PDBC, USO, UNG, DBA]
+  real_estate:
+    enabled: true
+    asset: etf
+    exchange: ARCA
+    symbols: [VNQ, IYR, XLRE, VNQI]
+  countries:
+    enabled: true
+    asset: etf
+    exchange: ARCA
+    symbols: [EWJ, EWG, EWU, EWZ, FXI, INDA, EWC, EWA, EWY, EWW, EWT]
+  europe_stocks:
+    enabled: true
+    asset: stock
+    instruments:
+      - {symbol: SAN, exchange: BME, currency: EUR, yahoo: SAN.MC}
+      - {symbol: ITX, exchange: BME, currency: EUR, yahoo: ITX.MC}
+      - {symbol: IBE, exchange: BME, currency: EUR, yahoo: IBE.MC}
+      - {symbol: SAP, exchange: XETRA, currency: EUR, yahoo: SAP.DE}
+      - {symbol: SIE, exchange: XETRA, currency: EUR, yahoo: SIE.DE}
+      - {symbol: ALV, exchange: XETRA, currency: EUR, yahoo: ALV.DE}
+      - {symbol: MC, exchange: SBF, currency: EUR, yahoo: MC.PA}
+      - {symbol: OR, exchange: SBF, currency: EUR, yahoo: OR.PA}
+      - {symbol: TTE, exchange: SBF, currency: EUR, yahoo: TTE.PA}
+      - {symbol: ENI, exchange: BVME, currency: EUR, yahoo: ENI.MI}
+      - {symbol: ISP, exchange: BVME, currency: EUR, yahoo: ISP.MI}
+      - {symbol: AZN, exchange: LSE, currency: GBP, yahoo: AZN.L}
+      - {symbol: SHEL, exchange: LSE, currency: GBP, yahoo: SHEL.L}
+      - {symbol: HSBA, exchange: LSE, currency: GBP, yahoo: HSBA.L}
+  crypto:
+    enabled: false   # decisión #34
+    asset: crypto
+    exchange: PAXOS
+    symbols: [BTC/USD, ETH/USD, SOL/USD]
+  micro_futures:
+    enabled: false   # preparado, apagado hasta decidir
+    asset: future
+    instruments:
+      - {symbol: MES, exchange: CME}
+      - {symbol: MNQ, exchange: CME}
+      - {symbol: M2K, exchange: CME}
+      - {symbol: MGC, exchange: COMEX}
+  forex:
+    enabled: false   # preparado, apagado hasta decidir
+    asset: forex
+    exchange: IDEALPRO
+    symbols: [EUR.USD, GBP.USD, USD.JPY]

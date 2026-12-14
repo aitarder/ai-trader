@@ -1,0 +1,187 @@
+"""Escáner diario (C25), sin red: liquidez, puntuación, tope de líneas, point-in-time, estado y rotación."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from core.contracts import AssetClass, Instrument, LookAheadError
+from scanner import DailyScanner, ScannerConfig, ScannerError, ScannerPick, ScannerSource, run_scan, score_candidates
+from scanner.model import PICK_HELD, PICK_ROTATION, PICK_STALE
+from scanner.providers import ConfigSymbols, candidate_from_rows
+from tests.helpers_scanner import NOW, FakeCandidates, FakeSymbols, cand, config, inst
+
+
+def test_ejemplo_de_config_es_valido_y_deja_sitio_en_las_100_lineas() -> None:
+    from scanner import load_scanner_config
+
+    cfg = load_scanner_config()
+    assert cfg.cap == 90 and cfg.cap + cfg.reserved_lines <= cfg.max_lines
+    assert not cfg.enabled and not cfg.rotation_enabled
+    assert len(cfg.stocks) + len(cfg.etfs) >= 100
+
+
+def test_config_rechaza_pasarse_de_las_lineas() -> None:
+    with pytest.raises(ScannerError, match="max_lines"):
+        ScannerConfig.from_dict({"max_picks": 95, "max_lines": 100, "reserved_lines": 10})
+    with pytest.raises(ScannerError):
+        ScannerConfig.from_dict({"weights": {"momentum": 1, "volatility": 0, "gap": 0, "oops": 1}})
+
+
+def test_liquidez_descarta_y_cuenta_motivos(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    cands = [
+        cand("OK"),
+        cand("BARATA", price=2.0),
+        cand("POCO", avg_dollar_volume=1e6),
+        cand("ANCHO", spread_pct=0.02),
+    ]
+    res = run_scan([c.instrument for c in cands], FakeCandidates(cands), cfg, NOW)
+    assert [p.instrument.symbol for p in res.picks] == ["OK"]
+    assert res.rejected == {"precio_minimo": 1, "volumen_dolares": 1, "spread": 1}
+    assert res.reviewed == 4
+
+
+def test_puntuacion_premia_oportunidad_y_vol_util(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    cands = [
+        cand("QUIETO", momentum=0.0, gap_pct=0.0, volume_ratio=0.8, atr_pct=0.002),
+        cand("CALIENTE", momentum=0.20, gap_pct=0.05, volume_ratio=3.0, atr_pct=0.03),
+        cand("CAE", momentum=-0.25, gap_pct=-0.04, volume_ratio=2.0, atr_pct=0.03),  # los cortos también cuentan
+    ]
+    picks = score_candidates(cands, cfg)
+    assert [p.instrument.symbol for p in picks][:2] == ["CALIENTE", "CAE"]
+    assert picks[-1].instrument.symbol == "QUIETO"
+    assert picks[0].rank == 1 and all(0.0 <= p.score <= 1.0 for p in picks)
+    assert "momentum" in picks[0].reason and "hueco" in picks[0].reason
+
+
+def test_nunca_pasa_del_tope_de_lineas(tmp_path: Path) -> None:
+    cfg = config(tmp_path, max_picks=3)
+    cands = [cand(f"S{i}", momentum=i / 100) for i in range(10)]
+    res = run_scan([c.instrument for c in cands], FakeCandidates(cands), cfg, NOW)
+    assert len(res.picks) == 3 == cfg.cap
+
+
+def test_datos_del_futuro_dan_lookahead(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    bad = cand("FUT", as_of=NOW + timedelta(hours=1))
+    with pytest.raises(LookAheadError):
+        run_scan([bad.instrument], FakeCandidates([bad]), cfg, NOW)
+
+
+def _rows(days: int, last_day: date) -> list[tuple[date, float, float, float, float, float]]:
+    rows = []
+    for k in range(days):
+        d = last_day - timedelta(days=days - 1 - k)
+        px = 100.0 + k
+        rows.append((d, px, px * 1.01, px * 0.99, px, 1_000_000.0))
+    return rows
+
+
+def test_candidato_desde_velas_ignora_la_sesion_de_hoy(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    today = NOW.date()  # 2026-12-14 en Nueva York
+    rows = _rows(40, today)  # la última fila es la de HOY: no se puede usar
+    c = candidate_from_rows(inst("X"), rows, NOW, cfg)
+    assert c is not None
+    assert c.as_of <= NOW
+    assert c.price == pytest.approx(100.0 + 38)  # la de ayer, no la de hoy (139)
+    assert candidate_from_rows(inst("X"), _rows(10, today - timedelta(days=1)), NOW, cfg) is None  # poca historia
+
+
+def test_estado_json_con_motivo_y_reinicio(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    cands = [cand("A", momentum=0.1), cand("B", momentum=0.05), cand("C")]
+    src = FakeCandidates(cands)
+    scanner: ScannerSource = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B", "C"]))], src)
+    first = scanner.today(NOW)
+    saved = json.loads(cfg.state_path.read_text(encoding="utf-8"))
+    assert saved["session"] == "2026-12-14" and saved["source"] == "fake" and saved["reviewed"] == 3
+    assert [p["symbol"] for p in saved["picks"]] == [p.instrument.symbol for p in first]
+    assert all(p["reason"] and p["factors"] for p in saved["picks"])
+    assert len(cfg.log_path.read_text(encoding="utf-8").splitlines()) == 1
+    # un motor nuevo el mismo día lee el estado: no vuelve a escanear
+    again = DailyScanner(cfg, [("fake", FakeSymbols(["A"]))], src).today(NOW + timedelta(hours=1))
+    assert [p.instrument.symbol for p in again] == [p.instrument.symbol for p in first]
+    assert src.calls == 1
+
+
+def test_ibkr_caido_usa_la_lista_de_respaldo_y_sin_nada_devuelve_vacio(tmp_path: Path) -> None:
+    cfg = config(tmp_path, fallback={"stocks": ["A", "B"], "etfs": []})
+    src = FakeCandidates([cand("A"), cand("B")])
+    sc = DailyScanner(cfg, [("ibkr", FakeSymbols([], fail=True)), ("lista", ConfigSymbols(cfg))], src)
+    res = sc.today(NOW)
+    assert {p.instrument.symbol for p in res} == {"A", "B"}
+    assert json.loads(cfg.state_path.read_text(encoding="utf-8"))["source"] == "lista"
+    # todo caído y sin estado previo: lista vacía, sin excepción
+    cfg2 = config(tmp_path / "otro", fallback={"stocks": [], "etfs": []})
+    assert DailyScanner(cfg2, [("ibkr", FakeSymbols([], fail=True))], src).today(NOW) == []
+
+
+def test_datos_caidos_devuelve_la_lista_anterior_marcada_stale(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    src = FakeCandidates([cand("A"), cand("B")])
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B"]))], src)
+    sc.today(NOW)
+    src.fail = True
+    nxt = sc.today(NOW + timedelta(days=1))
+    assert {p.instrument.symbol for p in nxt} == {"A", "B"}
+    assert all(p.kind == PICK_STALE for p in nxt)
+
+
+def test_posiciones_abiertas_se_mantienen_en_la_lista(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    src = FakeCandidates([cand("A"), cand("B")])
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B"]))], src, held_symbols=lambda: {"ZZZ"})
+    res = sc.today(NOW)
+    held = [p for p in res if p.kind == PICK_HELD]
+    assert [p.instrument.symbol for p in held] == ["ZZZ"]
+
+
+def test_rotacion_cambia_flojos_por_mejores_sin_pasar_del_tope_ni_soltar_posiciones(tmp_path: Path) -> None:
+    cfg = config(tmp_path, max_picks=3, rotation={"enabled": True, "every_hours": 3, "max_swaps": 1, "margin": 0.1})
+    morning = [
+        cand("A", momentum=0.2, volume_ratio=2.0),
+        cand("B", momentum=0.1, volume_ratio=1.5),
+        cand("C", momentum=0.05),
+    ]
+    src = FakeCandidates(morning + [cand("N", momentum=0.0)])
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B", "C", "N"]))], src, held_symbols=lambda: {"C"})
+    first = sc.today(NOW)
+    assert len(first) == 3
+    # a mediodía N se dispara; C es la más floja pero tiene posición: sale B (la siguiente más floja)
+    src.cands = [
+        cand("A", momentum=0.2, volume_ratio=2.0),
+        cand("B", momentum=0.01, volume_ratio=0.5),
+        cand("C", momentum=0.0, volume_ratio=0.5),
+        cand("N", momentum=0.5, volume_ratio=4.0, gap_pct=0.08),
+    ]
+    assert [p.instrument.symbol for p in sc.today(NOW + timedelta(hours=1))] == [
+        p.instrument.symbol for p in first
+    ]  # aún no toca rotar: la lista no cambia
+    later = sc.today(NOW + timedelta(hours=4))
+    symbols = {p.instrument.symbol for p in later}
+    assert "N" in symbols and "C" in symbols and len([p for p in later if p.kind != PICK_HELD]) <= 3
+    assert any(p.kind == PICK_ROTATION and "rotación" in p.reason for p in later)
+    last = json.loads(cfg.log_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["event"] == "rotation" and last["swaps"]
+
+
+def test_sin_rotacion_la_lista_no_cambia_en_el_dia(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    src = FakeCandidates([cand("A"), cand("B")])
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B"]))], src)
+    first = sc.today(NOW)
+    assert [p.instrument.symbol for p in sc.today(NOW + timedelta(hours=6))] == [p.instrument.symbol for p in first]
+    assert src.calls == 1
+
+
+def test_pick_json_ida_y_vuelta() -> None:
+    p = ScannerPick(Instrument("SPY", AssetClass.ETF, "USD", "ARCA"), 0.7, "motivo", "scan", 2, {"gap": 0.1})
+    assert ScannerPick.from_json(p.to_json()) == replace(p, score=0.7, factors={"gap": 0.1})
+    assert datetime.now(UTC).tzinfo is not None
