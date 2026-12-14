@@ -32,7 +32,10 @@ SECRET_NAMES: tuple[str, ...] = (
     "FINNHUB_API_KEY",
     "ALPHAVANTAGE_API_KEY",
     "IBKR_PASSWORD",
+    # S40: lo que antes solo se podía poner en el .env, ahora también desde la app (IBKR_USUARIO también lo usa S39)
     "IBKR_USUARIO",
+    "NTFY_TEMA",
+    "API_TOKEN",
 )
 PROBES: tuple[str, ...] = ("ibkr", "claude", "ollama", "finnhub", "alphavantage")
 TIMEOUT_S = 6.0
@@ -163,6 +166,12 @@ class ConexionesService:
         value = value.strip()
         if not value or len(value) > 500 or any(c in value for c in "\r\n"):
             raise ConexionError("El valor no es válido.")
+        if name == "NTFY_TEMA" and (len(value) < 12 or not all(c.isalnum() or c in "-_" for c in value)):
+            raise ConexionError(
+                "El tema de avisos necesita al menos 12 letras, números, - o _ (que no se pueda adivinar)."
+            )
+        if name == "API_TOKEN" and (len(value) < 16 or any(c.isspace() or c == "," for c in value)):
+            raise ConexionError("El token debe tener al menos 16 caracteres, sin espacios ni comas.")
         if self.keyring is not None:
             try:
                 self.keyring.set_password(KEYRING_SERVICE, name, value)
@@ -192,6 +201,10 @@ class ConexionesService:
         self.env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         with contextlib.suppress(OSError):
             os.chmod(self.env_path, 0o600)
+
+    def stored(self, name: str) -> str | None:
+        """Valor guardado en el llavero (S40: lo usa ``ApiSettings.load`` para ``API_TOKEN`` y ``NTFY_TEMA``)."""
+        return self._keyring_get(name)
 
     def get_secret(self, name: str) -> str | None:
         """Valor guardado (S39: solo para configurar IBC en este ordenador; las rutas nunca lo devuelven)."""

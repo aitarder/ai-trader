@@ -19,6 +19,7 @@ import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
 import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
+import { ConfigBot } from "./views/ConfigBot";
 import { Equipo } from "./views/Equipo";
 import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
@@ -49,6 +50,7 @@ type Section =
   | "backtests"
   | "agente"
   | "ajustes"
+  | "configbot"
   | "equipo";
 
 type Group = "Cuenta" | "Análisis" | "Agente" | "Sistema";
@@ -69,6 +71,7 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "backtests", group: "Análisis", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
   { id: "agente", group: "Agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
   { id: "ajustes", group: "Sistema", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
+  { id: "configbot", group: "Sistema", label: "Configuración del bot", icon: "ajustes", title: "Configuración del bot", subtitle: "Riesgo, escáner, avisos, estrategias y claves, sin tocar archivos" },
   { id: "equipo", group: "Sistema", label: "Equipo", icon: "equipo", title: "Equipo", subtitle: "Quién está conectado, qué ha hecho cada uno y las notas compartidas" },
 ];
 
@@ -250,6 +253,7 @@ export function App() {
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
             {section === "ajustes" && <Ajustes status={status} onAsistente={() => setAsistente(true)} onLock={() => setLocked(true)} />}
+            {section === "configbot" && <ConfigBot />}
             {section === "equipo" && <Equipo />}
               </>
             )}
