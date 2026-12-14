@@ -69,8 +69,10 @@ from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
 from engine.delisting import DelistingSource, describe, is_known, settlement_price
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
+from engine.partial_exits import PartialState, SupportsPartialExit, quantity_step
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
+from portfolio.trade_plan import TradePlan
 from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
 
@@ -281,6 +283,7 @@ class Engine:
         self.calendar = calendar
         self.ledger = TradeLedger()
         self._warned_no_stop: set[Instrument] = set()
+        self._warned_no_partial: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
         self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
 
@@ -569,6 +572,7 @@ class Engine:
                 if held_stop is not None and (fill.quantity > 0) != (held_stop.direction is Direction.LONG):
                     # El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor.
                     del self._state.stops[fill.instrument]
+                    self._state.partials.pop(fill.instrument, None)
                     self.journal.record_note(
                         Note(
                             now,
@@ -594,11 +598,15 @@ class Engine:
                 )
                 continue
             if pending.direction is Direction.FLAT:
-                self._state.stops.pop(fill.instrument, None)
+                if not pending.partial:  # S38: tras una salida parcial el resto sigue con su stop
+                    self._state.stops.pop(fill.instrument, None)
+                    self._state.partials.pop(fill.instrument, None)
             else:
                 self._state.stops[fill.instrument] = StopInfo(
                     pending.direction, pending.stop_distance, pending.stop_kind
                 )
+                self._remember_partials(fill.instrument, pending)
+        self._record_execution_style(now)
         if delivered:
             # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
             # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
@@ -775,6 +783,11 @@ class Engine:
             if pending.direction is Direction.FLAT:
                 if position is None:
                     self._state.stops.pop(instrument, None)
+                    self._state.partials.pop(instrument, None)
+                    continue
+                if pending.partial:
+                    message = "salida parcial cancelada o rechazada por el broker: la posición sigue entera"
+                    self.journal.record_note(Note(now, message, instrument), self.mode)
                     continue
                 message = "cierre (FLAT) cancelado o rechazado por el broker: la posición sigue abierta"
             else:
@@ -903,6 +916,9 @@ class Engine:
 
         proposal = self._stop_proposal(instrument, now, positions.get(instrument), last.close)
         if proposal is None:
+            partial = self._partial_exit(instrument, now, positions.get(instrument), last.close, projected)
+            if partial is not None:
+                return partial
             if self._calendar_blocks(instrument, now, positions):
                 return None
             signals = [strategy.on_bars(instrument, bars, now) for strategy in self.strategies]
@@ -1037,6 +1053,97 @@ class Engine:
         if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
             return "ya ha pasado otro periodo entero desde su cierre"
         return None
+
+    def _record_execution_style(self, now: datetime) -> None:
+        """S31: apunta en el diario el ahorro de cada orden limitada o al cierre (lo lee el informe semanal de S32)."""
+        take = getattr(self.broker, "take_execution_records", None)
+        if not callable(take):
+            return
+        for item in take():
+            self.journal.record_note(Note(now, f"ejecución: {item.to_note()}", item.instrument), self.mode)
+
+    def _remember_partials(self, instrument: Instrument, pending: PendingOrder) -> None:
+        """S38: al ejecutarse una entrada, guarda los niveles de salida parcial del plan del director (si los hay)."""
+        plans = getattr(self.director, "plans", None)
+        plan = plans.get(instrument) if isinstance(plans, Mapping) else None
+        if not isinstance(plan, TradePlan) or plan.direction is not pending.direction:
+            self._state.partials.pop(instrument, None)
+            return
+        state = PartialState.from_plan(plan, pending.quantity)
+        if state is None:
+            self._state.partials.pop(instrument, None)
+        else:
+            self._state.partials[instrument] = state.to_dict()
+
+    def _partial_exit(
+        self,
+        instrument: Instrument,
+        now: datetime,
+        position: Position | None,
+        close: float,
+        projected: PortfolioState,
+    ) -> DecisionRecord | None:
+        """S38: si el cierre cruza el siguiente nivel de salida parcial, cierra esa parte (FLAT que pasa por risk/)."""
+        raw = self._state.partials.get(instrument)
+        if raw is None:
+            return None
+        if position is None:
+            del self._state.partials[instrument]
+            return None
+        state = PartialState.from_dict(raw)
+        found = state.next_exit(close, position.quantity, quantity_step(instrument))
+        if found is None:
+            return None
+        if not isinstance(self.broker, SupportsPartialExit):
+            if instrument not in self._warned_no_partial:
+                self._warned_no_partial.add(instrument)
+                self.journal.record_note(
+                    Note(now, "salida parcial no disponible con este broker: se mantiene la posición", instrument),
+                    self.mode,
+                )
+            return None
+        quantity, level = found
+        proposal = TradeProposal(
+            instrument=instrument,
+            created_at=now,
+            direction=Direction.FLAT,
+            probability=1.0,  # salida del plan, no es una apuesta
+            proposed_fraction=0.0,
+            stop_distance=0.0,
+            contributing_signals=(),
+            reason=(
+                f"salida parcial {state.done + 1}/{len(state.levels)}: cierre {close:g} cruza {level:g}; "
+                f"se cierran {quantity:g} de {abs(position.quantity):g}"
+            ),
+        )
+        verdict = self.risk.evaluate(proposal, projected, close, now)
+        if verdict.proposal != proposal:
+            raise RuntimeError("risk/ devolvió un veredicto de otra propuesta")
+        if verdict.decision is not RiskDecision.BLOCK:
+            # El motor solo puede reducir lo aprobado por risk/ (que aprueba cerrar la posición entera).
+            verdict = replace(verdict, approved_quantity=min(quantity, verdict.approved_quantity))
+        record = DecisionRecord(decided_at=now, verdict=verdict, mode=self.mode, notes=_notes(verdict, close))
+        self.journal.record(record)
+        if verdict.decision is RiskDecision.BLOCK or verdict.approved_quantity <= 0:
+            return record
+        self._state.partials[instrument] = state.advanced().to_dict()
+        self._state.pending[instrument] = PendingOrder(
+            submitted_at=now,
+            direction=Direction.FLAT,
+            quantity=verdict.approved_quantity,
+            price=close,
+            stop_distance=0.0,
+            costs=verdict.estimated_costs,
+            base_quantity=position.quantity,
+            partial=True,
+        )
+        self._save()
+        self.broker.submit_partial(verdict, now)
+        if state.done == 0 and state.breakeven and self.broker.move_stop_to_breakeven(instrument):
+            self.journal.record_note(
+                Note(now, "stop subido a la entrada tras la primera salida parcial", instrument), self.mode
+            )
+        return record
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float

@@ -1,0 +1,103 @@
+"""Salidas parciales en el motor (S38): vender una parte en +xR y subir el stop a la entrada."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from core.contracts import Bar, Direction, Instrument
+from engine.partial_exits import PartialState
+from engine.state import EngineState, PendingOrder
+from portfolio.trade_plan import PartialExit, TradePlan
+from tests.helpers_engine import T0, make_bars, stock
+from tests.test_engine_review import avail, sim_world
+
+AAA = stock("AAA")
+
+
+def _plan(instrument: Instrument, *, breakeven: bool = True, levels: tuple[PartialExit, ...] = ()) -> TradePlan:
+    return TradePlan(
+        instrument=instrument,
+        created_at=T0,
+        direction=Direction.LONG,
+        entry=100.0,
+        stop=95.0,
+        target=115.0,
+        stop_distance=0.05,
+        target_distance=0.15,
+        cost_fraction=0.001,
+        reward_risk=2.9,
+        partials=levels or (PartialExit(at_price=105.0, at_r=1.0, close_fraction=0.5),),
+        move_stop_to_breakeven=breakeven,
+    )
+
+
+def _run(closes: list[float], wicks: dict[int, tuple[float, float]] | None = None, **plan: Any) -> Any:
+    bars = make_bars(AAA, closes)
+    for i, (high, low) in (wicks or {}).items():
+        b = bars[i]
+        bars[i] = Bar(AAA, b.timestamp, b.available_at, b.open, high, low, b.close, b.volume)
+    engine, broker, journal = sim_world(bars, {T0 + timedelta(days=3): Direction.LONG}, [AAA], broker_stops=True)
+    engine.director.plans = {AAA: _plan(AAA, **plan)}  # type: ignore[attr-defined]
+    for i in range(len(closes)):
+        engine.step(avail(i))
+    return engine, broker, journal
+
+
+def test_partial_state_levels_and_rounding() -> None:
+    state = PartialState.from_plan(_plan(AAA), 11.0)
+    assert state is not None and state.levels == ((105.0, 0.5),)
+    assert state.next_exit(104.9, 11.0, 1.0) is None
+    assert state.next_exit(105.0, 11.0, 1.0) == (5.0, 105.0)  # 5,5 hacia abajo
+    assert state.next_exit(106.0, 5.0, 1.0) is None  # nunca la posición entera
+    assert state.next_exit(106.0, -11.0, 1.0) is None  # otro sentido
+    assert state.advanced().next_exit(120.0, 11.0, 1.0) is None  # ya hecho
+    assert PartialState.from_dict(state.to_dict()) == state
+    assert PartialState.from_plan(_plan(AAA), 0.0) is None
+
+
+def test_short_partial_crosses_downwards() -> None:
+    state = PartialState(Direction.SHORT, 10.0, ((95.0, 0.3),))
+    assert state.next_exit(96.0, -10.0, 1.0) is None
+    assert state.next_exit(94.0, -10.0, 1.0) == (3.0, 95.0)
+
+
+def test_engine_sells_half_at_plus_1r_and_keeps_the_rest_with_its_stop() -> None:
+    closes = [100.0] * 5 + [106.0] * 5
+    engine, broker, journal = _run(closes)
+    entry, partial = journal.fills
+    assert entry.quantity > 0 and partial.quantity == -(entry.quantity // 2)
+    reasons = [d.verdict.proposal.reason for d in journal.decisions]
+    assert any(r.startswith("salida parcial 1/1") for r in reasons)
+    assert AAA in engine.stops  # el resto sigue protegido
+    held = broker.state(avail(9)).positions
+    assert len(held) == 1 and held[0].quantity == entry.quantity + partial.quantity
+    assert any("stop subido a la entrada" in n.message for n in journal.notes)
+    assert len([r for r in reasons if r.startswith("salida parcial")]) == 1  # una sola vez
+
+
+def test_after_the_partial_the_broker_stop_is_at_breakeven() -> None:
+    closes = [100.0] * 5 + [106.0] * 3 + [101.0, 99.0, 99.0]
+    engine, broker, journal = _run(closes, wicks={9: (101.0, 98.0)})
+    entry, partial, stop = journal.fills
+    assert stop.quantity == -(entry.quantity + partial.quantity)
+    assert stop.price >= entry.price  # salió en la entrada, no a −5 %
+    assert engine.stops == {} and broker.state(avail(10)).positions == ()
+
+
+def test_without_breakeven_the_stop_stays_where_it_was() -> None:
+    closes = [100.0] * 5 + [106.0] * 3 + [101.0, 99.0, 99.0]
+    engine, broker, journal = _run(closes, wicks={9: (101.0, 98.0)}, breakeven=False)
+    assert len(journal.fills) == 2  # 98 no toca el stop del 5 %
+    assert not any("stop subido" in n.message for n in journal.notes)
+
+
+def test_state_round_trip_keeps_partials() -> None:
+    state = EngineState(allocated_capital=1000.0)
+    state.partials[AAA] = PartialState(Direction.LONG, 10.0, ((105.0, 0.5),), 1, True).to_dict()
+    state.pending[AAA] = PendingOrder(T0, Direction.FLAT, 5.0, 105.0, 0.0, partial=True)
+    back = EngineState.from_dict(state.to_dict())
+    assert back.partials == state.partials and back.pending[AAA].partial
+    old = state.to_dict()
+    del old["partials"]
+    assert EngineState.from_dict(old).partials == {}

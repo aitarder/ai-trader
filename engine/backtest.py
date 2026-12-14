@@ -41,6 +41,7 @@ from engine.clock import GuardedReader
 from engine.delisting import DelistingSource
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
 from engine.runner import Engine, EngineConfig
+from execution.order_style import OrderStyle
 from portfolio.director import VotingDirector
 from portfolio.params import PortfolioParams
 from risk.costs import CostModel
@@ -210,7 +211,14 @@ def run_backtest(
     if disk is not None and disk.path.exists():
         raise FileExistsError(f"{disk.path} ya existe: usa otra carpeta de salida")
     journal = _Tee(memory, disk)
-    broker = SimBroker(exec_reader, costs, initial_cash=capital, actions=actions, broker_stops=broker_stops)
+    broker = SimBroker(
+        exec_reader,
+        costs,
+        initial_cash=capital,
+        actions=actions,
+        broker_stops=broker_stops,
+        order_style=OrderStyle.from_config(),  # S31: apagado por defecto
+    )
     engine = Engine(
         reader=reader,
         universe=universe,
