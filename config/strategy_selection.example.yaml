@@ -1,0 +1,16 @@
+# Validación continua de estrategias (bloque C28): sube/baja el peso de cada estrategia según su rendimiento neto
+# reciente. Los multiplicadores van a un archivo de estado que lee el director. PROVISIONAL hasta validarlo.
+# Para cambiarlo, copia este archivo a config/strategy_selection.yaml.
+
+enabled: false
+state_path: engine_state/strategy_weights.json
+every_days: 7              # se recalcula cada semana...
+every_n_trades: 0          # ...o cada N operaciones nuevas (0 = solo por calendario)
+lookback_trades: 40
+min_trades: 20             # con menos operaciones no se toca nada
+promote_t: 1.0             # t >= 1: sube un paso
+demote_t: -0.5             # t <= -0,5: baja un paso (entre ambos se mantiene: histéresis)
+step: 0.25
+min_multiplier: 0.25       # nunca se apaga del todo
+max_multiplier: 1.5
+cooldown_days: 7           # una estrategia no cambia más de una vez en este plazo
