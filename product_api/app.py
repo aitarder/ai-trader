@@ -90,6 +90,8 @@ from product_api import (
     equipo_routes,
     funcional,
     funcional_routes,
+    seguridad,
+    seguridad_routes,
 )
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
@@ -513,6 +515,14 @@ def create_app(
         settings.journal_path.parent, enabled=bool(settings.team_users), users=settings.team_users, store=team_store
     )
 
+    # S27: PIN, eventos de seguridad e integridad (carpeta ``seguridad`` junto a ``equipo``)
+    security = seguridad.SecurityService(
+        (settings.team_dir.parent if settings.team_dir is not None else settings.journal_path.parent) / "seguridad",
+        team_log=lambda user, action, detail: team.log(user, action, detail),
+    )
+    app.state.seguridad = security
+    threading.Thread(target=security.integrity, name="integridad", daemon=True).start()
+
     def auth(request: Request) -> None:
         user = equipo.identify_with_store(
             request.headers.get("authorization"), users=settings.team_users, store=team_store, api_token=settings.token
@@ -520,6 +530,7 @@ def create_app(
         if user is None:
             raise HTTPException(401, "falta el token de la API")
         request.state.usuario = user
+        security.touch(user, request.client.host if request.client else "desconocida")
 
     def note(request: Request, action: str, detail: Mapping[str, Any] | None = None) -> None:
         """S23: apunta quién hizo qué (solo con el modo equipo activo; nunca cambia la respuesta)."""
@@ -725,6 +736,7 @@ def create_app(
 
     analisis_grafico.add_routes(app, lambda: _store(settings), deps, _explain_text, note)  # S37
     equipo_routes.add_routes(app, team, deps, settings.token)
+    seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)
     if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
         conexiones_service = conexiones.ConexionesService(ROOT)

@@ -12,6 +12,8 @@ import type { Status } from "./lib/types";
 import type { Health } from "./lib/typesFuncional";
 import { Acceso } from "./views/Acceso";
 import { Ajustes } from "./views/Ajustes";
+import { PIN_CHANGED_EVENT, PinScreen, useIdleLock } from "./components/PinLock";
+import type { PinStatus } from "./lib/typesSeguridad";
 import { ASISTENTE_OMITIDO_KEY, Asistente, type EstadoConexiones } from "./views/Asistente";
 import { Aprendizaje } from "./views/Aprendizaje";
 import { Backtests } from "./views/Backtests";
@@ -101,6 +103,24 @@ export function App() {
     }
   }, [conexiones.data]);
 
+  // S27: bloqueo con PIN (solo si el servidor tiene un PIN guardado; sin él, la app va como siempre)
+  const pin = useResource<PinStatus>("/seguridad/pin", 60_000);
+  const [locked, setLocked] = useState(false);
+  const pinChecked = useRef(false);
+  const pinOn = pin.data?.activo === true;
+  useEffect(() => {
+    if (pin.data && !pinChecked.current) {
+      pinChecked.current = true;
+      if (pin.data.activo) setLocked(true); // al abrir la app
+    }
+  }, [pin.data]);
+  useEffect(() => {
+    const on = () => pin.refresh();
+    window.addEventListener(PIN_CHANGED_EVENT, on);
+    return () => window.removeEventListener(PIN_CHANGED_EVENT, on);
+  }, [pin.refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  useIdleLock(pinOn && !locked, pin.data?.minutos_inactividad ?? 5, () => setLocked(true));
+
   const current = SECTIONS.find((x) => x.id === section) ?? SECTIONS[0]!;
   // S23: modo equipo (si el servidor no lo tiene, nada de esto se dibuja ni se envía)
   const teamMe = useTeamMe();
@@ -113,6 +133,10 @@ export function App() {
   if (!settings.demo && status.error?.kind === "token" && !settings.token.trim()) {
     return <Acceso onDone={status.refresh} />;
   }
+
+  // S27: hasta saber si hay PIN no se enseña nada (evita ver la app un instante); un servidor sin PIN responde y sigue
+  if (pin.data === null && pin.error === null) return null;
+  if (locked && pinOn) return <PinScreen status={pin.data} onUnlock={() => setLocked(false)} />;
 
   return (
     <div className="shell">
@@ -209,7 +233,7 @@ export function App() {
             {section === "aprendizaje" && <Aprendizaje />}
             {section === "backtests" && <Backtests />}
             {section === "agente" && <Chat />}
-            {section === "ajustes" && <Ajustes status={status} onAsistente={() => setAsistente(true)} />}
+            {section === "ajustes" && <Ajustes status={status} onAsistente={() => setAsistente(true)} onLock={() => setLocked(true)} />}
             {section === "equipo" && <Equipo />}
               </>
             )}

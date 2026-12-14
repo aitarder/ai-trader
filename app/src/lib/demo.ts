@@ -1,3 +1,4 @@
+import { demoSeguridadRequest } from "./demoSeguridad";
 import type {
   AnalisisGrafico,
   BacktestJob,
@@ -368,6 +369,11 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   const url = new URL(path, "http://demo");
   const route = `${method} ${url.pathname}`;
   const b = (body ?? {}) as Record<string, unknown>;
+
+  if (url.pathname.startsWith("/seguridad/") || url.pathname.startsWith("/equipo/llaves")) {
+    const sec = demoSeguridadRequest(method, url, b, now);
+    if (sec !== undefined) return sec as T;
+  }
 
   if (url.pathname.startsWith("/equipo/")) {
     const team = demoEquipoRequest(method, url, b, now);

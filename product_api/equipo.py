@@ -20,7 +20,7 @@ import re
 import secrets
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -479,6 +479,8 @@ class TeamStore:
             return None
         found: str | None = None
         for u in self._users():  # sin cortar al primero: el tiempo no delata nada
+            if u.get("revocada"):  # S27: llave revocada desde la app (el miembro sigue, su token ya no vale)
+                continue
             if _same(_hash_token(token, str(u.get("sal", ""))), str(u.get("hash", ""))):
                 found = str(u.get("nombre"))
         return found
@@ -620,6 +622,70 @@ class TeamStore:
         return {"token": token, "usuario": name}
 
     # miembros
+
+    # S27: llaves (tokens) por usuario: ver, revocar y renovar sin quitar al miembro
+
+    def key_rows(self) -> list[dict[str, Any]]:
+        """Una fila por miembro con el estado de su llave (nunca el token ni su hash)."""
+        rows: list[dict[str, Any]] = [
+            {"usuario": u.name, "origen": "configuracion", "creada": None, "estado": "activa", "gestionable": False}
+            for u in self.static_users
+        ]
+        known = {r["usuario"] for r in rows}
+        rows += [
+            {
+                "usuario": str(u.get("nombre")),
+                "origen": "app",
+                "creada": u.get("creado"),
+                "estado": "revocada" if u.get("revocada") else "activa",
+                "revocada": u.get("revocada"),
+                "gestionable": True,
+            }
+            for u in self._users()
+            if str(u.get("nombre")) not in known
+        ]
+        return rows
+
+    def _edit_user(self, actor: str, name: str, edit: Callable[[dict[str, Any]], None]) -> None:
+        name = name.strip().lower()
+        if name == actor:
+            raise TeamProblemError(400, "no puedes cambiar tu propia llave desde aquí: otro miembro debe hacerlo")
+        with self._lock:
+            if name in {u.name for u in self.static_users}:
+                raise TeamProblemError(400, f"«{name}» está definido en el .env o en config/equipo.yaml: cámbialo allí")
+            data = _read_json(self.users_path)
+            users = [u for u in data.get("usuarios", []) if isinstance(u, dict)]
+            target = next((u for u in users if u.get("nombre") == name), None)
+            if target is None:
+                raise TeamProblemError(404, f"no existe el miembro «{name}»")
+            edit(target)
+            data["usuarios"] = users
+            _write_json(self.users_path, data)
+
+    def revoke_key(self, actor: str, name: str, now: datetime | None = None) -> dict[str, Any]:
+        """Invalida el token de ``name`` (efecto inmediato). El miembro y su historial se conservan."""
+        at = (now or _now()).isoformat()
+
+        def edit(u: dict[str, Any]) -> None:
+            u["revocada"] = at
+
+        self._edit_user(actor, name, edit)
+        return {"ok": True, "revocada": name.strip().lower()}
+
+    def renew_key(self, actor: str, name: str, now: datetime | None = None) -> dict[str, str]:
+        """Token nuevo para ``name`` (se devuelve una sola vez); el viejo deja de valer. Reactiva una llave revocada."""
+        token = secrets.token_urlsafe(24)
+        salt = secrets.token_hex(8)
+        at = (now or _now()).isoformat()
+
+        def edit(u: dict[str, Any]) -> None:
+            u["sal"] = salt
+            u["hash"] = _hash_token(token, salt)
+            u["renovada"] = at
+            u.pop("revocada", None)
+
+        self._edit_user(actor, name, edit)
+        return {"token": token, "usuario": name.strip().lower()}
 
     def remove_member(self, actor: str, name: str) -> dict[str, Any]:
         name = name.strip().lower()

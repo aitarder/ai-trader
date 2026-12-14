@@ -47,6 +47,8 @@ export async function apiRequest<T>(
       const body = (await res.json()) as { detail?: unknown };
       if (typeof body.detail === "string") detail = body.detail;
       else if (Array.isArray(body.detail)) detail = "Algún dato no es válido.";
+      else if (body.detail && typeof body.detail === "object" && typeof (body.detail as { detail?: unknown }).detail === "string")
+        detail = (body.detail as { detail: string }).detail; // S27: errores del PIN (con la espera)
     } catch {
       /* respuesta sin JSON */
     }
