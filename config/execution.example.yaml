@@ -35,7 +35,7 @@ ibkr:
   ledger_path: var/ibkr_paper_ledger.json   # libro propio del sistema (cash, posiciones, órdenes); no se sube
 
 # Bloque S31 · ejecución barata. APAGADO por defecto: apagado, todo sigue a mercado como hasta ahora.
-# Hoy lo aplica el simulador (backtest y paper interno de S32); en IBKR las órdenes siguen a mercado hasta conectarlo.
+# Lo aplican el simulador (backtest y paper interno de S32) y el paper de IBKR (LMT, MOC, LOC; cripto sigue con LMT IOC).
 # Cada orden deja en el diario lo que habría costado a mercado y el ahorro logrado (informe semanal de S32).
 order_style:
   limit:

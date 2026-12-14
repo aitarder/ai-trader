@@ -67,7 +67,7 @@ class OrderRequest:
     contract: ContractSpec
     action: OrderAction
     quantity: float
-    order_type: str  # "MKT", "LMT", "STP", "STP LMT" o "TRAIL"
+    order_type: str  # "MKT", "LMT", "MOC", "LOC", "STP", "STP LMT" o "TRAIL"
     tif: str  # "DAY", "IOC", "GTC"...
     limit_price: float | None = None
     stop_price: float | None = None  # precio de disparo de "STP" y "STP LMT" (``auxPrice`` en IBKR)
@@ -76,7 +76,7 @@ class OrderRequest:
     def __post_init__(self) -> None:
         if not self.quantity > 0:
             raise ValueError("la cantidad de una orden debe ser positiva")
-        if self.order_type in ("LMT", "STP LMT") and (self.limit_price is None or not self.limit_price > 0):
+        if self.order_type in ("LMT", "LOC", "STP LMT") and (self.limit_price is None or not self.limit_price > 0):
             raise ValueError(f"una orden {self.order_type} necesita precio límite positivo")
         if self.order_type in ("STP", "STP LMT") and (self.stop_price is None or not self.stop_price > 0):
             raise ValueError(f"una orden {self.order_type} necesita precio de stop positivo")
