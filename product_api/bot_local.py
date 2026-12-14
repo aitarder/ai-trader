@@ -1,0 +1,576 @@
+"""«Este ordenador es el bot» (bloque S39): el servidor de la app arranca, vigila y relanza el motor.
+
+Hoy, montar el bot en la Surface se hace a mano (``servidor/windows/*.bat``, Programador de tareas). Aquí está lo
+mismo, pero desde la app y sin quitar nada de lo anterior (los scripts siguen valiendo como alternativa):
+
+- :class:`Supervisor`: lanza un proceso hijo (el motor ``engine.live --bucle`` o IB Gateway), lo vigila y lo relanza
+  si se cae, igual que ``motor.bat``: espera 60 s y vuelve a lanzar, salvo las paradas que necesitan a una persona
+  (código 2 = configuración, 4 = descuadre de posiciones con IBKR). El vigilante del PR #107
+  (``engine/watchdog.py``) sigue dentro del motor: si un paso se cuelga, el motor sale con 75 y este gestor lo relanza.
+- :class:`KeepAwake`: evita la suspensión del equipo mientras el motor opera (Windows ``SetThreadExecutionState``,
+  Mac ``caffeinate``, Linux ``systemd-inhibit`` si existe).
+- :class:`BotLocalConfig`: ``<carpeta de datos>/bot_local.json`` (modo «este ordenador es el bot», mantener despierto…).
+- :class:`BotLocalService`: junta todo y es lo que usan las rutas (``bot_local_routes.py``) y el servidor de la app.
+
+Solo paper: si el puerto de IBKR del ``.env`` es de dinero real (``REAL_MONEY_PORTS``) el motor no se arranca.
+Todo lo que toca el sistema (procesos, hilos, API de Windows) es inyectable para los tests.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from execution.settings import REAL_MONEY_PORTS
+
+EXIT_CONFIG = 2  # configuración: hace falta una persona
+EXIT_MISMATCH = 4  # descuadre de posiciones con IBKR al arrancar: hace falta una persona
+HUMAN_EXITS: frozenset[int] = frozenset({EXIT_CONFIG, EXIT_MISMATCH})
+RELAUNCH_SECONDS = 60.0
+UTF8_ENV = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+# Estados de un proceso vigilado (los textos para el usuario los pone la app).
+STOPPED = "parado"
+WAITING = "esperando"
+RUNNING = "en_marcha"
+RELAUNCHING = "relanzando"
+NEEDS_HUMAN = "necesita_persona"
+
+Popen = Callable[..., Any]
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def utf8_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Entorno para los hijos con salida UTF-8 (la consola de Windows usa cp1252 y rompe con «→»)."""
+    return {**(os.environ if base is None else base), **UTF8_ENV}
+
+
+def engine_command() -> list[str]:
+    """``python -m engine.live --bucle``. Empaquetado, ``sys.executable`` es el sidecar, que acepta ``-m``."""
+    return [sys.executable, "-m", "engine.live", "--bucle"]
+
+
+def terminate_tree(proc: Any, timeout: float = 10.0) -> None:
+    """Para un proceso (y, con procesos reales, a sus hijos) con educación y, si no responde, a la fuerza.
+
+    Con un objeto que no es un ``subprocess.Popen`` (los falsos de los tests) solo usa su ``terminate``/``kill``.
+    """
+    if proc is None or proc.poll() is not None:
+        return
+    real = isinstance(proc, subprocess.Popen)
+    try:
+        if real and sys.platform.startswith("win"):  # pragma: no cover - solo Windows
+            subprocess.run(  # noqa: S603 - programa fijo
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=timeout, check=False
+            )
+        elif real:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                proc.terminate()
+        else:
+            proc.terminate()
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if real and not sys.platform.startswith("win"):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        proc.kill()
+    except (OSError, ValueError):
+        pass
+
+
+def default_popen(*args: Any, **kwargs: Any) -> Any:  # pragma: no cover - procesos reales
+    """``subprocess.Popen`` sin ventana de consola en Windows y en su propio grupo en Mac y Linux."""
+    if sys.platform.startswith("win"):
+        kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    else:
+        kwargs.setdefault("start_new_session", True)
+    return subprocess.Popen(*args, **kwargs)  # noqa: S603
+
+
+def tail_file(path: Path, lines: int = 200, max_bytes: int = 200_000) -> list[str]:
+    """Últimas ``lines`` líneas de un log (lee solo el final del archivo)."""
+    if not path.exists():
+        return []
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            data = handle.read()
+    except OSError:
+        return []
+    text = data.decode("utf-8", "replace")
+    return list(deque(text.splitlines(), maxlen=max(1, lines)))
+
+
+# --- supervisor ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class SupervisorSpec:
+    """Qué lanzar y cómo vigilarlo."""
+
+    name: str
+    command: Callable[[], Sequence[str]]
+    cwd: Path
+    log: Path
+    env: Callable[[], dict[str, str]] = utf8_env
+    wait_for: Callable[[], str | None] = lambda: None  # motivo de espera, o None si ya se puede lanzar
+    no_relaunch: frozenset[int] = HUMAN_EXITS
+    relaunch_after: float = RELAUNCH_SECONDS
+    poll: float = 0.5
+    wait_poll: float = 10.0
+
+
+class Supervisor:
+    """Lanza un proceso, lo vigila y lo relanza. Un hilo propio por proceso; ``stop()`` lo para todo."""
+
+    def __init__(
+        self,
+        spec: SupervisorSpec,
+        *,
+        popen: Popen = default_popen,
+        terminate: Callable[[Any], None] = terminate_tree,
+    ) -> None:
+        self.spec = spec
+        self._popen = popen
+        self._terminate = terminate
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._proc: Any = None
+        self._state = STOPPED
+        self._detail = "Parado."
+        self._since = _now()
+        self._launches = 0
+        self._last_code: int | None = None
+
+    # --- estado ---------------------------------------------------------------------------------------------------
+
+    def _set(self, state: str, detail: str) -> None:
+        with self._lock:
+            self._state, self._detail, self._since = state, detail, _now()
+
+    def _note(self, text: str) -> None:
+        """Una línea en el log del proceso (el mismo archivo donde escribe el hijo)."""
+        try:
+            self.spec.log.parent.mkdir(parents=True, exist_ok=True)
+            with self.spec.log.open("ab") as handle:
+                handle.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {text}\n".encode())
+        except OSError:
+            pass
+
+    @property
+    def running(self) -> bool:
+        """¿Hay un hilo vigilando (aunque el hijo esté esperando para relanzarse)?"""
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            proc = self._proc
+            pid = getattr(proc, "pid", None) if proc is not None and proc.poll() is None else None
+            return {
+                "estado": self._state,
+                "detalle": self._detail,
+                "pid": pid,
+                "desde": self._since,
+                "lanzamientos": self._launches,
+                "ultimo_codigo": self._last_code,
+                "vigilando": self.running,
+            }
+
+    # --- control --------------------------------------------------------------------------------------------------
+
+    def start(self) -> bool:
+        """Empieza a vigilar y lanzar. ``False`` si ya estaba en marcha."""
+        with self._lock:
+            if self.running:
+                return False
+            self._stop.clear()
+            self._set(WAITING, "Arrancando…")
+            self._thread = threading.Thread(target=self._loop, name=f"vigilar-{self.spec.name}", daemon=True)
+            self._thread.start()
+            return True
+
+    def stop(self, timeout: float = 15.0) -> None:
+        self._stop.set()
+        with self._lock:
+            proc = self._proc
+        self._terminate(proc)
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+        with self._lock:
+            self._proc = None
+            self._thread = None
+        self._set(STOPPED, "Parado desde la app.")
+        self._note(f"{self.spec.name}: parado desde la app")
+
+    def restart(self) -> None:
+        self.stop()
+        self.start()
+
+    # --- el hilo vigilante ----------------------------------------------------------------------------------------
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            reason = self._safe_wait_for()
+            if reason:
+                self._set(WAITING, reason)
+                self._stop.wait(self.spec.wait_poll)
+                continue
+            if not self._launch():
+                return
+            code = self._watch()
+            if self._stop.is_set():
+                return
+            self._last_code = code
+            if code in self.spec.no_relaunch:
+                msg = (
+                    f"{self.spec.name} se ha parado (código {code}): hace falta una persona. "
+                    "Mira el registro, arregla lo que dice y pulsa Arrancar."
+                )
+                self._note(msg)
+                self._set(NEEDS_HUMAN, msg)
+                return
+            wait = self.spec.relaunch_after
+            self._note(f"{self.spec.name} terminó con código {code}; se relanza en {wait:g} segundos")
+            self._set(RELAUNCHING, f"Terminó con código {code}; se relanza en {wait:g} s.")
+            self._stop.wait(wait)
+
+    def _safe_wait_for(self) -> str | None:
+        try:
+            return self.spec.wait_for()
+        except Exception as exc:  # una comprobación rota no debe matar al vigilante
+            return f"No puedo comprobar si se puede arrancar: {exc}"
+
+    def _launch(self) -> bool:
+        try:
+            command = list(self.spec.command())
+            self.spec.log.parent.mkdir(parents=True, exist_ok=True)
+            with self.spec.log.open("ab") as log:
+                self._note(f"{self.spec.name}: arranca ({' '.join(command)})")
+                proc = self._popen(
+                    command,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    cwd=str(self.spec.cwd),
+                    env=self.spec.env(),
+                )
+        except Exception as exc:
+            msg = f"No se ha podido arrancar {self.spec.name}: {exc}"
+            self._note(msg)
+            self._set(NEEDS_HUMAN, msg)
+            return False
+        with self._lock:
+            self._proc = proc
+            self._launches += 1
+        self._set(RUNNING, "En marcha.")
+        return True
+
+    def _watch(self) -> int | None:
+        proc = self._proc
+        while not self._stop.is_set():
+            code = proc.poll()
+            if code is not None:
+                return int(code)
+            self._stop.wait(self.spec.poll)
+        return None
+
+
+# --- que no se duerma el equipo -----------------------------------------------------------------------------------
+
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _windows_execution_state(flags: int) -> int:  # pragma: no cover - solo Windows
+    import ctypes
+
+    return int(ctypes.windll.kernel32.SetThreadExecutionState(flags))  # type: ignore[attr-defined,unused-ignore]
+
+
+class KeepAwake:
+    """Evita que el equipo se suspenda mientras el motor opera. Apagado y encendido son idempotentes."""
+
+    def __init__(
+        self,
+        *,
+        platform: str | None = None,
+        popen: Popen = default_popen,
+        which: Callable[[str], str | None] = shutil.which,
+        windows_state: Callable[[int], int] = _windows_execution_state,
+    ) -> None:
+        self.platform = sys.platform if platform is None else platform
+        self._popen = popen
+        self._which = which
+        self._windows_state = windows_state
+        self._lock = threading.Lock()
+        self._child: Any = None
+        self._thread: threading.Thread | None = None
+        self._release = threading.Event()
+        self.method: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.method is not None
+
+    def info(self) -> dict[str, Any]:
+        return {"activo": self.active, "metodo": self.method}
+
+    def enable(self) -> str | None:
+        """Activa el bloqueo. Devuelve el método usado, o ``None`` si este sistema no tiene ninguno."""
+        with self._lock:
+            if self.method is not None:
+                return self.method
+            if self.platform.startswith("win"):
+                self._enable_windows()
+            elif self.platform == "darwin":
+                self._enable_child("caffeinate", ["caffeinate", "-i", "-s", "-w", str(os.getpid())], "caffeinate")
+            else:
+                self._enable_child(
+                    "systemd-inhibit",
+                    [
+                        "systemd-inhibit",
+                        "--what=sleep:idle",
+                        "--who=AI Trader",
+                        "--why=El bot esta operando",
+                        "--mode=block",
+                        "sleep",
+                        "infinity",
+                    ],
+                    "systemd-inhibit",
+                )
+            return self.method
+
+    def disable(self) -> None:
+        with self._lock:
+            if self.method is None:
+                return
+            if self._thread is not None:
+                self._release.set()
+                self._thread.join(5)
+                self._thread = None
+            if self._child is not None:
+                terminate_tree(self._child, 3)
+                self._child = None
+            self.method = None
+
+    def _enable_windows(self) -> None:
+        ready = threading.Event()
+        self._release.clear()
+
+        def hold() -> None:  # el estado de ejecución es por hilo: este hilo lo mantiene hasta soltar
+            self._windows_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+            ready.set()
+            self._release.wait()
+            self._windows_state(ES_CONTINUOUS)
+
+        self._thread = threading.Thread(target=hold, name="mantener-despierto", daemon=True)
+        self._thread.start()
+        ready.wait(5)
+        self.method = "SetThreadExecutionState"
+
+    def _enable_child(self, program: str, command: list[str], method: str) -> None:
+        if self._which(program) is None:
+            return
+        try:
+            self._child = self._popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+        except OSError:
+            return
+        self.method = method
+
+
+# --- configuración -------------------------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class BotLocalConfig:
+    """``<carpeta de datos>/bot_local.json``. Sin archivo = todo como antes (el modo está apagado)."""
+
+    home: Path
+    activo: bool = False  # «este ordenador es el bot»: al abrir la app se arrancan IB Gateway y el motor
+    mantener_despierto: bool = True
+    gateway_automatico: bool = True  # con el modo activo, también arranca IB Gateway (si IBC está configurado)
+    panel_equipo: bool = False  # el servidor de la app también escucha en la IP de Tailscale (para los compañeros)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    FIELDS = ("activo", "mantener_despierto", "gateway_automatico", "panel_equipo")
+
+    @property
+    def path(self) -> Path:
+        return self.home / "bot_local.json"
+
+    @classmethod
+    def load(cls, home: Path) -> BotLocalConfig:
+        cfg = cls(home)
+        try:
+            raw = json.loads(cfg.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cfg
+        if isinstance(raw, dict):
+            for name in cls.FIELDS:
+                if isinstance(raw.get(name), bool):
+                    setattr(cfg, name, raw[name])
+        return cfg
+
+    def as_dict(self) -> dict[str, bool]:
+        return {name: bool(getattr(self, name)) for name in self.FIELDS}
+
+    def update(self, patch: Mapping[str, Any]) -> None:
+        for name, value in patch.items():
+            if name not in self.FIELDS:
+                continue
+            if not isinstance(value, bool):
+                raise ValueError(f"«{name}» debe ser sí o no.")
+            setattr(self, name, value)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.as_dict(), indent=2), encoding="utf-8")
+
+
+# --- el servicio ---------------------------------------------------------------------------------------------------
+
+IbkrAddress = Callable[[Path], tuple[str, int]]
+PortOpen = Callable[[str, int], bool]
+
+
+def _default_ibkr_address(home: Path) -> tuple[str, int]:
+    from tools.arrancar import ibkr_address
+
+    return ibkr_address(home)
+
+
+def _default_port_open(host: str, port: int) -> bool:
+    from tools.arrancar import port_open
+
+    return port_open(host, port)
+
+
+class BotLocalService:
+    """El motor vigilado + mantener despierto + configuración. IB Gateway lo lleva ``gateway_local``."""
+
+    def __init__(
+        self,
+        home: Path,
+        *,
+        popen: Popen = default_popen,
+        terminate: Callable[[Any], None] = terminate_tree,
+        keep_awake: KeepAwake | None = None,
+        ibkr_address: IbkrAddress = _default_ibkr_address,
+        port_open: PortOpen = _default_port_open,
+        command: Callable[[], Sequence[str]] = engine_command,
+        relaunch_after: float = RELAUNCH_SECONDS,
+        poll: float = 0.5,
+        wait_poll: float = 10.0,
+    ) -> None:
+        self.home = home
+        self.config = BotLocalConfig.load(home)
+        self.keep_awake = keep_awake or KeepAwake()
+        self._address = ibkr_address
+        self._port_open = port_open
+        self.motor_log = home / "engine_state" / "motor.log"
+        self.motor = Supervisor(
+            SupervisorSpec(
+                name="El motor",
+                command=command,
+                cwd=home,
+                log=self.motor_log,
+                wait_for=self._gateway_ready,
+                relaunch_after=relaunch_after,
+                poll=poll,
+                wait_poll=wait_poll,
+            ),
+            popen=popen,
+            terminate=terminate,
+        )
+
+    # --- IBKR -----------------------------------------------------------------------------------------------------
+
+    def _gateway_ready(self) -> str | None:
+        """Motivo de espera: el motor solo se lanza con IB Gateway/TWS paper respondiendo (y nunca en real)."""
+        host, port = self._address(self.home)
+        if port in REAL_MONEY_PORTS:
+            return (
+                f"El puerto {port} de tu .env es de dinero real: el motor de la app solo opera en paper. "
+                "Cámbialo a 4002 (IB Gateway paper) o 7497 (TWS paper)."
+            )
+        if not self._port_open(host, port):
+            return f"Esperando a IB Gateway / TWS paper en {host}:{port}…"
+        return None
+
+    def real_port_problem(self) -> str | None:
+        _, port = self._address(self.home)
+        return self._gateway_ready() if port in REAL_MONEY_PORTS else None
+
+    # --- motor ----------------------------------------------------------------------------------------------------
+
+    def start_motor(self) -> dict[str, Any]:
+        problem = self.real_port_problem()
+        if problem:
+            raise ValueError(problem)
+        self.motor.start()
+        if self.config.mantener_despierto:
+            self.keep_awake.enable()
+        return self.motor_status()
+
+    def stop_motor(self) -> dict[str, Any]:
+        self.motor.stop()
+        self.keep_awake.disable()
+        return self.motor_status()
+
+    def restart_motor(self) -> dict[str, Any]:
+        self.stop_motor()
+        return self.start_motor()
+
+    def motor_status(self) -> dict[str, Any]:
+        data = self.motor.status()
+        data["registro"] = str(self.motor_log)
+        data["mantener_despierto"] = self.keep_awake.info()
+        return data
+
+    def motor_log_lines(self, lines: int = 200) -> list[str]:
+        return tail_file(self.motor_log, max(1, min(lines, 1000)))
+
+    # --- ciclo de vida --------------------------------------------------------------------------------------------
+
+    def autostart(self) -> bool:
+        """Al abrir la app: si el modo «este ordenador es el bot» está activo, arranca el motor. ``True`` si lo hizo."""
+        if not self.config.activo or self.real_port_problem():
+            return False
+        self.start_motor()
+        return True
+
+    def shutdown(self) -> None:
+        """Al cerrar la app: nada queda huérfano."""
+        self.motor.stop(timeout=10)
+        self.keep_awake.disable()
+
+    def set_config(self, patch: Mapping[str, Any]) -> dict[str, bool]:
+        self.config.update(patch)
+        if "mantener_despierto" in patch and self.motor.running:
+            if self.config.mantener_despierto:
+                self.keep_awake.enable()
+            else:
+                self.keep_awake.disable()
+        return self.config.as_dict()

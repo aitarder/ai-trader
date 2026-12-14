@@ -166,6 +166,8 @@ jobs:
           Get-Content $out -ErrorAction SilentlyContinue; Get-Content $err -ErrorAction SilentlyContinue
           Get-ChildItem -Recurse $datos | Select-Object -First 30 FullName
           if (-not $ok) { throw "la API empaquetada no ha respondido en 127.0.0.1:8765" }
+          $motor = & $exe -m engine.live --help
+          if ($LASTEXITCODE -ne 0) { throw "servidor-app -m engine.live no funciona (S39: el gestor del motor lo necesita)" }
           Write-Host "La API empaquetada responde."
       # --- S25: lo mismo para Mac y Linux ----------------------------------------------------------------------
       - name: Servidor de la app (PyInstaller)

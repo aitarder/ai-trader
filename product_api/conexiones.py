@@ -32,7 +32,7 @@ SECRET_NAMES: tuple[str, ...] = (
     "FINNHUB_API_KEY",
     "ALPHAVANTAGE_API_KEY",
     "IBKR_PASSWORD",
-    # S40: lo que antes solo se podía poner en el .env, ahora también desde la app
+    # S40: lo que antes solo se podía poner en el .env, ahora también desde la app (IBKR_USUARIO también lo usa S39)
     "IBKR_USUARIO",
     "NTFY_TEMA",
     "API_TOKEN",
@@ -205,6 +205,19 @@ class ConexionesService:
     def stored(self, name: str) -> str | None:
         """Valor guardado en el llavero (S40: lo usa ``ApiSettings.load`` para ``API_TOKEN`` y ``NTFY_TEMA``)."""
         return self._keyring_get(name)
+
+    def get_secret(self, name: str) -> str | None:
+        """Valor guardado (S39: solo para configurar IBC en este ordenador; las rutas nunca lo devuelven)."""
+        if name not in SECRET_NAMES:
+            return None
+        return self.env.get(name) or self._keyring_get(name) or read_dotenv(self.env_path).get(name) or None
+
+    def set_env_value(self, name: str, value: str) -> None:
+        """Fija ``NOMBRE=valor`` en el .env de la carpeta de datos (S39: IBKR_HOST, IBKR_PORT, IBKR_ACCOUNT)."""
+        if any(c in value for c in "\r\n"):
+            raise ConexionError("El valor no es válido.")
+        self._write_env(name, value)
+        self.env[name] = value
 
     def has_secret(self, name: str) -> bool:
         return bool(self.env.get(name) or self._keyring_get(name) or read_dotenv(self.env_path).get(name))

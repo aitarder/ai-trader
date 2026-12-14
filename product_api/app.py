@@ -88,6 +88,7 @@ from portfolio.ml_weights import MLConfig
 from product_api import (
     analisis_grafico,
     aprendizaje,
+    bot_local_routes,
     conexiones,
     conexiones_routes,
     config_bot,
@@ -523,6 +524,7 @@ def create_app(
     validation_runner: ValidationRunner | None = None,
     conexiones_service: conexiones.ConexionesService | None = None,
     config_bot_service: config_bot.ConfigBotService | None = None,
+    bot_local_hub: bot_local_routes.BotLocalHub | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
@@ -790,6 +792,8 @@ def create_app(
             project_root(), approvals_path=settings.state_dir / "strategies_approved.json"
         )
     app.state.config_bot = config_bot_service  # S39 (gestor del motor) puede poner aquí su restart_engine
+    if config_bot_service.restart_engine is None:
+        config_bot_service.restart_engine = _restart_engine_if_running
     notifier = notificaciones.Notifier(
         settings.ntfy,
         lambda: _journal_entries(settings),
@@ -804,6 +808,17 @@ def create_app(
         conexiones_service.load_into_env()
     conexiones_routes.add_routes(app, conexiones_service, deps, note)
     config_bot_routes.add_routes(app, config_bot_service, conexiones_service, deps, equipo_routes.who, note)
+    # S39: el bot dentro de la app (motor vigilado, IB Gateway con IBC, Tailscale, importar). No arranca nada solo.
+    hub = bot_local_hub or bot_local_routes.BotLocalHub(project_root(), conexiones_service)
+    app.state.bot_local = hub
+    bot_local_routes.add_routes(app, hub, deps, note)
+
+    def _restart_engine_if_running() -> bool:  # S40 + S39: aplicar la configuración reiniciando el motor si corre
+        if hub.service.motor_status().get("pid") is None:
+            return False
+        hub.service.restart_motor()
+        return True
+
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:

@@ -11,6 +11,7 @@ import type { Mode, Status } from "../lib/types";
 import { useTeamMe } from "../lib/equipo";
 import type { TeamMe } from "../lib/typesEquipo";
 import { Alertas } from "./Alertas";
+import { BotLocal } from "./BotLocal";
 import { Seguridad } from "./Seguridad";
 
 const MODES: { value: Mode; label: string; text: string }[] = [
@@ -27,6 +28,7 @@ export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Stat
           <button className="btn primary" onClick={onAsistente}>Asistente de conexión</button>
         </Card>
       ) : null}
+      <BotLocal />
       <Connection status={status} />
       <TeamServer status={status} />
       <Seguridad onLock={onLock} />
