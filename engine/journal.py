@@ -76,6 +76,7 @@ def signal_to_dict(signal: Signal) -> dict[str, Any]:
         "confidence": signal.confidence,
         "horizon": signal.horizon.value,
         "reason": signal.reason,
+        **({"suggested_stop": signal.suggested_stop} if signal.suggested_stop is not None else {}),
     }
 
 
@@ -89,6 +90,7 @@ def signal_from_dict(data: dict[str, Any]) -> Signal:
         confidence=float(data["confidence"]),
         horizon=Horizon(data["horizon"]),
         reason=str(data["reason"]),
+        suggested_stop=float(data["suggested_stop"]) if data.get("suggested_stop") is not None else None,
     )
 
 

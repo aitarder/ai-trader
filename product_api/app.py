@@ -44,6 +44,7 @@ Rutas (JSON):
 - S30 (``product_api/pantallas.py``): ``/mercado``, ``/escaner``, ``/riesgo`` y ``/paper-real``.
 - S28: ``GET /hola`` (pública: solo «soy un AI Trader»), ``GET /tailscale`` (busca el bot en la red privada) y
   ``/notificaciones`` (avisos al móvil con ntfy; ``product_api/red.py`` y ``notificaciones.py``).
+- S33 (``product_api/dinero_real.py``): ``/dinero-real``, ``/dinero-real/confirmar`` y ``/dinero-real/apagar``.
 - S23 (``product_api/equipo.py``): modo equipo con ``TEAM_USERS`` en ``.env``; ``/equipo/yo``, ``/equipo/conectados``,
   ``/equipo/latido``, ``/equipo/actividad`` y ``/equipo/notas``. ``python -m product_api --host <ip>`` para escuchar
   en otra dirección (exige tokens).
@@ -89,6 +90,7 @@ from product_api import (
     aprendizaje,
     conexiones,
     conexiones_routes,
+    dinero_real,
     equipo,
     equipo_routes,
     funcional,
@@ -779,6 +781,7 @@ def create_app(
     )
     notificaciones.add_routes(app, deps, notifier)
     app.state.notifier = notifier  # python -m product_api lo arranca en segundo plano
+    dinero_real.add_routes(app, deps, equipo_routes.who)  # S33: puerta del dinero real (apagada)
     if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()

@@ -235,4 +235,5 @@ class KeyLevelsStrategy(BaseStrategy):
                 f"{', con volumen' if level.volume_confirmed else ''}); "
                 f"stop sugerido {stop:.2f} ({stop / close - 1:+.1%})"
             ),
+            suggested_stop=stop,  # S33: el mismo nivel, como dato (el texto se queda para el diario)
         )

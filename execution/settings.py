@@ -69,11 +69,23 @@ class IbkrSettings:
     # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper): no se concilian, no
     # entran en el libro ni en el capital asignado, y el sistema nunca las opera. Símbolos en mayúsculas.
     ignore_symbols: frozenset[str] = frozenset()
+    # S33: dinero real. Solo con ``for_real`` y la puerta de ``execution.real_mode`` ABIERTA (los dos confirmaron).
+    real_money: bool = False
+    real_gate: Any = None  # execution.real_mode.Gate con la que se abrió (se comprueba aquí)
 
     def __post_init__(self) -> None:
         if self.on_startup_mismatch not in ("halt", "adopt"):
             raise ValueError("on_startup_mismatch debe ser 'halt' o 'adopt'")
-        if self.port in REAL_MONEY_PORTS or self.port in self.live_ports:
+        if self.real_money:
+            gate = self.real_gate
+            if gate is None or getattr(gate, "open", False) is not True:
+                why = "; ".join(getattr(gate, "reasons", ()) or ("sin la puerta del modo real",))
+                raise ValueError(f"dinero real BLOQUEADO: {why}")
+            if self.port not in REAL_MONEY_PORTS:
+                raise ValueError(f"modo real: el puerto debe ser el de dinero real (7496 o 4001), no {self.port}")
+            if not self.account or self.account.startswith(tuple(PAPER_ACCOUNT_PREFIXES)):
+                raise ValueError("modo real: IBKR_ACCOUNT_REAL debe ser la cuenta real (U...), no una paper")
+        elif self.port in REAL_MONEY_PORTS or self.port in self.live_ports:
             raise ValueError(f"el puerto {self.port} es de dinero REAL: S4 solo opera en paper (7497 o 4002)")
         if self.reconnect_attempts < 1:
             raise ValueError("reconnect_attempts debe ser al menos 1")
@@ -88,6 +100,12 @@ class IbkrSettings:
         extra = [p for p in self.paper_account_prefixes if p not in PAPER_ACCOUNT_PREFIXES]
         if extra:
             raise ValueError(f"prefijos de cuenta no paper: {extra} (solo {sorted(PAPER_ACCOUNT_PREFIXES)})")
+
+    def for_real(self, gate: Any, *, port: int, account: str, ledger_path: Path | None) -> IbkrSettings:
+        """Copia para el motor REAL (S33). ``ValueError`` si la puerta no está abierta o los datos no son reales."""
+        from dataclasses import replace
+
+        return replace(self, real_money=True, real_gate=gate, port=port, account=account, ledger_path=ledger_path)
 
     @classmethod
     def load(

@@ -386,6 +386,11 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   if (route === "GET /notificaciones")
     return { movil: true, servidor: "https://ntfy.sh", tema: "ai-trader-demo-xxxxxxxx", ultimo_error: null, ayuda: null } as T;
   if (route === "POST /notificaciones/prueba") return { enviado: true } as T;
+  // S33: dinero real (demostración: siempre bloqueado)
+  if (url.pathname.startsWith("/dinero-real")) {
+    if (method === "POST") throw new Error("En la demostración el dinero real no se puede activar.");
+    return { abierto: false, motivos: ["apagado en la configuración (config/real.yaml, enabled: false)", "falta la confirmación de carlos", "falta la confirmación de sebas"], configurado: false, confirman: ["carlos", "sebas"], confirmaciones: {}, horas_validez: 24, capital_hoy: 1000, capital_tope: 5000, perdida_maxima: 500, estrategias: [], apagado: null, historial: [] } as T;
+  }
 
   if (url.pathname.startsWith("/equipo/")) {
     const team = demoEquipoRequest(method, url, b, now);

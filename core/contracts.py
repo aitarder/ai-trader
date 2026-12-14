@@ -134,6 +134,9 @@ class Signal:
     confidence: float  # 0..1: fiabilidad según la propia estrategia (0,5 = normal; sin calibrar, lo hace portfolio/)
     horizon: Horizon
     reason: str  # explicación corta para el diario de decisiones
+    # S33: nivel de PRECIO del stop que propone la estrategia (p. ej. ``key_levels_v1``), opcional. El director lo usa
+    # si cae entre su stop mínimo y máximo (``portfolio/market_context``); antes se leía del texto de ``reason``.
+    suggested_stop: float | None = None
 
     def __post_init__(self) -> None:
         _require_utc("generated_at", self.generated_at)
@@ -141,6 +144,8 @@ class Signal:
         _require_unit_interval("confidence", self.confidence)
         if not self.reason.strip():
             raise ValueError("toda señal debe explicar su motivo")
+        if self.suggested_stop is not None and not (math.isfinite(self.suggested_stop) and self.suggested_stop > 0):
+            raise ValueError(f"suggested_stop debe ser un precio positivo, recibido {self.suggested_stop}")
 
 
 @dataclass(frozen=True, slots=True)
