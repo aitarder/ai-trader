@@ -87,3 +87,15 @@ live_pro:
   news: false
   briefings: false
   market_wide_symbols: []     # p. ej. [SPY, QQQ]: activos que dispara una noticia macro/geopolítica sin tickers
+
+# Bloque S29: motor en tiempo real multiactivo. APAGADO por defecto (apagado, el motor es el de S36).
+# Encendido: cada sesión de Nueva York el universo del día es posiciones abiertas → este universo fijo → la lista
+# del escáner (C25) por puesto, sin pasar nunca de max_lines líneas de datos de IBKR (gratis: 100, Cboe One + IEX;
+# cripto y divisas no gastan línea). Un activo con posición abierta nunca sale (hay que poder decidir su salida).
+# Usa el calendario real de la bolsa de EE. UU.: sin pasos en festivos y cierre anticipado a las 13:00 (víspera de
+# Independencia, viernes tras Acción de Gracias, Nochebuena). Qué entró y por qué: engine_state/realtime_universe.json.
+realtime:
+  enabled: false
+  max_lines: 100
+  scanner_source: "ibkr:1h"   # velas de los activos que trae el escáner (mismo marco de 1 h que el almacén)
+  record_path: engine_state/realtime_universe.json

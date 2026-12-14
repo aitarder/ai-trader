@@ -242,6 +242,11 @@ class IbkrBroker:
                 held,
             )
             return
+        if direction is Direction.SHORT and contract.sec_type is SecType.CRYPTO:
+            # S29: con cortos permitidos (decisión #37) el director puede proponer un corto en cripto, pero IBKR
+            # (Paxos) no presta cripto: la orden se rechazaría. Se descarta aquí, con motivo, sin llegar a IBKR.
+            log.error("orden ignorada (SHORT %s): IBKR no permite cortos en cripto", instrument.symbol)
+            return
         action = OrderAction.BUY if direction is Direction.LONG else OrderAction.SELL
         quantity = verdict.approved_quantity
         _check_quantity(instrument, quantity, self._quantity_rules)

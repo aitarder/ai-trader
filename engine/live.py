@@ -61,10 +61,13 @@ from engine.control import CommandInbox, apply_commands, write_status
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
+from engine.market_calendar import UsMarketCalendar
+from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
+from execution.ledger import Ledger
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
@@ -104,6 +107,7 @@ class LiveConfig:
     store_path: Path | None = None  # almacén de velas propio (S24); None = el de config/data
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
     pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
+    realtime: RealtimeConfig = field(default_factory=RealtimeConfig)  # S29: escáner + calendario real (apagado)
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -153,6 +157,7 @@ class LiveConfig:
             store_path=Path(str(data["store_path"])) if data.get("store_path") else None,
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
             pro=LiveProConfig.from_dict(data.get("live_pro")),
+            realtime=RealtimeConfig.from_dict(data.get("realtime")),
         )
 
     @classmethod
@@ -308,18 +313,32 @@ def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetim
 _ALWAYS_OPEN = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
 
 
-def market_open(now: datetime, universe: Sequence[Instrument], data_config: DataConfig, *, grace: timedelta) -> bool:
+def market_open(
+    now: datetime,
+    universe: Sequence[Instrument],
+    data_config: DataConfig,
+    *,
+    grace: timedelta,
+    calendar: UsMarketCalendar | None = None,
+) -> bool:
     """True si toca dar pasos: algún activo es cripto/forex o la sesión de su bolsa está abierta.
 
     La ventana de una bolsa va de la apertura al cierre + retraso de ``data/`` + ``grace``, para recoger la vela de
     cierre en cuanto está disponible. Sin hora de apertura en ``config/data`` se toman las 8 h antes del cierre.
     Fines de semana fuera; los festivos se cuentan como sesión (un paso de más no hace nada: no hay vela nueva).
+    Con ``calendar`` (S29, motor en tiempo real) las bolsas de Nueva York usan el calendario real: sin pasos en
+    festivos y con el cierre anticipado de las 13:00.
     """
     require_utc("now", now)
     for instrument in universe:
         if instrument.asset_class in _ALWAYS_OPEN:
             return True
         session = data_config.sessions.close_for(instrument)
+        if calendar is not None and session.timezone == "America/New_York":
+            delay = data_config.delay_for(instrument.asset_class) + grace
+            if us_market_open(calendar, now, after_close=partial(_plus, delay)):
+                return True
+            continue
         local_day = now.astimezone(ZoneInfo(session.timezone)).date()
         for day in (local_day, local_day - timedelta(days=1)):
             if day.weekday() >= 5:
@@ -329,6 +348,10 @@ def market_open(now: datetime, universe: Sequence[Instrument], data_config: Data
             if opens <= now <= close + data_config.delay_for(instrument.asset_class) + grace:
                 return True
     return False
+
+
+def _plus(delta: timedelta, moment: datetime) -> datetime:
+    return moment + delta
 
 
 @dataclass(slots=True)
@@ -625,12 +648,103 @@ def _load_ml_model() -> WeightModel | None:
     return model
 
 
+def _open_session(
+    config: LiveConfig,
+    client: Any,
+    settings: IbkrSettings,
+    store: BarStore,
+    data_config: DataConfig,
+    journal: EngineJournal,
+    engine_config: EngineConfig,
+    capital: float | None,
+) -> LiveSession:
+    """Monta la sesión con sus extras (S36 y S34). Se usa al arrancar y al cambiar el universo del día (S29)."""
+    session = build_session(
+        settings=settings,
+        client=client,
+        config=config,
+        store=store,
+        data_config=data_config,
+        journal=journal,
+        engine_config=engine_config,
+        actions=_load_actions(data_config, store),
+        capital=capital,
+        ml_model=_load_ml_model(),
+    )
+    news: ImportantNewsSource | None = None
+    if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
+        parts = build_pro(
+            config.pro,
+            universe=config.universe,
+            journal=journal,
+            mode=MODE,
+            state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
+            analysis_enabled=config.analysis.enabled,
+        )
+        if parts.calendar is not None and config.pro.calendar:
+            session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
+        session.briefing = parts.briefing
+        news = parts.news
+    if config.analysis.enabled:
+        session.analysis = _build_analysis(client, config, settings, session.journal, news)
+    return session
+
+
+def _close_session(session: LiveSession) -> None:
+    analysis = getattr(session, "analysis", None)
+    if analysis is not None and hasattr(analysis.feed, "close"):
+        analysis.feed.close()
+    session.broker.disconnect()
+
+
+def held_instruments(settings: IbkrSettings) -> list[Instrument]:
+    """Activos con posición abierta según el libro propio (S29: nunca salen del universo del día)."""
+    try:
+        ledger = Ledger.load(settings.ledger_path)
+    except (OSError, ValueError):
+        return []
+    return [p.instrument for p in ledger.positions.values() if p.quantity != 0]
+
+
+def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: datetime) -> LiveConfig:
+    """``config`` con el universo del plan del día; deja en el diario qué entró y qué se quedó fuera."""
+    assets = tuple(LiveAsset(a.instrument, a.source) for a in plan.assets)
+    text = (
+        f"motor en tiempo real: {len(assets)} activos, {plan.lines_used} líneas de datos "
+        f"(tope {config.realtime.max_lines})"
+    )
+    if plan.left_out:
+        text += f"; fuera por falta de líneas: {len(plan.left_out)}"
+    journal.record_note(Note(now, text), MODE)
+    for warning in plan.warnings:
+        journal.record_note(Note(now, f"motor en tiempo real: {warning}"), MODE)
+    return replace(config, assets=assets)
+
+
+def _load_scanner(client: Any) -> WatchlistSource | None:
+    """Escáner de C25 si está instalado (``scanner.build_live_source(client)``); si no, solo el universo fijo."""
+    import importlib
+
+    try:
+        module: Any = importlib.import_module("scanner")
+    except ImportError:
+        print("AVISO: motor en tiempo real sin escáner (C25 no está instalado): se usa el universo fijo.")
+        return None
+    build = getattr(module, "build_live_source", None)
+    if build is None:
+        print("AVISO: el escáner no tiene build_live_source(client): se usa el universo fijo.")
+        return None
+    source: WatchlistSource = build(client)
+    return source
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Callable[[float], None] = time_module.sleep,
     client_factory: Callable[[], Any] | None = None,
+    scanner_factory: Callable[[Any], WatchlistSource | None] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine.live", description="Motor operando en IBKR paper")
     when = parser.add_mutually_exclusive_group(required=True)
@@ -684,34 +798,21 @@ def main(
         if settings.ignore_symbols:
             print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
         client = client_factory()
-        session = build_session(
-            settings=settings,
-            client=client,
-            config=config,
-            store=store,
-            data_config=data_config,
-            journal=journal,
-            engine_config=engine_config,
-            actions=_load_actions(data_config, store),
-            capital=args.capital,
-            ml_model=_load_ml_model(),
-        )
-        news: ImportantNewsSource | None = None
-        if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
-            parts = build_pro(
-                config.pro,
-                universe=config.universe,
-                journal=journal,
-                mode=MODE,
-                state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
-                analysis_enabled=config.analysis.enabled,
+        calendar: UsMarketCalendar | None = None
+        realtime: RealtimeUniverse | None = None
+        if config.realtime.enabled:  # S29: universo del día = posiciones + fijos + escáner, sin pasar de las líneas
+            calendar = UsMarketCalendar()
+            scanner = (scanner_factory or _load_scanner)(client)
+            realtime = RealtimeUniverse(
+                config.realtime, [(a.instrument, a.source) for a in config.assets], scanner, calendar=calendar
             )
-            if parts.calendar is not None and config.pro.calendar:
-                session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
-            session.briefing = parts.briefing
-            news = parts.news
-        if config.analysis.enabled:
-            session.analysis = _build_analysis(client, config, settings, session.journal, news)
+            config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock())
+            check_store_timeframes(config.assets, store, store_path)
+
+        def open_session(cfg: LiveConfig, client: Any) -> LiveSession:
+            return _open_session(cfg, client, settings, store, data_config, journal, engine_config, args.capital)
+
+        session = open_session(config, client)
     except (ValueError, OSError) as exc:
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
@@ -741,12 +842,25 @@ def main(
         while True:
             beat()
             now = clock()
+            if realtime is not None and client_factory is not None:
+                plan = realtime.assets(now, held_instruments(settings))
+                if set(plan.instruments) != set(config.universe):
+                    try:
+                        new_config = _apply_plan(config, plan, journal, now)
+                        check_store_timeframes(new_config.assets, store, store_path)
+                        _close_session(session)
+                        client = client_factory()
+                        session = open_session(new_config, client)
+                        config = new_config
+                        print(f"{now.isoformat(timespec='minutes')}: universo del día: {len(config.assets)} activos")
+                    except (ValueError, OSError) as exc:
+                        print(f"Universo del día no aplicado (sigue el anterior): {exc}", file=sys.stderr)
             if args.bucle:
                 _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)
             if (
                 args.bucle
                 and not session.has_commands()
-                and not market_open(now, config.universe, data_config, grace=2 * interval)
+                and not market_open(now, config.universe, data_config, grace=2 * interval, calendar=calendar)
             ):
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
@@ -789,10 +903,7 @@ def main(
     finally:
         if watchdog is not None:
             watchdog.stop()
-        analysis = getattr(session, "analysis", None)
-        if analysis is not None and hasattr(analysis.feed, "close"):
-            analysis.feed.close()
-        session.broker.disconnect()
+        _close_session(session)
         if isinstance(journal, JsonlJournal):
             journal.close()
 
