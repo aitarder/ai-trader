@@ -3,6 +3,12 @@
 > Si las instrucciones del Project de claude.ai, la memoria o una conversación antigua dicen otra cosa
 > (p. ej. "escribe risk_engine.py" o un reparto distinto), **mandan este archivo y `docs/TAREAS.md`**.
 
+## Si te reportan un error: ve directo al módulo
+
+Antes de explorar el repo o releer la conversación, abre **`docs/MAPA_MODULOS.md`**: por síntoma te dice qué
+módulo, archivos y test mirar (y en la Surface, qué log). Lee solo eso, arregla y prueba con su
+`tests/test_<modulo>_*.py`. Amplía la búsqueda solo si el mapa no basta.
+
 ## Tu trabajo: construir el siguiente bloque
 
 1. Si no te lo han dicho, pregunta: **¿trabajo para Carlos o para Sebastián?**
@@ -84,6 +90,7 @@ Tu humano es principiante: haz tú todo lo técnico. Español, directo, pocas l�
   IBKR, vela del viernes, abstención de S9, Sharadar). Si tu bloque choca con una, para y pregúntalo.
 
 Contexto de todas las conversaciones anteriores: `docs/CONTEXTO.md` (solo si te falta algo).
+Índice de módulos por síntoma (para errores): `docs/MAPA_MODULOS.md`.
 
 ## Código
 

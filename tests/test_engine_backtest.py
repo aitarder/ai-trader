@@ -102,12 +102,12 @@ def test_limites_de_riesgo_se_cumplen(result: BacktestResult) -> None:
         assert v.approved_quantity == int(v.approved_quantity)  # acciones: unidades enteras
         assert v.approved_quantity * price * p.stop_distance <= CAPITAL * limits.risk_per_trade + 1e-6
         assert v.approved_quantity * price <= CAPITAL * limits.max_exposure_per_asset + 1e-6
-    # Sin cortos (allow_short: false): ninguna posición queda negativa; exposición total ≤ capital (+ gaps).
+    # Con cortos (decisión #37) una posición puede ser negativa; sin ellos nunca. Exposición bruta ≤ capital (+ gaps).
     positions: dict[Instrument, float] = {}
     for f in sorted(result.fills, key=lambda f: f.filled_at):
         positions[f.instrument] = positions.get(f.instrument, 0.0) + f.quantity
-        assert positions[f.instrument] >= -1e-9
-        gross = sum(q * close_at(bars, i, f.filled_at + timedelta(hours=1)) for i, q in positions.items())
+        assert limits.allow_short or positions[f.instrument] >= -1e-9
+        gross = sum(abs(q) * close_at(bars, i, f.filled_at + timedelta(hours=1)) for i, q in positions.items())
         assert gross <= CAPITAL * limits.max_gross_exposure * 1.05
 
 
@@ -122,9 +122,9 @@ def test_cada_fill_es_la_apertura_de_una_vela_posterior_a_la_decision(result: Ba
         vela = by_key[(f.instrument, f.filled_at)]
         prior = [at for at, inst in sent if inst == f.instrument and at < f.filled_at]
         if f.price != vela.open:
-            # Solo puede ser el stop que vive en el broker (decisión #29): vende dentro del rango de la vela,
-            # y la posición viene de una entrada anterior.
-            assert f.quantity < 0 and vela.low <= f.price <= vela.high
+            # Solo puede ser el stop que vive en el broker (decisión #29): dentro del rango de la vela, y la posición
+            # viene de una entrada anterior (vende si era larga; con cortos, recompra si era corta).
+            assert vela.low <= f.price <= vela.high
         assert prior, "toda ejecución viene de una decisión anterior al cierre de su vela"
 
 
@@ -164,7 +164,7 @@ def test_kill_switch_por_drawdown_frena_las_entradas() -> None:
 
 
 def test_kill_switch_solo_manual_no_salta_por_drawdown() -> None:
-    """Decisión #36: con ``kill_switch_auto: false`` el drawdown máximo solo avisa y el bot sigue operando."""
+    """Decisión #39: con ``kill_switch_auto: false`` el drawdown máximo solo avisa y el bot sigue operando."""
     limits = replace(load_risk_limits(), max_total_drawdown=0.002, kill_switch_auto=False)
     res = backtest(market(), limits=limits)
     assert not res.kill_switch_active

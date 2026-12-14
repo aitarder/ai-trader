@@ -11,6 +11,27 @@
 
 
 
+## Estado a 14 de diciembre (para continuar si se corta la conversación)
+
+**En `main`:** todo hasta S37 (gráfico analizado), S25 (instaladores Windows/Linux/Mac Intel, enlace fijo
+`releases/tag/app-ultima`), S27 (seguridad), S34–S36 (análisis en directo, director con tope, conexión al motor),
+C29–C30 y decisiones #34–#38 (sin cripto, 2 % por operación, 3 % diario, cortos sí, capital desde la app, fechas macro).
+
+**En marcha (ramas reservadas; si la rama no tiene `docs/hechos/<ID>.md`, está a medias: continuar desde su `git log`):**
+
+| ID | Rama | Qué |
+| --- | --- | --- |
+| C25 + C26 | `feat/escaner-multiactivo` | Escáner del universo completo de EE. UU. (rotación: ~100 en directo, resto por tandas) y multiactivo |
+| S29 | `feat/motor-tiempo-real` | Motor en tiempo real con la lista del escáner; **revisar a fondo el sistema de velas** (sesión NY, horario de verano, festivos, nunca vela a medias) y los cortos con stops en IBKR |
+| S30 | `feat/pantallas-v2` | Mercado en vivo, Escáner, Cartera, Riesgo, Paper frente a real, informes y capital en el Panel |
+| S28 | `feat/equipo-v2` | Encontrar el bot por Tailscale y notificaciones en ordenador y móvil |
+| C27 + C28 | `feat/ml-filtro` | ML que filtra señales y selección automática de estrategias |
+| S31 + S32 + S38 | `feat/ejecucion-paper-doble` | Órdenes limitadas, paper doble con informe semanal y salidas parciales |
+| S33 | `feat/modo-real` | Dinero real con confirmación de los dos (apagado) + `Signal.suggested_stop` + manifiesto en el instalador |
+
+**Después:** fusionar todo, revisión de fallos de punta a punta, instalador nuevo (se publica solo al fusionar en
+`main`) y `docs/GUIA_SEBAS.md` con el tutorial completo.
+
 ## Etapa 4 · Versión 2 (especificación de Carlos del 9 dic: `docs/V2_ESPECIFICACION.md`)
 
 **Reglas:** se implementa al pie de la letra lo que dice `docs/V2_ESPECIFICACION.md`; todo se **añade** sin borrar

@@ -635,7 +635,7 @@ class Engine:
         reason = f"estado de la cuenta no finito ({', '.join(invalid)}): solo se bloquea, NO se cierran posiciones"
         limits = getattr(self.risk, "limits", None)
         if not getattr(limits, "kill_switch_auto", True):
-            # Decisión #36: el kill-switch solo se activa a mano. Este paso no decide nada (nada se manda al broker)
+            # Decisión #39: el kill-switch solo se activa a mano. Este paso no decide nada (nada se manda al broker)
             # y se avisa; risk/ además rechaza cualquier entrada con un estado no finito.
             reason = (
                 f"estado de la cuenta no finito ({', '.join(invalid)}): paso sin decisiones (kill-switch solo manual)"

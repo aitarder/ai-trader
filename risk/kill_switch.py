@@ -5,7 +5,7 @@ si saltó por **estado inválido** (``invalid_state``: equity NaN, datos corrupt
 puede confiar solo se bloquea y se avisa, no se cierra nada.
 
 Se activa a mano (app/API) o solo, al llegar al drawdown máximo, y **solo una persona** lo desactiva. Con
-``kill_switch_auto: false`` en ``config/risk_limits`` (decisión #36) solo se activa a mano.
+``kill_switch_auto: false`` en ``config/risk_limits`` (decisión #39) solo se activa a mano.
 ``to_dict``/``from_dict`` permiten al motor (S5) guardarlo entre reinicios.
 """
 

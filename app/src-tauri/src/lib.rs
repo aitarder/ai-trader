@@ -8,6 +8,10 @@
 //! - Si la variable de entorno `AI_TRADER_SIN_SERVIDOR_LOCAL=1` está definida (quien use un servidor remoto en
 //!   Ajustes y no quiera nada local), no lo arranca.
 //! - Si el instalador no lleva el servidor (compilación local sin `tauri.sidecar.conf.json`), sigue como antes.
+//!
+//! S25: actualizaciones firmadas (plugin updater de Tauri). Solo al abrir la app: busca `latest.json` en la Release
+//! fija `app-ultima`, comprueba la firma con la clave pública de `tauri.conf.json` (`plugins.updater.pubkey`), la
+//! instala y reinicia. Si esa clave está vacía (aún no se ha generado) o `AI_TRADER_SIN_ACTUALIZAR=1`, no hace nada.
 
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Mutex;
@@ -16,6 +20,7 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
+use tauri_plugin_updater::UpdaterExt;
 
 const PUERTO_API: u16 = 8765;
 const ESPERA_MAXIMA: Duration = Duration::from_secs(120);
@@ -95,6 +100,55 @@ fn parar_servidor(app: &tauri::AppHandle) {
     }
 }
 
+/// ¿Hay clave pública del actualizador en la configuración? (Sin ella el plugin ni se registra: fallaría al iniciar.)
+fn actualizador_configurado(app: &tauri::AppHandle) -> bool {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("pubkey"))
+        .and_then(|k| k.as_str())
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+fn actualizador_desactivado() -> bool {
+    matches!(
+        std::env::var("AI_TRADER_SIN_ACTUALIZAR").as_deref(),
+        Ok("1") | Ok("true") | Ok("si") | Ok("sí")
+    )
+}
+
+/// Busca una versión nueva; si la hay y su firma es válida, la descarga, para el servidor local, la instala y reinicia.
+/// Cualquier fallo (sin red, sin Release, firma mala) solo se anota en el registro: la app sigue como está.
+fn buscar_actualizacion(app: &tauri::AppHandle) {
+    if actualizador_desactivado() || !actualizador_configurado(app) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let actualizador = match app.updater() {
+            Ok(a) => a,
+            Err(e) => return eprintln!("AI Trader: actualizador no disponible: {e}"),
+        };
+        let nueva = match actualizador.check().await {
+            Ok(Some(n)) => n,
+            Ok(None) => return,
+            Err(e) => return eprintln!("AI Trader: no se ha podido comprobar si hay versión nueva: {e}"),
+        };
+        eprintln!("AI Trader: versión nueva {}; descargando", nueva.version);
+        let bytes = match nueva.download(|_, _| {}, || {}).await {
+            Ok(b) => b,
+            Err(e) => return eprintln!("AI Trader: fallo al descargar la actualización: {e}"),
+        };
+        // El instalador no puede sustituir archivos mientras el servidor local los tiene abiertos.
+        parar_servidor(&app);
+        if let Err(e) = nueva.install(bytes) {
+            return eprintln!("AI Trader: fallo al instalar la actualización: {e}");
+        }
+        app.restart();
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -102,7 +156,11 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .manage(Servidor(Mutex::new(None)))
         .setup(|app| {
+            if actualizador_configurado(app.handle()) {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             arrancar_servidor(app.handle());
+            buscar_actualizacion(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
