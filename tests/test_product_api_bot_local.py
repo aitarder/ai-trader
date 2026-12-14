@@ -141,7 +141,12 @@ def test_error_al_lanzar_queda_explicado(tmp_path: Path) -> None:
 
 def test_mantener_despierto_sigue_al_motor(tmp_path: Path) -> None:
     calls: list[int] = []
-    keep = KeepAwake(platform="win32", windows_state=lambda flags: (calls.append(flags), 1)[1])
+
+    def windows_state(flags: int) -> int:
+        calls.append(flags)
+        return 1
+
+    keep = KeepAwake(platform="win32", windows_state=windows_state)
     svc = BotLocalService(
         tmp_path,
         popen=FakePopen([None]),
