@@ -100,3 +100,29 @@ operaciones, stops, informes de apertura y cierre, y errores.
 | Me he equivocado de PIN muchas veces | Espera: el tiempo de espera crece con cada fallo |
 | Salud en rojo | Haz una captura y mándala al equipo |
 | La app pide actualizar | Acepta; si no se puede, descarga otra vez el instalador |
+
+---
+
+## Novedades de la versión 0.3.0: el bot también se monta desde la app
+
+**Si este ordenador va a ser el bot** (por ejemplo la Surface):
+
+1. Instala la app como arriba. En el asistente elige **«Este ordenador es el bot»**.
+2. *Ajustes → Bot en este ordenador*:
+   - **Traer mi bot de C:\AITrader** (si ya lo tenías montado a mano: copia diario, estado y ajustes; no borra nada).
+   - Pon tu **usuario y contraseña de IBKR paper** en el asistente: se guardan en el llavero.
+   - **IB Gateway:** si no está instalado, la app te da el enlace oficial y los pasos; después lo arranca sola en
+     paper (puerto 4002) con IBC, que la app descarga la primera vez. Si IBKR pide verificación en dos pasos,
+     apruébala en el móvil.
+   - **Arrancar** el bot. La app lo vigila, lo relanza si se cae y evita que el ordenador se suspenda.
+     Déjala abierta (si cierras la app se para el bot).
+3. *Equipo → Invitar* para dar un código a tu compañero; la app te enseña la dirección de Tailscale del bot.
+
+**Configuración del bot** (menú *Sistema*): escáner y nº de activos, Europa, análisis en directo e informes,
+riesgo (pide confirmación), estrategias aprobadas, avisos del móvil y claves (Finnhub, Claude, IBKR, ntfy).
+Cada cambio se comprueba antes de guardarse, se guarda una copia del anterior y queda registrado con tu nombre;
+si el bot está en marcha se reinicia solo para aplicarlo.
+
+**Lo que sigue estando fuera de la app** (la app te lleva con un botón): instalar IB Gateway (programa oficial de
+IBKR) y Tailscale, y aprobar la verificación en dos pasos de IBKR. Pendiente para la próxima versión: arranque
+automático al encender el ordenador e icono en la bandeja para que el bot siga con la ventana cerrada.
