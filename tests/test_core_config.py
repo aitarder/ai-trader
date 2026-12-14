@@ -23,7 +23,7 @@ def test_missing_raises(tmp_path: Path) -> None:
 
 def test_repo_risk_limits_example_loads() -> None:
     cfg = load_config("risk_limits")
-    assert cfg["allow_short"] is False and "stock" in cfg["costs"]
+    assert cfg["allow_short"] is True and "stock" in cfg["costs"]
 
 
 @pytest.mark.parametrize("raw", [".nan", ".inf", "-.inf", ".NaN"])

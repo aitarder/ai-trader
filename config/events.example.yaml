@@ -116,10 +116,27 @@ live_v1:
     macro_applies_to_crypto: false   # decisión #34: sin cripto por ahora
     # Datos macro (Finnhub gratis NO da calendario económico: va aquí a mano con el calendario oficial de la Fed/BLS).
     # Formato: {name, at (UTC, ISO 8601 con Z), importance (0..1)}. Las fechas de ejemplo NO son oficiales: rellenar.
-    macro_events: []
-    #  - {name: "IPC EE. UU. (BLS)", at: "2027-01-13T13:30:00Z", importance: 0.8}
-    #  - {name: "Empleo EE. UU. (nóminas no agrícolas)", at: "2027-01-08T13:30:00Z", importance: 0.8}
-    #  - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-01-27T19:00:00Z", importance: 1.0}
+    # Fechas oficiales (BLS y Reserva Federal, revisadas el 14 dic 2026; horas en UTC). Revisar cada trimestre:
+    # https://www.bls.gov/schedule/2027/home.htm y https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+    macro_events:
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-01-08T13:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-01-13T13:30:00Z", importance: 0.8}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-01-27T19:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-02-05T13:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-02-11T13:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-03-10T13:30:00Z", importance: 0.8}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-03-17T18:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-04-02T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-04-13T12:30:00Z", importance: 0.8}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-04-28T18:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-05-07T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-05-12T12:30:00Z", importance: 0.8}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-06-09T18:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-07-02T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-07-14T12:30:00Z", importance: 0.8}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-07-28T18:00:00Z", importance: 1.0}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-09-15T18:00:00Z", importance: 1.0}
+      - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-11-17T19:00:00Z", importance: 1.0}
   # Informes con Claude (solo explican, nunca deciden). Sin ANTHROPIC_API_KEY se escribe texto plano.
   briefing:
     model_id: claude-haiku-5-5
