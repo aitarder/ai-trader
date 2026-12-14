@@ -36,7 +36,9 @@ RELEASE = {
 }
 
 
-def manager(tmp_path: Path, *, secrets: dict[str, str] | None = None, gateway_version: str | None = "1037", **kw: Any):
+def manager(
+    tmp_path: Path, *, secrets: dict[str, str] | None = None, gateway_version: str | None = "1037", **kw: Any
+) -> tuple[gl.GatewayManager, Any, Any]:
     local = tmp_path / "local"
     env = {"LOCALAPPDATA": str(local), "USERPROFILE": str(tmp_path / "u")}
     if gateway_version:

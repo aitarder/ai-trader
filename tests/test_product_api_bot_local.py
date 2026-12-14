@@ -141,7 +141,7 @@ def test_error_al_lanzar_queda_explicado(tmp_path: Path) -> None:
 
 def test_mantener_despierto_sigue_al_motor(tmp_path: Path) -> None:
     calls: list[int] = []
-    keep = KeepAwake(platform="win32", windows_state=lambda flags: calls.append(flags) or 1)
+    keep = KeepAwake(platform="win32", windows_state=lambda flags: (calls.append(flags), 1)[1])
     svc = BotLocalService(
         tmp_path,
         popen=FakePopen([None]),
@@ -211,7 +211,7 @@ def test_sidecar_no_arranca_el_motor_dos_veces(tmp_path: Path) -> None:
     sidecar.main(
         ["--carpeta", str(tmp_path), "--puerto", "0"],
         serve=lambda _p: None,
-        start_engine=lambda h: started.append(h) or None,
+        start_engine=lambda h: started.append(h),
         stdin=io.StringIO(""),
     )
     assert started == []
@@ -219,7 +219,7 @@ def test_sidecar_no_arranca_el_motor_dos_veces(tmp_path: Path) -> None:
     sidecar.main(
         ["--carpeta", str(tmp_path), "--puerto", "0"],
         serve=lambda _p: None,
-        start_engine=lambda h: started.append(h) or None,
+        start_engine=lambda h: started.append(h),
         stdin=io.StringIO(""),
     )
     assert started == [tmp_path.resolve()]
