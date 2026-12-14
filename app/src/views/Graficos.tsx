@@ -16,11 +16,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
-import { useResource } from "../lib/api";
+import { AnalisisPrimitive, GROUPS, type Group } from "../lib/analisisPrimitive";
+import { useApiClient, useResource } from "../lib/api";
 import { DIRECTION, VERDICT, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { bollinger, donchian, num as param, rsi, sma, type Series } from "../lib/indicators";
 import { useSettings } from "../lib/settings";
-import type { Asset, CandleData, SavedRun, Strategy } from "../lib/types";
+import type { AnalisisGrafico, Asset, CandleData, SavedRun, Strategy } from "../lib/types";
 
 // Gráfico de velas estilo TradingView (lightweight-charts, de TradingView, licencia Apache 2.0):
 // velas y volumen, indicadores de cada estrategia con SUS parámetros, entradas y salidas, stop de cada operación,
@@ -94,6 +95,39 @@ export function Graficos() {
     };
   }, [strategies.data]);
 
+  // S37: «Analizar este gráfico». Los dibujos los calcula el motor; Claude solo explica.
+  const api = useApiClient();
+  const [marco, setMarco] = useState<"1d" | "1h">("1d");
+  const [analysis, setAnalysis] = useState<AnalisisGrafico | null>(null);
+  const [shown, setShown] = useState<Set<Group>>(new Set(GROUPS.map((g) => g.id)));
+  const [asking, setAsking] = useState(false);
+  const [aError, setAError] = useState<string | null>(null);
+  const [question, setQuestion] = useState("");
+  useEffect(() => {
+    setAnalysis(null); // otro activo o marco: los dibujos de antes ya no valen
+    setAError(null);
+  }, [symbol, marco]);
+  const analyze = (q: string) => {
+    if (!symbol || asking) return;
+    setAsking(true);
+    setAError(null);
+    const qs = `marco=${marco}&claude=1${q.trim() ? `&pregunta=${encodeURIComponent(q.trim().slice(0, 500))}` : ""}`;
+    api<AnalisisGrafico>(`/analisis/grafico/${encodeURIComponent(symbol)}?${qs}`)
+      .then((a) => {
+        setAnalysis(a);
+        setShown(new Set(GROUPS.map((g) => g.id)));
+      })
+      .catch((e: unknown) => setAError(e instanceof Error ? e.message : "No se pudo analizar el gráfico."))
+      .finally(() => setAsking(false));
+  };
+  const toggleGroup = (id: Group) =>
+    setShown((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
   const toggle = (id: Layer) =>
     setLayers((prev) => {
       const next = new Set(prev);
@@ -141,6 +175,35 @@ export function Graficos() {
         ))}
       </div>
 
+      <div className="analyze-bar" role="group" aria-label="Analizar este gráfico">
+        <button className="btn small" disabled={!symbol || asking} onClick={() => analyze("")}>
+          <Icon name="chart" size={13} /> {asking ? "Analizando…" : "Analizar este gráfico"}
+        </button>
+        <select className="input" style={{ height: 30, width: 90 }} aria-label="Marco de tiempo" value={marco} onChange={(e) => setMarco(e.target.value as "1d" | "1h")}>
+          <option value="1d">Diario</option>
+          <option value="1h">1 hora</option>
+        </select>
+        <form
+          className="analyze-ask"
+          onSubmit={(e) => {
+            e.preventDefault();
+            analyze(question);
+          }}
+        >
+          <input className="input" aria-label="Pregunta sobre este gráfico" placeholder="Pregunta sobre este gráfico…" maxLength={500} value={question} onChange={(e) => setQuestion(e.target.value)} />
+          <button className="btn small ghost" type="submit" disabled={!symbol || asking || !question.trim()}>
+            Preguntar
+          </button>
+        </form>
+        {analysis ? (
+          <button className="btn small ghost" onClick={() => setAnalysis(null)} title="Quitar todos los dibujos del análisis">
+            <Icon name="x" size={13} /> Quitar dibujos
+          </button>
+        ) : null}
+      </div>
+      {aError ? <p className="analyze-error" role="alert">{aError}</p> : null}
+      {analysis ? <AnalysisLegend a={analysis} shown={shown} onToggle={toggleGroup} /> : null}
+
       <Card flush>
         {list.length === 0 && assets.data ? (
           <Empty icon="chart" title="No hay velas guardadas">
@@ -152,7 +215,7 @@ export function Graficos() {
         ) : !data.data ? (
           <Empty title="Cargando…" />
         ) : (
-          <TradingChart data={data.data} layers={layers} params={params} />
+          <TradingChart data={data.data} layers={layers} params={params} analysis={analysis && analysis.simbolo === data.data.simbolo ? analysis : null} shown={shown} />
         )}
       </Card>
 
@@ -176,7 +239,7 @@ interface Params {
   rsiHigh: number;
 }
 
-function TradingChart({ data, layers, params }: { data: CandleData; layers: Set<Layer>; params: Params }) {
+function TradingChart({ data, layers, params, analysis, shown }: { data: CandleData; layers: Set<Layer>; params: Params; analysis: AnalisisGrafico | null; shown: Set<Group> }) {
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const [hoverT, setHoverT] = useState<number | null>(null);
@@ -217,7 +280,7 @@ function TradingChart({ data, layers, params }: { data: CandleData; layers: Set<
       },
       grid: { vertLines: { color: grid }, horzLines: { color: grid } },
       rightPriceScale: { borderColor: grid },
-      timeScale: { borderColor: grid, timeVisible: data.clase === "crypto", rightOffset: 6 },
+      timeScale: { borderColor: grid, timeVisible: data.clase === "crypto" || analysis?.marco === "1h", rightOffset: 6 },
       crosshair: { mode: CrosshairMode.Normal },
       localization: { locale: "es-ES" },
     });
@@ -314,13 +377,20 @@ function TradingChart({ data, layers, params }: { data: CandleData; layers: Set<
       panes[1]?.setHeight(110);
     }
 
+    if (analysis) {
+      // Dibujos del motor sobre las velas (cajas y camino llegan al futuro: se deja sitio a la derecha).
+      const prim = new AnalisisPrimitive(analysis, data.velas.map((b) => b.t), shown);
+      candles.attachPrimitive(prim);
+      chart.timeScale().applyOptions({ rightOffset: prim.futureBars() });
+    }
+
     chart.timeScale().fitContent();
     chart.subscribeCrosshairMove((p) => setHoverT(p.time === undefined ? null : (p.time as number)));
     return () => {
       chart.remove();
       chartRef.current = null;
     };
-  }, [data, layers, params, theme]);
+  }, [data, layers, params, theme, analysis, shown]);
 
   const info = useMemo(() => {
     const t = hoverT ?? data.velas[data.velas.length - 1]?.t ?? null;
@@ -411,6 +481,36 @@ function TradesTable({ data }: { data: CandleData }) {
           </tbody>
         </table>
       </div>
+    </Card>
+  );
+}
+
+/** Leyenda de los dibujos (cada grupo se puede quitar o poner) y el texto que explica el análisis. */
+function AnalysisLegend({ a, shown, onToggle }: { a: AnalisisGrafico; shown: Set<Group>; onToggle: (g: Group) => void }) {
+  const idea = a.idea;
+  return (
+    <Card className="analysis-card">
+      <div className="layer-bar" role="group" aria-label="Dibujos del análisis">
+        {GROUPS.map((g) => (
+          <button key={g.id} className="chip" aria-pressed={shown.has(g.id)} title={g.hint} onClick={() => onToggle(g.id)}>
+            <span className="swatch" style={{ background: g.color }} aria-hidden="true" />
+            {g.label}
+          </button>
+        ))}
+        <span className="pill">{a.mercado.etiqueta}</span>
+        {idea.hay ? (
+          <span className={`pill ${idea.direccion === "long" ? "good" : "bad"}`}>
+            Idea: {DIRECTION[idea.direccion ?? ""] ?? idea.direccion} · prob. {pct(idea.probabilidad ?? 0, 0)}
+          </span>
+        ) : (
+          <span className="pill">Sin idea de operación ahora</span>
+        )}
+      </div>
+      <p className="analysis-text">{a.texto}</p>
+      <p className="muted" style={{ fontSize: 11.5 }}>
+        {a.texto_origen === "claude" ? "Texto redactado por Claude a partir de estos datos. " : "Texto de plantilla. "}
+        {a.aviso} Cálculo con velas hasta {new Date(a.as_of).toLocaleString("es-ES")}.
+      </p>
     </Card>
   );
 }
