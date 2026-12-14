@@ -1,0 +1,244 @@
+"""Motor en tiempo real multiactivo (bloque S29): universo del día = escáner + fijos + posiciones abiertas.
+
+El motor en vivo (``engine.live``, S19/S24) ya decide al cierre de cada vela de cada activo con el mismo
+``Engine.step`` del backtest y el mismo ``risk/``. Este módulo añade lo que faltaba para operar la lista del escáner:
+
+1. **Lista del día** (``RealtimeUniverse``): cada sesión de Nueva York pide al escáner (C25, ``ScannerSource``) su
+   lista ordenada y monta el universo con prioridad **posiciones abiertas → universo fijo de ``config/live`` →
+   escáner por puesto**, sin pasar nunca de las líneas de datos permitidas (``max_lines``, IBKR gratis: 100, con
+   Cboe One + IEX). Cripto y divisas no gastan línea de IBKR (sus precios vienen de fuentes públicas, decisión #34).
+   Un activo con posición abierta NUNCA sale del universo aunque el escáner lo quite: el motor tiene que poder
+   decidir su salida. Qué entró, qué se quedó fuera y por qué se guarda en ``realtime_universe.json`` (lo lee la app).
+2. **Velas sin trampas**: ``engine.market_calendar`` da festivos y cierres anticipados reales; con el motor en
+   tiempo real encendido el bucle no da pasos en festivos y la vela de un cierre anticipado se espera a las 13:00.
+   Las velas a medias nunca entran en el almacén (``data/cleaning`` solo acepta velas cerradas y asentadas), así que
+   cada decisión se toma con la vela completa.
+
+Apagado por defecto (``realtime.enabled: false``): apagado, el motor es exactamente el de S36.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from core.contracts import AssetClass, Instrument
+from engine.market_calendar import UsMarketCalendar
+
+# Activos que no ocupan línea de datos de IBKR (precio de fuentes públicas o 24/7).
+NO_LINE_CLASSES = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
+
+HELD = "posición abierta"
+FIXED = "universo fijo"
+SCANNER = "escáner"
+
+
+class Pick(Protocol):
+    """Lo mínimo que el motor lee de cada elegido del escáner (``scanner.ScannerPick`` lo cumple)."""
+
+    @property
+    def instrument(self) -> Instrument: ...
+
+    @property
+    def reason(self) -> str: ...
+
+
+class WatchlistSource(Protocol):
+    """Contrato con el escáner (C25): ``today(now)`` = lista del día de mejor a peor, sin lanzar por fallos."""
+
+    def today(self, now: datetime) -> Sequence[Pick]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RealtimeConfig:
+    """Sección ``realtime`` de ``config/live``."""
+
+    enabled: bool = False
+    max_lines: int = 100  # líneas de datos simultáneas de IBKR (gratis: 100)
+    scanner_source: str = "ibkr:1h"  # de dónde se bajan las velas de los activos que trae el escáner
+    record_path: Path = field(default=Path("engine_state/realtime_universe.json"))
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.max_lines <= 1000:
+            raise ValueError("live.realtime: max_lines debe estar entre 1 y 1000")
+        if not self.scanner_source:
+            raise ValueError("live.realtime: scanner_source no puede estar vacío")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> RealtimeConfig:
+        if not data:
+            return cls()
+        if not isinstance(data, Mapping):
+            raise ValueError("live.realtime debe ser un bloque de claves")
+        enabled = data.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"live.realtime.enabled debe ser true o false, recibido {enabled!r}")
+        lines = data.get("max_lines", 100)
+        if isinstance(lines, bool) or not isinstance(lines, int):
+            raise ValueError(f"live.realtime.max_lines debe ser un entero, recibido {lines!r}")
+        return cls(
+            enabled=enabled,
+            max_lines=lines,
+            scanner_source=str(data.get("scanner_source") or "ibkr:1h"),
+            record_path=Path(str(data.get("record_path") or "engine_state/realtime_universe.json")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedAsset:
+    instrument: Instrument
+    source: str
+    why: str  # HELD / FIXED / SCANNER (+ motivo del escáner)
+
+
+@dataclass(frozen=True, slots=True)
+class LinePlan:
+    """Universo del día y lo que se quedó fuera por falta de líneas."""
+
+    assets: tuple[PlannedAsset, ...]
+    lines_used: int
+    left_out: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def instruments(self) -> tuple[Instrument, ...]:
+        return tuple(a.instrument for a in self.assets)
+
+
+def needs_line(instrument: Instrument) -> bool:
+    return instrument.asset_class not in NO_LINE_CLASSES
+
+
+def plan_lines(
+    *,
+    fixed: Sequence[tuple[Instrument, str]],
+    held: Iterable[Instrument],
+    picks: Sequence[Pick],
+    max_lines: int,
+    scanner_source: str,
+) -> LinePlan:
+    """Reparte las líneas: posiciones abiertas, luego fijos, luego el escáner por orden. Nunca pasa de ``max_lines``.
+
+    Las posiciones abiertas entran siempre (si no, el motor no podría decidir su salida); si solas ya superan el
+    tope se avisa (los stops siguen vivos en IBKR igualmente).
+    """
+    fixed_source = {instrument: source for instrument, source in fixed}
+    out: list[PlannedAsset] = []
+    seen: set[Instrument] = set()
+    used = 0
+    left_out: list[str] = []
+    warnings: list[str] = []
+
+    def add(instrument: Instrument, source: str, why: str, *, force: bool = False) -> None:
+        nonlocal used
+        if instrument in seen:
+            return
+        line = needs_line(instrument)
+        if line and used >= max_lines and not force:
+            left_out.append(f"{instrument.symbol} ({why}): sin líneas libres ({max_lines})")
+            return
+        seen.add(instrument)
+        used += int(line)
+        out.append(PlannedAsset(instrument, source, why))
+
+    for instrument in sorted(set(held), key=lambda i: i.symbol):
+        add(instrument, fixed_source.get(instrument, scanner_source), HELD, force=True)
+    if used > max_lines:
+        warnings.append(
+            f"las posiciones abiertas ocupan {used} líneas y el tope es {max_lines}: no entra nada nuevo del escáner"
+        )
+    for instrument, source in fixed:
+        add(instrument, source, FIXED)
+    for pick in picks:
+        add(pick.instrument, scanner_source, f"{SCANNER}: {pick.reason}" if pick.reason else SCANNER)
+    return LinePlan(tuple(out), used, tuple(left_out), tuple(warnings))
+
+
+class RealtimeUniverse:
+    """Universo del día. Se recalcula al empezar cada sesión de Nueva York o si aparece una posición fuera de él."""
+
+    def __init__(
+        self,
+        config: RealtimeConfig,
+        fixed: Sequence[tuple[Instrument, str]],
+        scanner: WatchlistSource | None,
+        *,
+        calendar: UsMarketCalendar | None = None,
+    ) -> None:
+        self.config = config
+        self.fixed = tuple(fixed)
+        self.scanner = scanner
+        self.calendar = calendar or UsMarketCalendar()
+        self._day: str | None = None
+        self._plan: LinePlan | None = None
+
+    @property
+    def plan(self) -> LinePlan | None:
+        return self._plan
+
+    def assets(self, now: datetime, held: Iterable[Instrument]) -> LinePlan:
+        """Plan vigente en ``now``. Pide la lista al escáner solo una vez por sesión (o si hay posiciones nuevas)."""
+        held_set = frozenset(held)
+        day = self.calendar.local_day(now).isoformat()
+        current = self._plan
+        if current is not None and self._day == day and held_set <= set(current.instruments):
+            return current
+        picks: Sequence[Pick] = ()
+        warnings: list[str] = []
+        if self.scanner is not None:
+            try:
+                picks = self.scanner.today(now)
+            except Exception as exc:  # el escáner no debería lanzar; si lo hace, se opera con el universo fijo
+                warnings.append(f"escáner: {type(exc).__name__}: {exc}; se usa el universo fijo")
+        plan = plan_lines(
+            fixed=self.fixed,
+            held=held_set,
+            picks=picks,
+            max_lines=self.config.max_lines,
+            scanner_source=self.config.scanner_source,
+        )
+        if warnings:
+            plan = LinePlan(plan.assets, plan.lines_used, plan.left_out, plan.warnings + tuple(warnings))
+        self._day, self._plan = day, plan
+        self._record(now, plan)
+        return plan
+
+    def _record(self, now: datetime, plan: LinePlan) -> None:
+        """Guarda qué entró y por qué (escritura atómica: la app nunca lee un archivo a medias)."""
+        path = self.config.record_path
+        payload = {
+            "at": now.isoformat(timespec="seconds"),
+            "session": self._day,
+            "max_lines": self.config.max_lines,
+            "lines_used": plan.lines_used,
+            "assets": [
+                {"symbol": a.instrument.symbol, "asset_class": a.instrument.asset_class.value, "why": a.why}
+                for a in plan.assets
+            ],
+            "left_out": list(plan.left_out),
+            "warnings": list(plan.warnings),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass  # el registro es informativo: nunca para el motor
+
+
+def us_market_open(calendar: UsMarketCalendar, now: datetime, *, after_close: Callable[[datetime], datetime]) -> bool:
+    """True si hay sesión de EE. UU. en curso o acaba de cerrar (``after_close(cierre)`` >= ``now``).
+
+    Usa el calendario real: festivos fuera y cierre anticipado a las 13:00.
+    """
+    opens, closes = calendar.next_session(now)
+    if opens <= now:
+        return True
+    last = calendar.last_closed_bar(now)
+    return last is not None and now <= after_close(last[1])
