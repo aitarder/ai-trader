@@ -1,0 +1,23 @@
+# Meta-labeling (bloque C27): filtro opcional del director. Estima la probabilidad de que una entrada GANE tras costes.
+# Para cambiarlo, copia este archivo a config/meta_label.yaml. APAGADO por defecto: apagado, el director no cambia.
+# Todo PROVISIONAL hasta validarlo con datos reales.
+
+enabled: false
+threshold: 0.5                      # probabilidad mínima de ganar tras costes; por debajo no se opera (motivo en meta_log)
+model_path: engine_state/meta_label.json   # versiones con fecha y métricas (rollback con MetaStore.rollback)
+
+# Solo se reentrena en cada ciclo de walk-forward y con un mínimo de operaciones cerradas.
+min_samples: 60
+min_test: 10                        # operaciones fuera de muestra mínimas para poder aprobar una versión
+retrain_every_days: 63
+holdout_fraction: 0.3
+embargo_days: 5
+min_improvement: 0.0                # pérdida logarítmica: debe mejorar a la tasa de acierto sola
+
+l2: 1.0
+iterations: 1000
+learning_rate: 0.2
+
+# Etiquetas por triple barrera (solo para señales sin orden real, p. ej. backtest):
+target_multiple: 2.0                # objetivo = 2 veces el stop
+max_bars: 20                        # barrera de tiempo

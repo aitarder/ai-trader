@@ -58,6 +58,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from core.contracts import (
@@ -74,9 +75,11 @@ from core.contracts import (
 from core.interfaces import BarReader, CostEstimator
 from portfolio.event_overlay import EventOverlay, OverlayResult, load_event_overlay
 from portfolio.market_context import market_type_label, market_type_multipliers, suggested_stop_distance
+from portfolio.meta_label import MetaDecision, MetaFilter
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import choose_stop_kind, stop_distance
+from portfolio.strategy_selection import load_multipliers
 from portfolio.trade_budget import BudgetDecision, TradeOutcome, compute_budget
 from portfolio.trade_plan import TradePlan, build_plan, target_distance, volatility_scale
 from portfolio.voting import VoteTally, tally
@@ -132,6 +135,8 @@ class VotingDirector:
         *,
         allow_short: bool = True,
         overlay: EventOverlay | None = None,
+        meta_filter: MetaFilter | None = None,
+        strategy_state_path: Path | None = None,
     ) -> None:
         """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
         se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
@@ -141,6 +146,12 @@ class VotingDirector:
         self.params = params if params is not None else load_params()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
         self.allow_short = allow_short
+        # C27: filtro de meta-labeling (opcional, apagado por defecto) y C28: multiplicadores por estrategia de un
+        # archivo de estado (opcional). Sin ellos el director se comporta exactamente igual que antes.
+        self.meta_filter = meta_filter
+        self.meta_log: list[MetaDecision] = []
+        self.strategy_state_path = strategy_state_path
+        self._mult_cache: tuple[float, dict[str, float]] | None = None
         # Ajuste por eventos (S11): sin él, se lee de config/portfolio (sección event_overlay).
         self.overlay = overlay if overlay is not None else load_event_overlay()
         self.last_overlay = OverlayResult(1.0, ())  # el último aplicado (para explicar un None por eventos)
@@ -230,6 +241,8 @@ class VotingDirector:
             self.last_market_type = market_type_label(events, now, self.params.market_type)
             for strategy, mult in market_type_multipliers(self.last_market_type, self.params.market_type).items():
                 multipliers[strategy] = multipliers.get(strategy, 1.0) * mult
+        for strategy, mult in self._selection_multipliers().items():  # C28: validación continua
+            multipliers[strategy] = multipliers.get(strategy, 1.0) * mult
         votes = tally(
             signals,
             self.params.correlation_groups,
@@ -247,6 +260,16 @@ class VotingDirector:
         if proposal is not None:
             if self.last_market_type is not None:
                 proposal = replace(proposal, reason=f"{proposal.reason}; mercado {self.last_market_type}")
+            if self.meta_filter is not None:  # C27: antes del presupuesto, para que un descarte no gaste una entrada
+                meta = self.meta_filter.evaluate(proposal)
+                self.meta_log.append(meta)
+                del self.meta_log[:-_MAX_BUDGET_LOG]
+                if not meta.allowed:
+                    self.last_skip_reason = meta.reason
+                    self.plans.pop(instrument, None)
+                    return None
+                if meta.probability is not None:
+                    proposal = replace(proposal, reason=f"{proposal.reason}; {meta.reason}")
             skip = self._budget_skip(now)
             if skip is not None:
                 self.last_skip_reason = skip
@@ -257,6 +280,16 @@ class VotingDirector:
             horizon = self._horizon(signals, proposal.direction)
             self._pending[instrument] = EntryMemory(now, proposal.direction, horizon, favor)
         return proposal
+
+    def _selection_multipliers(self) -> dict[str, float]:
+        """Multiplicadores del archivo de estado de la validación continua (C28), releído solo si cambia."""
+        path = self.strategy_state_path
+        if path is None or not path.exists():
+            return {}
+        mtime = path.stat().st_mtime
+        if self._mult_cache is None or self._mult_cache[0] != mtime:
+            self._mult_cache = (mtime, load_multipliers(path))
+        return self._mult_cache[1]
 
     def _regime(self, events: Sequence[MarketEvent], now: datetime) -> Direction:
         """Régimen vigente: el evento ``regimen`` más reciente conocido en ``now`` (sin ninguno → FLAT, neutral)."""
