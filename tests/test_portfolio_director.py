@@ -55,7 +55,8 @@ def all_long() -> list[Signal]:
 
 def test_example_config_loads_and_validates() -> None:
     p = load_params()
-    assert p.min_probability == 0.55 and p.full_probability == 0.56 and p.base_risk == 0.02  # decisión #40
+    assert p.min_probability == 0.55 and p.full_probability == 0.65  # #40, #43
+    assert p.min_risk == 0.01 and p.base_risk == 0.02
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
     assert p.correlation_groups == (
         CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),
@@ -332,7 +333,7 @@ def test_sin_cortos_los_largos_no_cambian() -> None:
 
 def test_final_probability_is_the_minimum_and_sizes_linearly() -> None:
     """Votación p = 0,65 (puntuación 0,3), MC = 1 → p final 0,65 → mitad del riesgo base (escala lineal con 0,75)."""
-    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params(full_probability=0.75))
+    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params(full_probability=0.75, min_risk=0.0))
     signals = [sig("x", AAA, L, 0.3, 1.0)]
     proposal = director.propose(AAA, signals, [], state(), NOW)
     assert proposal is not None
@@ -359,7 +360,7 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     """
     closes = geometric(100.0, 0.001, 300)  # +2,02 % en 20 velas, sin azar
     reader = bars_for(closes)
-    p = params(full_probability=0.75)  # escala lineal (la config de ejemplo da el riesgo completo desde 0,56)
+    p = params(full_probability=0.75, min_risk=0.0)  # escala lineal desde 0
     stop = stop_distance(reader.latest(AAA, as_of=NOW, count=300), period=14, multiple=2.0, minimum=0.005, maximum=0.3)
     full_notional = min(10_000 * p.base_risk / stop, 10_000)
     costs = FixedFeeCosts(0.0075 * full_notional)
@@ -408,7 +409,7 @@ def test_weak_or_split_vote_returns_none_without_reading_prices() -> None:
 
 def test_probability_exactly_at_minimum_gives_nothing() -> None:
     """p = min_probability → fracción 0: no se propone (risk/ bloquearía una cantidad nula)."""
-    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params())
+    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params(min_risk=0.0))
     assert director.propose(AAA, [sig("a", AAA, L, 0.1, 1.0)], [], state(), NOW) is None
 
 
@@ -593,3 +594,13 @@ def test_load_params_reads_risk_per_trade_from_risk_limits() -> None:
     from core.config import load_config
 
     assert load_params().max_risk_per_trade == load_config("risk_limits")["risk_per_trade"]
+
+
+def test_decision_43_director_reparte_el_riesgo_entre_1_y_2_por_ciento() -> None:
+    """Decisión #43: con la config de ejemplo el riesgo propuesto queda entre min_risk (1 %) y base_risk (2 %)."""
+    p = params()
+    assert p.min_risk == 0.01 and p.base_risk == 0.02
+    for probability in (p.min_probability + 1e-6, (p.min_probability + p.full_probability) / 2, 0.9):
+        scale = min(1.0, max(0.0, (probability - p.min_probability) / (p.full_probability - p.min_probability)))
+        fraction = p.min_risk + (p.base_risk - p.min_risk) * scale
+        assert 0.01 <= fraction <= 0.02

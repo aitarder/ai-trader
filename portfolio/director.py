@@ -461,7 +461,9 @@ class VotingDirector:
             )
             probability = min(votes.probability, mc.probability)
             scale = (probability - p.min_probability) / (p.full_probability - p.min_probability)
-            new_fraction = base_risk * min(1.0, max(0.0, scale))
+            # decisión #43: entre min_risk y base_risk (ambos escalados igual por régimen y eventos)
+            floor = base_risk * (p.min_risk / p.base_risk)
+            new_fraction = floor + (base_risk - floor) * min(1.0, max(0.0, scale))
             if probability < p.min_probability or new_fraction <= 0:
                 return None
             if new_fraction >= fraction * (1 - 1e-9):
