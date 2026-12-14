@@ -40,3 +40,6 @@
 | 33 | 2026-12-09 | **Versión 2**: se construye al pie de la letra la especificación de Carlos (`docs/V2_ESPECIFICACION.md`), añadiendo sin borrar nada; plan en `docs/TAREAS.md` «Etapa 4» (S25–S33, C25–C28) | Producto completo para Carlos y Sebastián: ML, paper pasado y presente, real cuando lo decidan, instaladores para todos los sistemas, todo dentro de la app, seguridad, tiempo real y multiactivo | Carlos |
 | 34 | 2026-12-11 | Por ahora **sin cripto**; habrá un **máximo de operaciones al día** que decide y mide el director (con techo fijo en `risk/`) | Analizar como un profesional sin comerse la ventaja en comisiones | Carlos |
 | 35 | 2026-12-11 | **Riesgo por operación 2 %** del capital asignado (antes 0,5 %) | Decisión de Carlos para el periodo de paper | Carlos |
+| 36 | 2026-12-14 | **Pérdida máxima diaria 3 %** (antes 2 %) | Con 2 % por operación, tras un stop aún cabe un segundo intento | Carlos |
+| 37 | 2026-12-14 | **Se permiten cortos** (`allow_short: true`) | Operar también cuando el mercado baja | Carlos |
+| 38 | 2026-12-14 | **Capital de paper ajustable desde la app** (Ajustes → capital; S30 lo pone visible en el Panel) y **fechas macro 2027** oficiales (BLS y Reserva Federal) en `config/events.example.yaml` | Que el calendario funcione sin tocar archivos | Carlos |
