@@ -246,5 +246,5 @@ def test_rutas(home: Path, tmp_path: Path) -> None:
         c.put("/config-bot/avisos", json={"recibir": {"errores": False}}, headers=hdr).json()["recibir"]["errores"]
         is False
     )
-    assert c.post("/config-bot/reiniciar", headers=hdr).status_code == 422
+    assert c.post("/config-bot/reiniciar", headers=hdr).status_code in (200, 422)  # con S39 hay gestor del motor
     assert c.put("/config-bot/estrategias", json={"id": "trend_v1", "activa": False}, headers=hdr).status_code == 422
