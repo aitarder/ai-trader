@@ -55,7 +55,7 @@ def all_long() -> list[Signal]:
 
 def test_example_config_loads_and_validates() -> None:
     p = load_params()
-    assert p.min_probability == 0.55 and p.full_probability == 0.75 and p.base_risk == 0.02
+    assert p.min_probability == 0.55 and p.full_probability == 0.56 and p.base_risk == 0.02  # decisión #40
     assert p.mc_horizons == {Horizon.SHORT: 5, Horizon.MEDIUM: 20, Horizon.LONG: 60}
     assert p.correlation_groups == (
         CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),
@@ -331,8 +331,8 @@ def test_sin_cortos_los_largos_no_cambian() -> None:
 
 
 def test_final_probability_is_the_minimum_and_sizes_linearly() -> None:
-    """Votación p = 0,65 (puntuación 0,3), MC = 1 → p final 0,65 → mitad del riesgo base."""
-    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params())
+    """Votación p = 0,65 (puntuación 0,3), MC = 1 → p final 0,65 → mitad del riesgo base (escala lineal con 0,75)."""
+    director = VotingDirector(bars_for(uptrend()), FakeCosts(), params(full_probability=0.75))
     signals = [sig("x", AAA, L, 0.3, 1.0)]
     proposal = director.propose(AAA, signals, [], state(), NOW)
     assert proposal is not None
@@ -359,7 +359,7 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     """
     closes = geometric(100.0, 0.001, 300)  # +2,02 % en 20 velas, sin azar
     reader = bars_for(closes)
-    p = params()
+    p = params(full_probability=0.75)  # escala lineal (la config de ejemplo da el riesgo completo desde 0,56)
     stop = stop_distance(reader.latest(AAA, as_of=NOW, count=300), period=14, multiple=2.0, minimum=0.005, maximum=0.3)
     full_notional = min(10_000 * p.base_risk / stop, 10_000)
     costs = FixedFeeCosts(0.0075 * full_notional)

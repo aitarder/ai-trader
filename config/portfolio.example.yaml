@@ -2,8 +2,10 @@
 # Para cambiarlos, copia este archivo a config/portfolio.yaml. PROVISIONAL: los deciden Carlos y Sebastián
 # cuando haya resultados de validación (los valores de aquí son puntos de partida razonables, no optimizados).
 
-min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada)
-full_probability: 0.75   # probabilidad con la que se propone el riesgo completo (base_risk)
+min_probability: 0.55    # probabilidad final mínima para proponer una entrada (por debajo → no se propone nada). Calibrado
+                         # 14 dic (14 ETF 2020-23): 0.52 PF 0.87, 0.55 PF 1.02, 0.58 PF 0.72 → se queda 0.55 (pico, no meseta)
+full_probability: 0.56   # decisión #40: riesgo completo (base_risk) en cuanto se pasa min_probability (antes 0.75: el
+                         # riesgo escalaba con p y salía 0,2-0,5 %, y la comisión mínima se comía la ventaja)
 base_risk: 0.02          # decisión #35 (antes 0.005); riesgo máximo propuesto por operación (fracción del capital asignado que se acepta perder)
                          # DECISIÓN #35 (2 %): el techo de risk/ ya es 0.02; para que el director PROPONGA 2 % poner aquí 0.02 (en
                          # config/portfolio.yaml). Aquí sigue en 0.005 porque tests antiguos fijan ese valor; ver PR de S35; 2 % = decisión #35
@@ -22,10 +24,10 @@ correlation_groups:
   - strategies: [mean_reversion_v1, panic_rebound_v1]                         # comprar lo sobrevendido
     rho: 0.4
 
-# Director v2 (S9). DECISIÓN pendiente de Carlos y Sebastián: ¿un FLAT con confidence 0 es una abstención (no cuenta
-# en el denominador)? false = regla (1) de S2 tal cual (todo FLAT cuenta). Con true, las estrategias especialistas
+# Director v2 (S9). Decidido (#26): un FLAT con confidence 0 es una abstención (no cuenta
+# en el denominador). false = regla (1) de S2 tal cual (todo FLAT cuenta). Con true, las estrategias especialistas
 # (pánico, resultados, cambio de mes) pueden abrir aunque haya muchas otras fuera de su ámbito.
-abstain_zero_confidence: false
+abstain_zero_confidence: true   # decisión #26 (7 dic), aplicada el 14 dic
 
 # Salida por tiempo (I3 §7, I4 hallazgo 1): con posición abierta, al pasar el límite de velas desde la entrada y si
 # ninguna de las estrategias que la abrieron sigue votando a favor → FLAT. Límite = horizon_multiple × velas del
