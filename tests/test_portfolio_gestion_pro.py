@@ -262,23 +262,27 @@ def intraday_director(last_start: datetime, minutes: int = 30) -> tuple[VotingDi
 
 
 def test_no_entry_when_the_order_would_fill_at_the_open() -> None:
-    # Enero: NYSE abre 14:30 UTC. Última vela de 13:30 UTC → la orden se ejecuta a las 14:30 = apertura.
-    d, now = intraday_director(datetime(2026, 1, 13, 13, 30, tzinfo=UTC))
+    # Enero: NYSE abre 14:30 UTC. El sello de la vela es su CIERRE: una vela que cierra a las 14:40 UTC (9:40 ET) saca
+    # la orden dentro de los primeros 30 min de la sesión.
+    d, now = intraday_director(datetime(2026, 1, 13, 14, 40, tzinfo=UTC))
     assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
     assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
 
 
 def test_no_entry_after_the_last_bar_of_the_day() -> None:
-    # Vela de las 20:30 UTC (15:30 ET) → siguiente ejecución = apertura del día siguiente
-    d, now = intraday_director(datetime(2026, 1, 13, 20, 30, tzinfo=UTC))
+    # Vela que cierra con la sesión (21:00 UTC = 16:00 ET) → la orden se ejecuta en la apertura del día siguiente
+    d, now = intraday_director(datetime(2026, 1, 13, 21, 0, tzinfo=UTC))
     assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
     assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
 
 
 def test_entry_allowed_mid_session_and_window_is_configurable() -> None:
-    d, now = intraday_director(datetime(2026, 1, 13, 14, 30, tzinfo=UTC))  # se ejecuta a las 15:30 UTC = 10:30 ET
+    d, now = intraday_director(datetime(2026, 1, 13, 15, 30, tzinfo=UTC))  # cierra a las 15:30 UTC = 10:30 ET
     assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is not None
-    wide, now = intraday_director(datetime(2026, 1, 13, 14, 30, tzinfo=UTC), minutes=90)
+    # la vela de las 20:30 UTC (15:30 ET) tampoco se bloquea: aún quedan 30 min de sesión
+    last, now = intraday_director(datetime(2026, 1, 13, 20, 30, tzinfo=UTC))
+    assert last.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is not None
+    wide, now = intraday_director(datetime(2026, 1, 13, 15, 30, tzinfo=UTC), minutes=90)
     assert wide.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
 
 

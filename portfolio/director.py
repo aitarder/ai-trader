@@ -216,6 +216,16 @@ class VotingDirector:
             return f"presupuesto diario agotado ({used}/{decision.max_trades} entradas hoy): {decision.reason}"
         return None
 
+    def release_entry(self, instrument: Instrument, now: datetime) -> None:
+        """Devuelve el hueco del presupuesto diario de una entrada que el motor descartó DESPUÉS de proponerla (pausa
+        tras un stop, calendario con riesgo x0, bloqueo de ``risk/``): esa entrada nunca llegó a abrirse, así que no
+        debe gastar ninguna de las del día (antes tres propuestas descartadas agotaban el presupuesto y el resto de
+        activos se quedaba sin poder entrar)."""
+        if self._entries_day == now.astimezone(UTC).date() and self._entries_today > 0:
+            self._entries_today -= 1
+        self._pending.pop(instrument, None)
+        self.plans.pop(instrument, None)
+
     def _count_entry(self, now: datetime) -> None:
         day = now.astimezone(UTC).date()
         if self._entries_day != day:
@@ -427,7 +437,7 @@ class VotingDirector:
         if p.avoid_open.enabled and len(bars) >= 2:
             spacing = bars[-1].timestamp - bars[-2].timestamp
             if timedelta(0) < spacing < timedelta(hours=20) and p.avoid_open.fills_in_open_window(
-                instrument, bars[-1].timestamp, spacing
+                instrument, bars[-1].timestamp
             ):
                 self.last_skip_reason = (
                     f"sin entrada: la orden se ejecutaría en la apertura (primeros {p.avoid_open.minutes} min de la "
