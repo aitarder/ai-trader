@@ -94,3 +94,16 @@ def test_tailscale_e_importar(tmp_path: Path) -> None:
     assert r.status_code == 200 and ".env" in r.json()["copiados"]
     assert (old / ".env").exists()  # el origen no se toca
     assert c.post("/bot-local/importar", json={"carpeta": str(tmp_path / "nada")}, headers=H).status_code == 422
+
+
+def test_instalar_solo_desde_este_ordenador_y_estado(tmp_path: Path) -> None:
+    client, hub = make(tmp_path, FakePopen([None]))
+    hub.gateway.installer.start = lambda: {"fase": "listo", "progreso": 100}  # type: ignore[method-assign]
+    ok = client.post("/bot-local/gateway/instalar", headers=H)
+    assert ok.status_code == 200 and ok.json()["fase"] == "listo" and "programa" in ok.json()
+    assert client.get("/bot-local/gateway/instalar/estado", headers=H).status_code == 200
+    ts = client.get("/bot-local/tailscale/instalar/estado", headers=H)
+    assert ts.status_code == 200 and ts.json()["fase"] == "inactivo"
+    remote = TestClient(client.app, client=("100.64.0.9", 5000))
+    assert remote.post("/bot-local/gateway/instalar", headers=H).status_code == 403
+    assert remote.post("/bot-local/tailscale/instalar", headers=H).status_code == 403

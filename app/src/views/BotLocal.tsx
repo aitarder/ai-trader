@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { InstalarBoton, PasosBot } from "../components/PasosBot";
 import { Card, Switch } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { abrirEnlace, autoarranqueActivo, enApp, ponerAutoarranque } from "../lib/tauri";
@@ -102,6 +103,10 @@ export function BotLocal() {
         </div>
       ) : null}
       {msg ? <p role="status">{msg}</p> : null}
+      <section style={{ marginTop: 16 }}>
+        <h4 style={{ margin: "0 0 6px" }}>Guía paso a paso</h4>
+        <PasosBot />
+      </section>
       <GatewaySeccion gw={gw.data} run={run} refresh={gw.refresh} />
       <TailscaleSeccion ts={ts.data} refresh={ts.refresh} />
       {log.data && log.data.lineas.length > 0 ? (
@@ -145,7 +150,18 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
       </p>
       {!gw.instalado ? (
         <>
-          <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR</button>
+          <InstalarBoton
+            programa="gateway"
+            etiqueta="Instalar IB Gateway"
+            onListo={() => {
+              refresh();
+              // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
+              if (gw.usuario_guardado && gw.password_guardada) {
+                void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {} }), "IB Gateway instalado e IBC preparado.").then(refresh);
+              }
+            }}
+          />
+          <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR (a mano)</button>
           <ol className="muted">
             {gw.pasos.map((p) => (
               <li key={p}>{p}</li>
@@ -214,7 +230,8 @@ function TailscaleSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () =
         </p>
       ) : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {!ts.instalado ? <button className="btn" onClick={() => abrirEnlace(ts.url_descarga)}>Abrir la descarga de Tailscale</button> : null}
+        {!ts.instalado ? <InstalarBoton programa="tailscale" etiqueta="Instalar Tailscale" onListo={refresh} /> : null}
+        {!ts.instalado ? <button className="btn" onClick={() => abrirEnlace(ts.url_descarga)}>Abrir la descarga de Tailscale (a mano)</button> : null}
         <button className="btn" onClick={refresh}>Comprobar otra vez</button>
         {ts.direccion ? <button className="btn" onClick={copiar}>{copiado ? "Copiada" : "Copiar dirección"}</button> : null}
         <button className="btn" onClick={invitar}>Invitar a un compañero (Equipo → Invitar)</button>
