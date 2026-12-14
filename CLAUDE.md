@@ -3,6 +3,11 @@
 > Si las instrucciones del Project de claude.ai, la memoria o una conversación antigua dicen otra cosa
 > (p. ej. "escribe risk_engine.py" o un reparto distinto), **mandan este archivo y `docs/TAREAS.md`**.
 
+## Palabra clave «despegue»
+
+Si tu humano escribe **despegue**, deja todo lo demás y sigue **`docs/DESPEGUE.md`** paso a paso: guía para poner
+el bot en marcha en la Surface solo con la app (instalar, asistente de 7 pasos, ajustes y comprobación).
+
 ## Si te reportan un error: ve directo al módulo
 
 Antes de explorar el repo o releer la conversación, abre **`docs/MAPA_MODULOS.md`**: por síntoma te dice qué
