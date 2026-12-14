@@ -719,6 +719,7 @@ def create_app(
         inputs=settings.health_inputs,
         log=note,
     )
+
     def _explain_text(prompt: str, context: dict[str, Any]) -> str:
         return str(ask(prompt, [], context, config=_lab(), factory=chat_factory or _default_factory)["respuesta"])
 

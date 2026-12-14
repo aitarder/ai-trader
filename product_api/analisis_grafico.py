@@ -22,6 +22,7 @@ explica.
 
 from __future__ import annotations
 
+import contextlib
 import random
 import statistics
 from collections.abc import Callable, Mapping, Sequence
@@ -435,10 +436,9 @@ def analizar(
     }
     text, origin = _template_text(drawings), "plantilla"
     if explain is not None:
-        try:
+        # sin clave, apagado o sin presupuesto: se queda la plantilla
+        with contextlib.suppress(LabUnavailableError):
             text, origin = _claude_text(explain, drawings, question) or text, "claude"
-        except LabUnavailableError:
-            pass  # sin clave, apagado o sin presupuesto: se queda la plantilla
     elif question:
         text += (
             "\n\nPara responder a tu pregunta hace falta Claude y ahora no está disponible; "
