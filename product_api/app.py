@@ -792,8 +792,6 @@ def create_app(
             project_root(), approvals_path=settings.state_dir / "strategies_approved.json"
         )
     app.state.config_bot = config_bot_service  # S39 (gestor del motor) puede poner aquí su restart_engine
-    if config_bot_service.restart_engine is None:
-        config_bot_service.restart_engine = _restart_engine_if_running
     notifier = notificaciones.Notifier(
         settings.ntfy,
         lambda: _journal_entries(settings),
@@ -819,6 +817,8 @@ def create_app(
         hub.service.restart_motor()
         return True
 
+    if config_bot_service.restart_engine is None:
+        config_bot_service.restart_engine = _restart_engine_if_running
 
     @app.get("/estrategias", dependencies=deps)
     def estrategias() -> dict[str, Any]:
