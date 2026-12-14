@@ -25,7 +25,7 @@ import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -179,16 +179,20 @@ class AvoidOpenConfig:
                 )
         return cls(_as_bool(data, "enabled", w, d.enabled), int(minutes), sessions)
 
-    def fills_in_open_window(self, instrument: Instrument, last_bar_start: datetime, spacing: timedelta) -> bool:
-        """¿La orden decidida al cerrar la vela que empezó en ``last_bar_start`` se ejecutaría en la subasta o en
-        los primeros ``minutes`` de la sesión? Se ejecuta al abrir la vela siguiente (``last_bar_start + spacing``):
-        si cae fuera de la sesión (tras el cierre) es la apertura del día siguiente. Bolsa desconocida → ``False``."""
+    def fills_in_open_window(self, instrument: Instrument, bar_close: datetime) -> bool:
+        """¿La orden decidida al cerrar la vela (``Bar.timestamp`` = su CIERRE, contrato de ``core``) se ejecutaría en
+        la subasta o en los primeros ``minutes`` de la sesión? La orden sale en ese mismo instante (``bar_close``):
+        si cae fuera de la sesión (tras el cierre o antes de abrir) se ejecutará en la apertura del día siguiente.
+        Bolsa desconocida → ``False``.
+
+        Antes se sumaba una vela más (se trataba el sello de tiempo como el INICIO de la vela): con velas de 1 h
+        fechadas por su cierre eso bloqueaba por error la vela de las 15:30 ET y no detectaba nada más."""
         key = "DEFAULT" if instrument.exchange is None else instrument.exchange.upper()
         spec = self.sessions.get(key)
         if spec is None or self.minutes == 0:
             return False
         zone, opens, closes = spec
-        fill = (last_bar_start + spacing).astimezone(ZoneInfo(zone))
+        fill = bar_close.astimezone(ZoneInfo(zone))
         at = fill.time()
         if at >= closes or at < opens:
             return True

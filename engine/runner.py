@@ -954,14 +954,25 @@ class Engine:
             if proposal is None:
                 return None
             if self._cooling_down(instrument, proposal, held, now):
+                self._release_entry(proposal, now)
                 return None
             scaled = self._calendar_scaled(proposal, positions, now)
             if scaled is None:
+                self._release_entry(proposal, now)
                 return None
             proposal = scaled
         self._check_proposal(instrument, proposal, now)
 
         return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
+
+    def _release_entry(self, proposal: TradeProposal, now: datetime) -> None:
+        """Una ENTRADA que el director propuso (y contó en su presupuesto diario) no llegó al broker: se le devuelve
+        el hueco. Los cierres (FLAT) nunca cuentan, y un director sin presupuesto no tiene ``release_entry``."""
+        if proposal.direction is Direction.FLAT:
+            return
+        release = getattr(self.director, "release_entry", None)
+        if callable(release):
+            release(proposal.instrument, now)
 
     def _cooling_down(
         self, instrument: Instrument, proposal: TradeProposal, held: Position | None, now: datetime
@@ -1007,6 +1018,8 @@ class Engine:
             decided_at=now, verdict=verdict, mode=self.mode, notes=note_prefix + _notes(verdict, price)
         )
         self.journal.record(record)
+        if verdict.decision is RiskDecision.BLOCK or verdict.approved_quantity <= 0:
+            self._release_entry(proposal, now)
         if verdict.decision is not RiskDecision.BLOCK:
             self._state.released.pop(instrument, None)
             held = positions.get(instrument)
@@ -1080,6 +1093,7 @@ class Engine:
             return None
         scaled = self._calendar_scaled(proposal, positions, now)
         if scaled is None:
+            self._release_entry(proposal, now)
             return None
         proposal = scaled
         self._check_proposal(instrument, proposal, now)
