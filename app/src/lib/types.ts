@@ -345,3 +345,61 @@ export interface SavedRun {
   fecha: string;
   tamano: number;
 }
+
+/** Respuesta de `GET /analisis/grafico/{instrumento}` (S37): los dibujos que calcula el motor. */
+export interface AnalisisGrafico {
+  simbolo: string;
+  marco: "1h" | "1d";
+  as_of: string;
+  t_ultima: number;
+  paso_segundos: number;
+  ultimo_precio: number;
+  mercado: { tipo: string | null; etiqueta: string; encajan: string[]; resumen: string | null; motivo?: string };
+  niveles: {
+    id: string;
+    tipo: "soporte" | "resistencia";
+    origen: string;
+    precio: number;
+    bajo: number;
+    alto: number;
+    toques: number;
+    con_volumen: boolean;
+    t_desde: number;
+    etiqueta: string;
+  }[];
+  liquidez: { id: string; lado: "buyside" | "sellside"; precio: number; t: number; etiqueta: string }[];
+  idea: {
+    hay: boolean;
+    motivo?: string;
+    direccion?: string;
+    entrada?: number;
+    stop?: number;
+    objetivo?: number;
+    stop_pct?: number;
+    objetivo_pct?: number;
+    beneficio_riesgo?: number;
+    probabilidad?: number;
+    horizonte_velas?: number;
+    resumen?: string;
+  };
+  cajas: {
+    id: string;
+    tipo: "objetivo" | "stop" | "entrada";
+    color: "verde" | "rojo" | "gris";
+    precio_desde: number;
+    precio_hasta: number;
+    paso_desde: number;
+    paso_hasta: number;
+    etiqueta: string;
+  }[];
+  camino: {
+    horizonte: number;
+    simulaciones: number;
+    mediana_final: number;
+    puntos: { paso: number; t: number; precio: number }[];
+  } | null;
+  texto: string;
+  texto_origen: "plantilla" | "claude";
+  pregunta: string | null;
+  aviso: string;
+}

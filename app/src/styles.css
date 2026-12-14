@@ -1678,3 +1678,65 @@ textarea.input {
     display: none;
   }
 }
+
+/* ---------------------------------------------------------------- «Analizar este gráfico» (S37) */
+
+.analyze-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.analyze-ask {
+  display: flex;
+  flex: 1 1 260px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.analyze-ask .input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+}
+
+.analyze-error {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  margin: 0 0 10px;
+}
+
+.analysis-card {
+  margin-bottom: 12px;
+}
+
+.analysis-text {
+  white-space: pre-line;
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 10px 0 6px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+@media (max-width: 760px) {
+  .analyze-bar > .btn,
+  .analyze-ask {
+    flex: 1 1 100%;
+  }
+
+  .analyze-bar > .btn {
+    justify-content: center;
+  }
+
+  .tv-chart {
+    min-height: 340px;
+  }
+}
