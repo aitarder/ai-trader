@@ -36,7 +36,7 @@ def regime_event(direction: Direction, at: timedelta = timedelta(0)) -> MarketEv
 
 def test_example_config_v2_values() -> None:
     p = load_params()
-    assert p.abstain_zero_confidence is False  # DECISIÓN pendiente: por defecto, la regla de S2 tal cual
+    assert p.abstain_zero_confidence is True  # decisión #26
     assert p.time_exit_enabled and p.time_exit_multiple == 2
     assert p.max_holding_bars["seasonality_v1"] == 4
     assert p.regime_multipliers[S]["mean_reversion_v1"] == 1.25 and p.regime_base_risk[S] == 0.5
