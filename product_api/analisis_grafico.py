@@ -465,6 +465,9 @@ def add_routes(
     """
     from fastapi import HTTPException, Request  # import local: este módulo se puede probar sin FastAPI
 
+    # Con `from __future__ import annotations` FastAPI resuelve 'Request' en los globales del módulo: sin esto lo
+    # tomaría como parámetro de consulta obligatorio y respondería 422.
+    globals().setdefault("Request", Request)
     guard = list(deps)
 
     @app.get("/analisis/grafico/{instrumento:path}", dependencies=guard)
