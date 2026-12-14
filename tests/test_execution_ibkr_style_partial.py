@@ -1,0 +1,266 @@
+"""IBKR con órdenes limitadas / al cierre (S31) y salidas parciales con el stop redimensionado (S38)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+
+from core.contracts import Direction, RiskVerdict
+from execution.ibkr_broker import IbkrBroker
+from execution.ibkr_client import OrderAction, OrderStatus
+from execution.order_style import OrderStyle
+from tests.helpers_execution import BTC, SPY, T0, FakeCosts, FakeIbkrClient, make_settings, verdict
+
+T1 = T0 + timedelta(minutes=5)
+T2 = T0 + timedelta(minutes=10)
+T3 = T0 + timedelta(minutes=40)
+T4 = T0 + timedelta(minutes=45)
+
+
+def style(**limit: object) -> OrderStyle:
+    base = {"enabled": True, "margin": 0.001, "timeout_minutes": 30, "on_timeout": "cancel"}
+    return OrderStyle.from_dict({"limit": {**base, **limit}})
+
+
+def world(
+    order_style: OrderStyle | None = None,
+    *,
+    client: FakeIbkrClient | None = None,
+    tmp: Path | None = None,
+    stops: bool = False,
+) -> tuple[IbkrBroker, FakeIbkrClient]:
+    client = client or FakeIbkrClient()
+    client.prices.setdefault("STK:SPY:USD", 100.0)
+    broker = IbkrBroker(
+        client,
+        FakeCosts(),
+        make_settings(tmp, protective_stops=stops),
+        initial_cash=10_000.0,
+        sleep=lambda _: None,
+        order_style=order_style,
+    )
+    broker.configure(allocated_capital=10_000.0, kill_switch_active=False)
+    return broker, client
+
+
+def partial_verdict(quantity: float) -> RiskVerdict:
+    return verdict(SPY, Direction.FLAT, quantity)
+
+
+# ---------------------------------------------------------------------------------------------- S31
+
+
+def test_without_style_everything_stays_at_market() -> None:
+    broker, client = world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert client.placed[-1].order_type == "MKT"
+
+
+def test_limit_entry_goes_below_the_known_price_and_measures_the_saving() -> None:
+    broker, client = world(style())
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    order = client.placed[-1]
+    assert (order.order_type, order.limit_price, order.action) == ("LMT", 99.9, OrderAction.BUY)
+    client.execute(order.order_ref, price=99.9)
+    broker.fills(T1)
+    [record] = broker.take_execution_records()
+    assert record.kind == "limit" and record.ref_price == 100.0 and record.price == 99.9
+    assert abs((record.saving or 0) - 1.0) < 1e-9
+    assert broker.take_execution_records() == []
+
+
+def test_an_unfilled_limit_is_cancelled_when_it_expires() -> None:
+    broker, client = world(style())
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    ref = client.last_ref()
+    broker.fills(T1)
+    assert client.cancel_requests == []
+    broker.fills(T3)  # 40 min > 30: se pide cancelar
+    assert client.cancel_requests == [ref]
+    broker.fills(T4)
+    [record] = broker.take_execution_records()
+    assert record.kind == "limit_cancelled" and record.price is None
+    assert broker.pending_instruments() == frozenset()
+    assert len(client.placed) == 1  # con on_timeout: cancel no se manda nada más
+
+
+def test_on_timeout_market_sends_the_rest_at_market() -> None:
+    broker, client = world(style(on_timeout="market"))
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    ref = client.last_ref()
+    client.execute(ref, quantity=4, price=99.9)
+    broker.fills(T1)
+    broker.fills(T3)
+    broker.fills(T4)
+    rest = client.placed[-1]
+    assert (rest.order_type, rest.quantity, rest.action) == ("MKT", 6, OrderAction.BUY)
+    [record] = broker.take_execution_records()
+    assert record.kind == "limit_market" and record.quantity == 4
+    broker.fills(T4 + timedelta(minutes=5))
+    assert len(client.placed) == 2  # el resto sale una sola vez
+
+
+def test_kill_switch_does_not_send_the_rest_of_an_entry() -> None:
+    broker, client = world(style(on_timeout="market"))
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    broker.fills(T1)
+    broker.configure(allocated_capital=10_000.0, kill_switch_active=True)
+    broker.fills(T4)
+    broker.fills(T4 + timedelta(minutes=5))
+    assert len(client.placed) == 1
+
+
+def test_exits_stay_at_market_unless_configured() -> None:
+    broker, client = world(style())
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=99.9)
+    broker.fills(T1)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    assert client.placed[-1].order_type == "MKT"
+
+
+def test_close_orders_only_for_daily_assets() -> None:
+    moc = OrderStyle.from_dict({"close": {"enabled": True, "kind": "moc"}})
+    broker, client = world(moc.with_daily([SPY]))
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert (client.placed[-1].order_type, client.placed[-1].tif) == ("MOC", "DAY")
+    broker2, client2 = world(moc)
+    broker2.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert client2.placed[-1].order_type == "MKT"
+
+
+def test_loc_has_a_cap_on_the_tick() -> None:
+    loc = OrderStyle.from_dict({"close": {"enabled": True, "kind": "loc", "loc_margin": 0.005, "daily_only": False}})
+    broker, client = world(loc)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert (client.placed[-1].order_type, client.placed[-1].limit_price) == ("LOC", 100.5)
+
+
+def test_crypto_keeps_its_marketable_ioc_limit() -> None:
+    client = FakeIbkrClient()
+    client.prices["CRYPTO:BTC:USD"] = 50_000.0
+    broker, client = world(style(), client=client)
+    broker.submit(verdict(BTC, Direction.LONG, 0.01), T0)
+    assert (client.placed[-1].order_type, client.placed[-1].tif) == ("LMT", "IOC")
+
+
+def test_without_a_known_price_the_order_goes_at_market() -> None:
+    client = FakeIbkrClient()
+    client.prices["STK:SPY:USD"] = float("nan")
+    broker, client = world(style(), client=client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert client.placed[-1].order_type == "MKT"
+
+
+# ---------------------------------------------------------------------------------------------- S38
+
+
+def enter(broker: IbkrBroker, client: FakeIbkrClient, quantity: float = 10) -> str:
+    broker.submit(verdict(SPY, Direction.LONG, quantity), T0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    stop = client.placed[-1]
+    assert stop.order_type == "STP" and stop.quantity == quantity
+    return stop.order_ref
+
+
+def test_partial_exit_resizes_the_broker_stop_first() -> None:
+    broker, client = world(stops=True)
+    old_stop = enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    assert client.cancel_requests == [old_stop]
+    assert SPY in broker.pending_instruments()  # el motor no la da por perdida mientras espera
+    sent = len(client.placed)
+    broker.fills(T2 + timedelta(minutes=1))  # IBKR confirmó: salen la parcial y el stop del resto
+    partial, stop = client.placed[sent:]
+    assert (partial.order_type, partial.action, partial.quantity) == ("MKT", OrderAction.SELL, 4)
+    assert (stop.order_type, stop.quantity, stop.stop_price) == ("STP", 6, 95.0)
+    client.execute(partial.order_ref, price=110.0)
+    fills = broker.fills(T3)
+    assert [f.quantity for f in fills] == [-4]
+    assert len(client.placed) == sent + 2  # el stop de 6 ya cubre lo que queda
+    assert [o.quantity for o in broker.protective_orders()] == [6]
+
+
+def test_breakeven_moves_the_resized_stop_to_the_entry() -> None:
+    broker, client = world(stops=True)
+    enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    assert broker.move_stop_to_breakeven(SPY)
+    broker.fills(T2 + timedelta(minutes=1))
+    assert client.placed[-1].stop_price == 100.0
+
+
+def test_a_cancelled_partial_gives_the_whole_position_its_stop_back() -> None:
+    broker, client = world(stops=True)
+    enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    broker.fills(T2 + timedelta(minutes=1))
+    partial = next(o for o in client.placed if o.action is OrderAction.SELL and o.order_type == "MKT")
+    client.finish(partial.order_ref, OrderStatus.CANCELLED, "rechazada")
+    broker.fills(T3)
+    broker.fills(T4)
+    assert [o.quantity for o in broker.protective_orders()] == [10]
+
+
+def test_flat_cancels_a_waiting_partial_and_closes_everything() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, client = world(client=client, stops=True)
+    old_stop = enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    client.finish(old_stop, OrderStatus.CANCELLED)
+    broker.fills(T3)
+    close = client.placed[-1]
+    assert (close.action, close.quantity, close.order_type) == (OrderAction.SELL, 10, "MKT")
+
+
+def test_flat_during_a_live_partial_cancels_it_and_closes_the_rest() -> None:
+    broker, client = world()  # sin stop del broker: la parcial sale al momento
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    broker.submit_partial(partial_verdict(4), T2)
+    partial = client.placed[-1]
+    assert partial.quantity == 4
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    assert client.cancel_requests == [partial.order_ref]
+    broker.fills(T3)
+    assert (client.placed[-1].quantity, client.placed[-1].action) == (10, OrderAction.SELL)
+
+
+def test_a_partial_that_would_close_everything_is_ignored() -> None:
+    broker, client = world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    sent = len(client.placed)
+    broker.submit_partial(partial_verdict(10), T2)
+    assert len(client.placed) == sent
+
+
+def test_the_waiting_partial_survives_a_restart(tmp_path: Path) -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, client = world(client=client, tmp=tmp_path, stops=True)
+    old_stop = enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    again, _ = world(client=client, tmp=tmp_path, stops=True)
+    assert SPY in again.pending_instruments()
+    client.finish(old_stop, OrderStatus.CANCELLED)
+    again.fills(T3)
+    assert [r.quantity for r in client.placed[-2:]] == [4, 6]
+
+
+def test_limit_fields_survive_a_restart(tmp_path: Path) -> None:
+    broker, client = world(style(), tmp=tmp_path)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    again, _ = world(style(), client=client, tmp=tmp_path)
+    again.fills(T3)
+    assert client.cancel_requests == [client.last_ref()]
+
+
+def test_ibkr_broker_counts_as_a_partial_exit_broker() -> None:
+    from engine.partial_exits import SupportsPartialExit
+
+    broker, _ = world()
+    assert isinstance(broker, SupportsPartialExit)

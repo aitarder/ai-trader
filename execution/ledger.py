@@ -51,6 +51,14 @@ class OrderRecord:
     is_exit: bool = False  # FLAT (cierre) frente a entrada
     cancel_requested: bool = False
     protective: bool = False  # orden de stop viva de una posición (decisión #29); no cuenta como entrada ni como FLAT
+    partial: bool = False  # S38: salida parcial (cierra solo una parte; con is_exit=True)
+    # S31: estilo de la orden (``market``, ``limit``, ``moc`` o ``loc``) y lo necesario para medir su ahorro.
+    style: str = "market"
+    ref_price: float | None = None  # precio conocido al enviar: lo que habría dado mercado
+    expires_at: datetime | None = None  # una limitada sin llenar se cancela al llegar aquí
+    timed_out: bool = False  # cancelada por caducar (con ``on_timeout: market`` el resto va a mercado)
+    fill_value: float = 0.0  # Σ cantidad × precio de sus ejecuciones (precio medio = fill_value / filled)
+    reported: bool = False  # su ``ExecutionRecord`` ya salió hacia el diario
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +67,7 @@ class StopSpec:
 
     distance: float  # fracción del precio medio (0,05 = 5 %)
     trailing: bool = False
+    breakeven: bool = False  # S38: tras la primera salida parcial el stop no queda peor que el precio medio
 
 
 @dataclass(slots=True)
@@ -97,6 +106,8 @@ class Ledger:
     inflight: list[Fill] = field(default_factory=list)  # último lote de ``fills`` aún sin confirmar por el motor
     halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
     pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
+    # S38: salidas parciales a la espera de que IBKR confirme la cancelación del stop (que se repone más pequeño)
+    pending_partials: dict[str, tuple[Instrument, float]] = field(default_factory=dict)
     stop_specs: dict[str, StopSpec] = field(default_factory=dict)  # contrato -> stop que debe llevar su posición
     audit: list[str] = field(default_factory=list)  # ajustes manuales/reconciliaciones, para el diario
 
@@ -183,6 +194,13 @@ class Ledger:
                     "is_exit": o.is_exit,
                     "cancel_requested": o.cancel_requested,
                     "protective": o.protective,
+                    "partial": o.partial,
+                    "style": o.style,
+                    "ref_price": o.ref_price,
+                    "expires_at": _dt_out(o.expires_at) if o.expires_at is not None else None,
+                    "timed_out": o.timed_out,
+                    "fill_value": o.fill_value,
+                    "reported": o.reported,
                 }
                 for ref, o in self.orders.items()
             },
@@ -200,7 +218,13 @@ class Ledger:
             "inflight": [_fill_out(f) for f in self.inflight],
             "halted_reason": self.halted_reason,
             "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
-            "stop_specs": {k: {"distance": v.distance, "trailing": v.trailing} for k, v in self.stop_specs.items()},
+            "pending_partials": {
+                k: {"instrument": _inst_out(i), "quantity": q} for k, (i, q) in self.pending_partials.items()
+            },
+            "stop_specs": {
+                k: {"distance": v.distance, "trailing": v.trailing, "breakeven": v.breakeven}
+                for k, v in self.stop_specs.items()
+            },
             "audit": list(self.audit),
         }
 
@@ -242,6 +266,13 @@ class Ledger:
                 is_exit=bool(o.get("is_exit", False)),
                 cancel_requested=bool(o.get("cancel_requested", False)),
                 protective=bool(o.get("protective", False)),
+                partial=bool(o.get("partial", False)),
+                style=str(o.get("style", "market")),
+                ref_price=float(o["ref_price"]) if o.get("ref_price") is not None else None,
+                expires_at=_dt_in_opt(o.get("expires_at")),
+                timed_out=bool(o.get("timed_out", False)),
+                fill_value=float(o.get("fill_value", 0.0)),
+                reported=bool(o.get("reported", False)),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():
@@ -252,8 +283,11 @@ class Ledger:
         ledger.inflight = [_fill_in(f) for f in data.get("inflight", [])]
         ledger.halted_reason = data.get("halted_reason")
         ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
+        ledger.pending_partials = {
+            k: (_inst_in(v["instrument"]), float(v["quantity"])) for k, v in data.get("pending_partials", {}).items()
+        }
         ledger.stop_specs = {
-            k: StopSpec(float(v["distance"]), bool(v.get("trailing", False)))
+            k: StopSpec(float(v["distance"]), bool(v.get("trailing", False)), bool(v.get("breakeven", False)))
             for k, v in data.get("stop_specs", {}).items()
         }
         ledger.audit = list(data.get("audit", []))

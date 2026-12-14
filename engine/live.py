@@ -65,6 +65,7 @@ from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
+from execution.order_style import DAILY_SPACING, OrderStyle
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
@@ -478,7 +479,10 @@ def build_session(
     # Estrategias y director: precios ajustados point-in-time (C3); IBKR ejecuta a precios reales.
     reader = GuardedReader(AdjustedReader(raw, actions))
     kill_switch = KillSwitch()
-    broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe)
+    # S31: órdenes limitadas / al cierre (apagado por defecto); «diarias» = activos con velas de 1 día o más.
+    daily = [a.instrument for a in config.assets if (source_timeframe(a.source) or timedelta(0)) >= DAILY_SPACING]
+    style = OrderStyle.from_config().with_daily(daily)
+    broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe, order_style=style)
     engine = Engine(
         reader=reader,
         universe=config.universe,
