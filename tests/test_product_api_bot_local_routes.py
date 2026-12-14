@@ -97,7 +97,7 @@ def test_tailscale_e_importar(tmp_path: Path) -> None:
 
 
 def test_instalar_solo_desde_este_ordenador_y_estado(tmp_path: Path) -> None:
-    client, hub = make(tmp_path, FakePopen())
+    client, hub = make(tmp_path, FakePopen([None]))
     hub.gateway.installer.start = lambda: {"fase": "listo", "progreso": 100}  # type: ignore[method-assign]
     ok = client.post("/bot-local/gateway/instalar", headers=H)
     assert ok.status_code == 200 and ok.json()["fase"] == "listo" and "programa" in ok.json()
