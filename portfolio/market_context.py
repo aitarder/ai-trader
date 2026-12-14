@@ -146,10 +146,13 @@ def suggested_stop_distance(
     for signal in signals:
         if signal.strategy_id != config.strategy_id or signal.direction is not direction:
             continue
-        found = _STOP_RE.search(signal.reason)
-        if found is None:
-            continue
-        level = float(found.group(1))
+        if signal.suggested_stop is not None:  # S33: el campo manda; el texto queda para diarios antiguos
+            level = signal.suggested_stop
+        else:
+            found = _STOP_RE.search(signal.reason)
+            if found is None:
+                continue
+            level = float(found.group(1))
         distance = (price - level) / price if direction is Direction.LONG else (level - price) / price
         if minimum <= distance <= maximum:
             return distance, f"stop sugerido por {config.strategy_id} en {level:.2f} ({distance:.1%})"

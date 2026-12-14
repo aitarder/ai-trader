@@ -1,3 +1,4 @@
+import { DineroReal } from "./DineroReal";
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
@@ -30,6 +31,7 @@ export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Stat
       <Seguridad onLock={onLock} />
       <Capital status={status} />
       <ModeCard status={status} />
+      <DineroReal />
       <Preferences />
       <Alertas />
       <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>

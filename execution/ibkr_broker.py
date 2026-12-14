@@ -573,7 +573,11 @@ class IbkrBroker:
         else:
             self.disconnect()
             raise BrokerError(f"la sesión gestiona {len(accounts)} cuentas ({accounts}): fija IBKR_ACCOUNT")
-        if not account.startswith(self._settings.paper_account_prefixes):
+        if self._settings.real_money:  # S33: solo la cuenta real fijada, y nunca una paper por error
+            if account != self._settings.account or account.startswith(self._settings.paper_account_prefixes):
+                self.disconnect()
+                raise LiveTradingRefusedError(f"modo real: la cuenta {account} no es la real configurada")
+        elif not account.startswith(self._settings.paper_account_prefixes):
             self.disconnect()
             raise LiveTradingRefusedError(f"la cuenta {account} no es paper: S4 solo opera en paper")
         if self._ledger.account is None:

@@ -41,6 +41,7 @@ Rutas (JSON):
 - ``GET|PUT /modo`` ``{"modo": "simulacion|semiautomatico|automatico"}``: se guarda; hoy el motor solo opera en
   simulación (paper), así que los otros dos se guardan pero aún no se aplican (``aplicado: false``).
 - ``POST /kill-switch`` ``{"motivo": "..."}`` · ``POST /kill-switch/desactivar`` ``{"quien": "sebas"}``.
+- S33 (``product_api/dinero_real.py``): ``/dinero-real``, ``/dinero-real/confirmar`` y ``/dinero-real/apagar``.
 - S23 (``product_api/equipo.py``): modo equipo con ``TEAM_USERS`` en ``.env``; ``/equipo/yo``, ``/equipo/conectados``,
   ``/equipo/latido``, ``/equipo/actividad`` y ``/equipo/notas``. ``python -m product_api --host <ip>`` para escuchar
   en otra dirección (exige tokens).
@@ -86,6 +87,7 @@ from product_api import (
     aprendizaje,
     conexiones,
     conexiones_routes,
+    dinero_real,
     equipo,
     equipo_routes,
     funcional,
@@ -738,6 +740,7 @@ def create_app(
     equipo_routes.add_routes(app, team, deps, settings.token)
     seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)
+    dinero_real.add_routes(app, deps, equipo_routes.who)  # S33: puerta del dinero real (apagada)
     if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()

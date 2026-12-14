@@ -65,6 +65,7 @@ from engine.runner import Engine, EngineConfig, StepResult
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
+from execution.real_mode import Gate, RealMode, RealModeConfig, periods_from_equity
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
@@ -462,6 +463,8 @@ def build_session(
     capital: float | None = None,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     ml_model: WeightModel | None = None,
+    mode: str = MODE,
+    strategy_ids: frozenset[str] | None = None,
 ) -> LiveSession:
     """Monta el motor de paper con las piezas reales (las mismas que ``engine.backtest``) e ``IbkrBroker``."""
     settings = settings or IbkrSettings.load()
@@ -482,14 +485,19 @@ def build_session(
     engine = Engine(
         reader=reader,
         universe=config.universe,
-        strategies=default_strategies(reader, config.universe),
+        # S33: en real solo las estrategias aprobadas (validación y paper); None = todas (paper)
+        strategies=[
+            s
+            for s in default_strategies(reader, config.universe)
+            if strategy_ids is None or s.strategy_id in strategy_ids
+        ],
         director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
         risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,
         allocated_capital=allocated,
-        mode=MODE,
+        mode=mode,
         config=engine_config,
         event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
@@ -625,6 +633,18 @@ def _load_ml_model() -> WeightModel | None:
     return model
 
 
+def _real_gate(real: RealMode, now: datetime) -> Gate:
+    """Puerta del modo real con el resultado neto y los periodos del diario REAL (``<state_dir>/journal.jsonl``)."""
+    path = real.config.state_dir / "journal.jsonl"
+    points: list[tuple[datetime, float]] = []
+    if path.exists():
+        from engine.journal import read_journal
+
+        points = [(e.at, e.equity) for e in read_journal(path).equity]
+    net = (points[-1][1] - points[0][1]) if len(points) > 1 else 0.0
+    return real.gate(now, net_pnl=net, days_positive=periods_from_equity(points, real.config.scale_every_days))
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -654,12 +674,32 @@ def main(
         help="si al arrancar IBKR tiene posiciones que el libro no conoce, las toma como del sistema a su coste de "
         "IBKR (el cash del sistema baja en lo que costaron). Por defecto el motor se para para que lo revise alguien",
     )
+    parser.add_argument(
+        "--real",
+        action="store_true",
+        help="S33: DINERO REAL. Solo arranca si la puerta de execution/real_mode está abierta (los dos confirmaron)",
+    )
     parser.add_argument("--pasos", type=int, default=None, help=argparse.SUPPRESS)  # tests: límite de --bucle
     args = parser.parse_args(argv)
 
     try:
         config = LiveConfig.from_config()
         engine_config = EngineConfig.from_config()
+        real: RealMode | None = None
+        real_gate: Gate | None = None
+        if args.real:  # S33: estado, libro y diario propios; capital y estrategias de la puerta
+            real = RealMode(RealModeConfig.from_config())
+            real_gate = _real_gate(real, clock())
+            if not real_gate.open:
+                print("Dinero real BLOQUEADO:\n  - " + "\n  - ".join(real_gate.reasons), file=sys.stderr)
+                return 5
+            rdir = real.config.state_dir
+            engine_config = replace(
+                engine_config,
+                state_path=rdir / "engine_state.json",
+                journal_path=rdir / "journal.jsonl",
+                allocated_capital=real_gate.capital,
+            )
         data_config = load_data_config()
         store_path = config.store_path or data_config.store_path
         store = BarStore(ParquetBackend(store_path))
@@ -681,6 +721,15 @@ def main(
             ignore_symbols=settings.ignore_symbols | parse_symbols(args.ignorar),
             on_startup_mismatch="adopt" if args.adoptar_posiciones else settings.on_startup_mismatch,
         )
+        if real is not None and real_gate is not None:
+            env_real = {**read_dotenv(ROOT / ".env"), **os.environ}
+            settings = settings.for_real(
+                real_gate,
+                port=int(env_real.get("IBKR_PORT_REAL") or 7496),
+                account=real.config.account,
+                ledger_path=real.config.state_dir / "ledger.json",
+            )
+            print(f"DINERO REAL: cuenta {real.config.account}, capital {real_gate.capital:,.0f}")
         if settings.ignore_symbols:
             print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
         client = client_factory()
@@ -693,8 +742,10 @@ def main(
             journal=journal,
             engine_config=engine_config,
             actions=_load_actions(data_config, store),
-            capital=args.capital,
+            capital=real_gate.capital if real_gate is not None else args.capital,
             ml_model=_load_ml_model(),
+            mode="real" if real is not None else MODE,
+            strategy_ids=frozenset(real.config.approved_strategies) if real is not None else None,
         )
         news: ImportantNewsSource | None = None
         if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
@@ -741,6 +792,11 @@ def main(
         while True:
             beat()
             now = clock()
+            if real is not None and not _real_gate(real, now).open:
+                # Alguien lo apagó, caducó o se alcanzó la pérdida máxima: el motor real se para. Los stops siguen
+                # vivos en IBKR (GTC) protegiendo lo abierto; «parar todo» desde la app los cierra si hace falta.
+                print("Dinero real apagado: el motor real se detiene.", file=sys.stderr)
+                return 5
             if args.bucle:
                 _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)
             if (
