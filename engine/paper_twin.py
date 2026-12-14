@@ -35,6 +35,7 @@ from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import write_status
 from engine.journal import EngineJournal, JsonlJournal
+from engine.narrator import sync_notices
 from engine.runner import Engine, EngineConfig, StepResult
 from execution.order_style import OrderStyle
 from portfolio.director import VotingDirector
@@ -121,7 +122,11 @@ class TwinSession:
         with process_lock(self.folder / "twin.lock", now):
             result = self.engine.step(now)
             write_status(self.folder / "status.json", self.engine, result)
-            return result
+        try:  # avisos en lenguaje llano (engine.narrator); un fallo aquí nunca para la operativa
+            sync_notices(self.folder / "journal.jsonl", self.folder)
+        except (OSError, ValueError) as exc:
+            print(f"perfil {self.profile.name}: avisos no actualizados ({type(exc).__name__}: {exc})")
+        return result
 
 
 def build_twin(

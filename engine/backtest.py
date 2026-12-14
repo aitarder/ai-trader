@@ -41,6 +41,8 @@ from engine.clock import GuardedReader
 from engine.delisting import DelistingSource
 from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
 from engine.runner import Engine, EngineConfig
+from engine.strategy_roster import core_strategies
+from engine.strategy_roster import default_strategies as roster_default_strategies
 from execution.order_style import OrderStyle
 from portfolio.director import VotingDirector
 from portfolio.params import PortfolioParams
@@ -50,16 +52,14 @@ from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
 from risk.vol_target import PortfolioVolTarget
 from strategies.base_strategy import BaseStrategy
-from strategies.mean_reversion import MeanReversionStrategy
-from strategies.momentum import MomentumStrategy
-from strategies.trend import TrendStrategy
 from validation.config import load_validation_settings
 from validation.report import build_report
 
 
 def default_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
-    """Las 3 estrategias ★ con los parámetros de ``config/strategies``."""
-    return [TrendStrategy(), MeanReversionStrategy(), MomentumStrategy(reader, universe)]
+    """Estrategias de paper y real: las 3 ★ + las aprobadas por la validación en vigor (``engine.strategy_roster``).
+    El backtest no las usa (``core_strategies``): tiene que ser reproducible."""
+    return roster_default_strategies(reader, universe)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +75,7 @@ class BacktestResult:
     decisions: list[DecisionRecord]
     kill_switch_active: bool
     output_dir: Path | None
+    broker_stops: int = 0  # stops que ejecutó el broker (decisión #29); los del motor van en ``decisions``
 
 
 def step_times(reader: BarReader, universe: Sequence[Instrument], start: datetime, end: datetime) -> list[datetime]:
@@ -187,6 +188,7 @@ def run_backtest(
         enforce_stops=base_cfg.enforce_stops,
         pending_order_timeout=base_cfg.pending_order_timeout,
         state_path=output_dir / "engine_state.json" if output_dir else None,
+        reentry_cooldown_hours=base_cfg.reentry_cooldown_hours,
     )
 
     raw = PreloadedReader(base_reader, universe, end)
@@ -200,7 +202,7 @@ def run_backtest(
             GuardedReader(PreloadedReader(broker_reader, universe, end)) if broker_reader is not None else reader
         )
     if strategies is None:
-        chosen: Sequence[BaseStrategy] = default_strategies(reader, universe)
+        chosen: Sequence[BaseStrategy] = core_strategies(reader, universe)
     elif callable(strategies):
         chosen = strategies(reader, universe)
     else:
@@ -262,6 +264,7 @@ def run_backtest(
         decisions=memory.decisions,
         kill_switch_active=kill_switch.active,
         output_dir=output_dir,
+        broker_stops=sum(1 for n in memory.notes if n.message.startswith("stop ") and "en el broker" in n.message),
     )
 
 
@@ -312,7 +315,7 @@ def summary(result: BacktestResult) -> str:
         for d in result.decisions
         if d.verdict.proposal.direction is not Direction.FLAT and d.verdict.decision is not RiskDecision.BLOCK
     )
-    stops = sum(1 for d in result.decisions if d.verdict.proposal.reason.startswith("stop:"))
+    stops = sum(1 for d in result.decisions if d.verdict.proposal.reason.startswith("stop:")) + result.broker_stops
     lines = [
         f"Backtest {result.start.date()} → {result.end.date()} ({years:.1f} años)",
         f"Equity: {result.initial_equity:,.2f} → {final:,.2f} ({final / result.initial_equity - 1:+.2%}, "

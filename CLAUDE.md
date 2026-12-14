@@ -85,7 +85,7 @@ Tu humano es principiante: haz tú todo lo técnico. Español, directo, pocas l�
   pytest/mypy/ruff. En la Etapa 1 basta Python puro + lo que ya está en `pyproject.toml`. Claves nunca en el repo
   (`.env` o llavero). Parámetros en `config/*.example.yaml`.
 - **Pendiente de decidir por Carlos y Sebastián (no lo decidas tú):** capital orientativo y pérdida máxima,
-  si se permiten cortos (hoy `allow_short: false`), proveedor de nube, Kraken sí/no, y las demás de la lista
+  proveedor de nube, Kraken sí/no, y las demás de la lista
   "Decisiones abiertas" al final de `docs/TAREAS.md` (kill-switch, tipo de stop, costes en el tamaño, splits en
   IBKR, vela del viernes, abstención de S9, Sharadar). Si tu bloque choca con una, para y pregúntalo.
 

@@ -6,7 +6,7 @@ model_path: engine_state/ml_model.json            # versiones del modelo (la úl
 registry_path: engine_state/trial_registry.jsonl  # cada reentreno cuenta como una prueba (Sharpe deflactado)
 
 # Aprender demasiado rápido es aprender ruido: solo se reentrena en cada ciclo y con un mínimo de operaciones.
-min_trades: 100            # operaciones cerradas (de posición 0 a 0) como mínimo
+min_trades: 30             # PROPUESTA (14 dic, pendiente de Carlos; antes 100): con ~1 operación/semana 100 eran 2 años sin aprender. l2 frena el sobreajuste
 retrain_every_days: 63     # un ciclo de walk-forward ≈ un trimestre de sesiones
 
 # Validación fuera de muestra (walk-forward con purga): se ajusta con las operaciones antiguas y se prueba con el

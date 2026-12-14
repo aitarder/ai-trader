@@ -24,7 +24,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Monte Carlo (cálculo) | `portfolio/monte_carlo.py` | `product_api/charts.py` (gráfico) |
 | Stop, objetivo, plan por operación, beneficio ≥ 2× riesgo | `portfolio/stops.py`, `portfolio/trade_plan.py` | `portfolio/market_context.py`, `strategies/key_levels.py` |
 | Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |
-| Operación bloqueada o reducida por riesgo | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` |
+| Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py` |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
@@ -37,6 +37,9 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
 | El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
+| Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
+| Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
+| No vuelve a entrar tras un stop (pausa) | `engine/runner.py` (`_cooling_down`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `engine/state.py` (`stopped_out`) |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
 | El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |

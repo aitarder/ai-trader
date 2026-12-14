@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from core.config import load_config
@@ -46,6 +46,25 @@ class RiskLimits:
     # Decisión #39 (Sebastián): False = el kill-switch SOLO se activa a mano (app/API). Llegar a ``max_total_drawdown``
     # o un estado no finito ya no lo activan solos: se avisa en el diario/veredicto. ``True`` = comportamiento antiguo.
     kill_switch_auto: bool = True
+    # Tope de exposición por clase de activo (``etf: 0.35``); la que no aparezca usa ``max_exposure_per_asset``.
+    # Un ETF amplio (SPY) es mucho menos arriesgado que una acción suelta: con un 20 % fijo el tope recortaba casi
+    # todas las entradas y el riesgo real quedaba muy por debajo de ``risk_per_trade`` (prueba del 14 dic).
+    max_exposure_by_class: Mapping[str, float] = field(default_factory=dict)
+    # Bajar el riesgo en las rachas malas sin cerrar nada: ``((0.05, 0.5), (0.075, 0.25))`` = con un drawdown >= 5 %
+    # las entradas nuevas arriesgan la mitad y con >= 7,5 % un cuarto. Vacío = no se aplica.
+    drawdown_scaling: tuple[tuple[float, float], ...] = ()
+
+    def exposure_cap(self, asset_class: str) -> float:
+        """Tope de exposición de una posición de esa clase (fracción del capital asignado)."""
+        return self.max_exposure_by_class.get(asset_class, self.max_exposure_per_asset)
+
+    def drawdown_scale(self, drawdown: float) -> float:
+        """Multiplicador del riesgo de las entradas nuevas según el drawdown (1 = riesgo completo)."""
+        scale = 1.0
+        for at, mult in self.drawdown_scaling:
+            if drawdown >= at - 1e-12:
+                scale = min(scale, mult)
+        return scale
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RiskLimits:
@@ -68,6 +87,20 @@ class RiskLimits:
         auto = data.get("kill_switch_auto", True)
         if not isinstance(auto, bool):
             raise ValueError(f"'kill_switch_auto' debe ser true o false, recibido {auto!r}")
+        by_class_raw = data.get("max_exposure_by_class") or {}
+        if not isinstance(by_class_raw, Mapping):
+            raise ValueError(
+                f"'max_exposure_by_class' debe ser un diccionario clase: fracción, recibido {by_class_raw!r}"
+            )
+        by_class = {str(k): _fraction(by_class_raw, k) for k in by_class_raw}
+        steps_raw = data.get("drawdown_scaling") or []
+        if not isinstance(steps_raw, list):
+            raise ValueError(f"'drawdown_scaling' debe ser una lista de {{at, scale}}, recibido {steps_raw!r}")
+        steps: list[tuple[float, float]] = []
+        for step in steps_raw:
+            if not isinstance(step, Mapping):
+                raise ValueError(f"'drawdown_scaling': cada paso es {{at, scale}}, recibido {step!r}")
+            steps.append((_fraction(step, "at"), _fraction(step, "scale")))
         return cls(
             allocated_capital=float(capital),
             risk_per_trade=_fraction(data, "risk_per_trade"),
@@ -78,6 +111,8 @@ class RiskLimits:
             allow_short=allow_short,
             max_trades_per_day=max_trades,
             kill_switch_auto=auto,
+            max_exposure_by_class=by_class,
+            drawdown_scaling=tuple(sorted(steps)),
         )
 
 

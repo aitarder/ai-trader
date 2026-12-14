@@ -305,7 +305,7 @@ def test_config_without_the_new_sections_changes_nothing() -> None:
 def test_example_config_loads_the_new_sections() -> None:
     p = load_params()
     assert p.daily_budget.enabled and p.daily_budget.max_trades <= (p.hard_max_trades or 99)
-    assert p.trade_plan.min_reward_risk == 2.0 and p.partial_exits.enabled is False
+    assert p.trade_plan.min_reward_risk == 2.0 and p.partial_exits.enabled is True  # encendido el 14 dic
     assert p.avoid_open.enabled and "NYSE" in p.avoid_open.sessions
     assert p.hard_max_trades == load_config("risk_limits")["max_trades_per_day"]
 

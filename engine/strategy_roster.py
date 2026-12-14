@@ -1,0 +1,185 @@
+"""Qué estrategias votan en paper y en real: las 3 ★ de siempre + las que la validación ha aprobado sola.
+
+Un trader profesional no pide permiso para usar una herramienta que ya ha demostrado que funciona, pero avisa y deja
+que le paren. Así funciona aquí:
+
+1. ``python -m tools.validar_todo`` (walk-forward, Sharpe deflactado, robustez) apunta en
+   ``engine_state/strategies_approved.json`` cada estrategia del catálogo que PASA y quita la que deja de pasar
+   (:func:`record_validation`). Cada cambio deja un aviso en lenguaje llano (``engine.narrator``).
+2. La aprobación entra en vigor sola pasadas ``veto_hours`` (24 h): ese es el plazo para vetarla
+   (``python -m engine.strategy_roster --vetar <id>``). Nadie tiene que confirmar nada.
+3. ``engine.live`` y ``engine.paper_twin`` montan las estrategias con :func:`default_strategies` al arrancar, así que
+   una aprobación se aplica en el siguiente arranque del motor.
+
+El backtest NO lee este archivo (usa ``core_strategies``): un backtest tiene que dar lo mismo hoy y mañana.
+Solo se pueden aprobar estrategias que se montan con precios (``BUILDERS``); las que necesitan el VIX, pares o el
+calendario de resultados siguen fuera hasta conectarlas.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from core.config import load_config
+from core.contracts import Instrument
+from core.interfaces import BarReader
+from strategies.base_strategy import BaseStrategy
+from strategies.breakout import BreakoutStrategy
+from strategies.key_levels import KeyLevelsStrategy
+from strategies.mean_reversion import MeanReversionStrategy
+from strategies.mean_reversion_v2 import MeanReversionV2Strategy
+from strategies.momentum import MomentumStrategy
+from strategies.momentum_v2 import MomentumV2Strategy
+from strategies.seasonality import SeasonalityStrategy
+from strategies.timeframes import MultiTimeframeStrategy
+from strategies.trend import TrendStrategy
+from strategies.trend_v2 import TrendV2Strategy
+from strategies.tsmom import TimeSeriesMomentumStrategy
+
+Builder = Callable[[BarReader, Sequence[Instrument]], BaseStrategy]
+
+DEFAULT_PATH = Path("engine_state/strategies_approved.json")
+DEFAULT_VETO_HOURS = 24.0
+
+CORE_IDS = ("trend_v1", "mean_reversion_v1", "momentum_v1")
+
+BUILDERS: Mapping[str, Builder] = {
+    "trend_v2": lambda r, u: TrendV2Strategy(),
+    "mean_reversion_v2": lambda r, u: MeanReversionV2Strategy(),
+    "momentum_v2": lambda r, u: MomentumV2Strategy(r, u),
+    "tsmom_v1": lambda r, u: TimeSeriesMomentumStrategy(),
+    "seasonality_v1": lambda r, u: SeasonalityStrategy(),
+    "breakout_v1": lambda r, u: BreakoutStrategy(),
+    "multi_timeframe_v1": lambda r, u: MultiTimeframeStrategy(),
+    "key_levels_v1": lambda r, u: KeyLevelsStrategy(),
+}
+
+
+def core_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
+    """Las 3 estrategias ★ con los parámetros de ``config/strategies``."""
+    return [TrendStrategy(), MeanReversionStrategy(), MomentumStrategy(reader, universe)]
+
+
+def roster_settings() -> tuple[Path, float]:
+    """``(archivo de aprobaciones, horas de veto)`` de ``config/engine`` (claves ``strategies_approved_path`` y
+    ``strategy_veto_hours``)."""
+    cfg = load_config("engine")
+    path = Path(str(cfg.get("strategies_approved_path") or DEFAULT_PATH))
+    hours = cfg.get("strategy_veto_hours", DEFAULT_VETO_HOURS)
+    if isinstance(hours, bool) or not isinstance(hours, int | float) or hours < 0:
+        raise ValueError(f"strategy_veto_hours debe ser un número >= 0, recibido {hours!r}")
+    return path, float(hours)
+
+
+def read_approvals(path: Path) -> dict[str, dict[str, Any]]:
+    """Aprobaciones guardadas (vacío si no hay archivo)."""
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: se esperaba un objeto JSON")
+    return {str(k): dict(v) for k, v in data.items()}
+
+
+def _write(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def record_validation(path: Path, results: Mapping[str, tuple[bool, str]], now: datetime) -> list[str]:
+    """Apunta el resultado de una validación: ``{id: (pasa, motivo)}``. Devuelve los avisos (lenguaje llano).
+
+    Una que pasa y no estaba queda aprobada desde ``now`` (en vigor tras el plazo de veto); una que ya estaba
+    conserva su fecha. Una que no pasa se quita. Las ★ y las que no se pueden montar (fuera de ``BUILDERS``) no se
+    tocan: las ★ votan siempre y las otras no podrían votar.
+    """
+    current = read_approvals(path)
+    notices: list[str] = []
+    for sid, (passed, reason) in sorted(results.items()):
+        if sid not in BUILDERS:
+            continue
+        if passed and sid not in current:
+            current[sid] = {"approved_at": now.isoformat(), "reason": reason, "vetoed": False}
+            notices.append(
+                f"Estrategia {sid} aprobada por la validación ({reason}). Empieza a votar en 24 h salvo veto."
+            )
+        elif passed:
+            current[sid]["reason"] = reason
+        elif sid in current:
+            del current[sid]
+            notices.append(f"Estrategia {sid} retirada: ya no pasa la validación ({reason}).")
+    _write(path, current)
+    return notices
+
+
+def veto(path: Path, strategy_id: str) -> bool:
+    """Veta una aprobación (no vota aunque pase la validación). Devuelve False si no estaba aprobada."""
+    current = read_approvals(path)
+    if strategy_id not in current:
+        return False
+    current[strategy_id]["vetoed"] = True
+    _write(path, current)
+    return True
+
+
+def active_ids(path: Path, now: datetime, veto_hours: float) -> list[str]:
+    """Estrategias aprobadas, sin vetar y con el plazo de veto ya cumplido."""
+    out = []
+    for sid, entry in read_approvals(path).items():
+        if sid not in BUILDERS or entry.get("vetoed"):
+            continue
+        approved_at = datetime.fromisoformat(str(entry["approved_at"]))
+        if now >= approved_at + timedelta(hours=veto_hours):
+            out.append(sid)
+    return sorted(out)
+
+
+def default_strategies(
+    reader: BarReader,
+    universe: Sequence[Instrument],
+    *,
+    now: datetime | None = None,
+    path: Path | None = None,
+    veto_hours: float | None = None,
+) -> list[BaseStrategy]:
+    """Las ★ + las aprobadas en vigor (para paper y real)."""
+    if path is None or veto_hours is None:
+        cfg_path, cfg_hours = roster_settings()
+        path = path or cfg_path
+        veto_hours = cfg_hours if veto_hours is None else veto_hours
+    chosen = core_strategies(reader, universe)
+    for sid in active_ids(path, now or datetime.now(UTC), veto_hours):
+        chosen.append(BUILDERS[sid](reader, universe))
+    return chosen
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Estrategias que votan (aprobadas por la validación)")
+    parser.add_argument("--vetar", metavar="ID", help="vetar una estrategia aprobada")
+    args = parser.parse_args(argv)
+    path, hours = roster_settings()
+    if args.vetar:
+        if not veto(path, args.vetar):
+            print(f"{args.vetar} no está aprobada")
+            return 1
+        print(f"{args.vetar} vetada: no votará")
+        return 0
+    now = datetime.now(UTC)
+    active = active_ids(path, now, hours)
+    print("Votan siempre: " + ", ".join(CORE_IDS))
+    for sid, entry in sorted(read_approvals(path).items()):
+        state = "vetada" if entry.get("vetoed") else ("vota" if sid in active else "en plazo de veto")
+        print(f"- {sid}: {state} · aprobada {entry['approved_at'][:16]} · {entry.get('reason', '')}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

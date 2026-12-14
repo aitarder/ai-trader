@@ -221,6 +221,10 @@ class RiskEngine:
             limited_by.append(
                 f"riesgo por operación recortado de {proposal.proposed_fraction:.2%} a {self.limits.risk_per_trade:.2%}"
             )
+        scale = self.limits.drawdown_scale(state.drawdown)
+        if scale < 1.0:
+            budget *= scale
+            limited_by.append(f"racha mala: drawdown {state.drawdown:.1%}, riesgo de la entrada al {scale:.0%}")
         quantity = budget / risk_unit
         # Decisión #30: pérdida al stop + costes estimados (comisión, spread, slippage, impuesto) <= riesgo marcado.
         with_costs = self._max_quantity_with_costs(proposal, price, risk_unit, budget)
@@ -232,11 +236,12 @@ class RiskEngine:
             cost_limited = True
 
         own_value = abs(position.quantity) * price if position is not None else 0.0
-        asset_room = self.limits.max_exposure_per_asset * capital - own_value
+        asset_cap = self.limits.exposure_cap(proposal.instrument.asset_class.value)
+        asset_room = asset_cap * capital - own_value
         if quantity * price > asset_room + EPS:
             checks["exposure_per_asset"] = True
             quantity = max(0.0, asset_room / price)
-            limited_by.append(f"exposición por activo limitada a {self.limits.max_exposure_per_asset:.0%}")
+            limited_by.append(f"exposición por activo limitada a {asset_cap:.0%}")
 
         others_value = sum(
             abs(p.quantity) * p.last_price for p in state.positions if p.instrument != proposal.instrument
