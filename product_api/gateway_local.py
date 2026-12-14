@@ -492,6 +492,7 @@ def _restrict(path: Path, platform: str) -> None:
                 subprocess.run(  # noqa: S603,S607 - programa del sistema
                     ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
                     capture_output=True,
+                    stdin=subprocess.DEVNULL,
                     timeout=15,
                     check=False,
                 )

@@ -58,7 +58,7 @@ def tailscale_status(run: Callable[[Sequence[str]], str] | None = None) -> dict[
 
         def run(args: Sequence[str]) -> str:
             return subprocess.run(  # noqa: S603 - programa fijo, sin datos del usuario
-                [cmd, *args], capture_output=True, text=True, timeout=5, check=True
+                [cmd, *args], capture_output=True, text=True, timeout=5, check=True, stdin=subprocess.DEVNULL
             ).stdout
 
     try:

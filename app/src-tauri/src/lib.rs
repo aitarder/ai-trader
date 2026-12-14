@@ -5,6 +5,8 @@
 //! la app lo arranca al abrirse, espera a que la API responda en 127.0.0.1:8765, recarga la ventana y lo cierra
 //! al salir. Reglas (lo más simple):
 //! - Si ya hay algo respondiendo en 127.0.0.1:8765 (p. ej. `Arrancar.bat`), no arranca otro: usa ese.
+//!   Si el puerto está ocupado pero NO contesta por HTTP (un `servidor-app` colgado de una sesión anterior), lo
+//!   cierra y arranca el suyo (pasó en la Surface con la 0.3.3: la app se quedaba con un servidor mudo).
 //! - Si la variable de entorno `AI_TRADER_SIN_SERVIDOR_LOCAL=1` está definida (quien use un servidor remoto en
 //!   Ajustes y no quiera nada local), no lo arranca.
 //! - Si el instalador no lleva el servidor (compilación local sin `tauri.sidecar.conf.json`), sigue como antes.
@@ -13,6 +15,7 @@
 //! fija `app-ultima`, comprueba la firma con la clave pública de `tauri.conf.json` (`plugins.updater.pubkey`), la
 //! instala y reinicia. Si esa clave está vacía (aún no se ha generado) o `AI_TRADER_SIN_ACTUALIZAR=1`, no hace nada.
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -33,6 +36,45 @@ fn api_responde() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
 }
 
+/// ¿Contesta de verdad por HTTP (no basta con que el puerto esté abierto)? Cualquier respuesta HTTP vale (401 incluido).
+fn api_sana() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], PUERTO_API));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    if s.write_all(b"GET /estado HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 12];
+    matches!(s.read(&mut buf), Ok(n) if n >= 5 && buf.starts_with(b"HTTP/"))
+}
+
+/// Cierra un `servidor-app` huérfano (de una sesión anterior) que ocupa el puerto sin contestar.
+fn cerrar_servidor_huerfano() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/IM", "servidor-app.exe"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", "servidor-app"])
+            .output();
+    }
+    let inicio = Instant::now();
+    while api_responde() && inicio.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 fn servidor_local_desactivado() -> bool {
     matches!(
         std::env::var("AI_TRADER_SIN_SERVIDOR_LOCAL").as_deref(),
@@ -42,8 +84,15 @@ fn servidor_local_desactivado() -> bool {
 
 /// Arranca el sidecar y, en otro hilo, espera a que la API responda para recargar la ventana.
 fn arrancar_servidor(app: &tauri::AppHandle) {
-    if servidor_local_desactivado() || api_responde() {
+    if servidor_local_desactivado() {
         return;
+    }
+    if api_responde() {
+        if api_sana() {
+            return; // ya hay una API que contesta (otra ventana de la app, Arrancar.bat…): se usa esa
+        }
+        eprintln!("AI Trader: el puerto {PUERTO_API} está ocupado por un servidor que no contesta; se cierra");
+        cerrar_servidor_huerfano();
     }
     let comando = match app.shell().sidecar("servidor-app") {
         Ok(c) => c,
@@ -96,6 +145,8 @@ fn arrancar_servidor(app: &tauri::AppHandle) {
 
 fn parar_servidor(app: &tauri::AppHandle) {
     if let Some(hijo) = app.state::<Servidor>().0.lock().unwrap().take() {
+        // Al soltar el proceso se cierra su entrada: el servidor lo nota, para motor e IB Gateway con orden y sale
+        // (con un tope de 20 s en `sidecar.py`). Si aun así quedara colgado, la próxima apertura lo detecta.
         let _ = hijo.kill();
     }
 }
@@ -133,7 +184,9 @@ fn buscar_actualizacion(app: &tauri::AppHandle) {
         let nueva = match actualizador.check().await {
             Ok(Some(n)) => n,
             Ok(None) => return,
-            Err(e) => return eprintln!("AI Trader: no se ha podido comprobar si hay versión nueva: {e}"),
+            Err(e) => {
+                return eprintln!("AI Trader: no se ha podido comprobar si hay versión nueva: {e}")
+            }
         };
         eprintln!("AI Trader: versión nueva {}; descargando", nueva.version);
         let bytes = match nueva.download(|_, _| {}, || {}).await {
@@ -152,7 +205,9 @@ fn buscar_actualizacion(app: &tauri::AppHandle) {
 /// S41: manda un aviso a la interfaz (que sigue viva aunque la ventana esté escondida).
 fn avisar_interfaz(app: &tauri::AppHandle, nombre: &str) {
     if let Some(ventana) = app.get_webview_window("main") {
-        let _ = ventana.eval(&format!("window.dispatchEvent(new CustomEvent('{nombre}'))"));
+        let _ = ventana.eval(&format!(
+            "window.dispatchEvent(new CustomEvent('{nombre}'))"
+        ));
     }
 }
 
@@ -204,7 +259,12 @@ fn crear_bandeja(app: &tauri::AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, evento| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = evento {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = evento
+            {
                 mostrar_ventana(tray.app_handle());
             }
         });
@@ -249,7 +309,8 @@ pub fn run() {
                 }
             }
             if actualizador_configurado(app.handle()) {
-                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
             arrancar_servidor(app.handle());
             buscar_actualizacion(app.handle());

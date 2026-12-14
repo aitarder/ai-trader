@@ -159,3 +159,34 @@ def test_stop_process_tolera_none_y_terminados() -> None:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait(timeout=15)
     sidecar.stop_process(proc)
+
+
+def test_private_stdin_aparta_la_tuberia_y_los_hijos_reciben_nul() -> None:
+    """Con ``--vigilar-entrada``, los procesos que lanza el servidor no heredan la tubería de la app.
+
+    En Windows heredarla mientras otro hilo la lee colgaba ``CreateProcess`` (app 0.3.3: «El motor no responde»).
+    Aquí se comprueba el efecto en todas las plataformas: el hijo lee ``NUL`` (vacío) y la tubería sigue llegando
+    solo al lector privado.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import subprocess, sys
+        from product_api.sidecar import private_stdin
+        stream = private_stdin()
+        child = subprocess.run(
+            [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+            capture_output=True, text=True, timeout=20,
+        )
+        print("hijo:", child.stdout.strip())
+        print("privada:", stream.readline().strip())
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], input="hola\n", capture_output=True, text=True, timeout=60, check=True
+    )
+    assert "hijo: ''" in done.stdout
+    assert "privada: hola" in done.stdout
