@@ -76,7 +76,11 @@ def terminate_tree(proc: Any, timeout: float = 10.0) -> None:
     try:
         if real and sys.platform.startswith("win"):  # pragma: no cover - solo Windows
             subprocess.run(  # noqa: S603 - programa fijo
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=timeout, check=False
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
             )
         elif real:
             try:
@@ -96,7 +100,11 @@ def terminate_tree(proc: Any, timeout: float = 10.0) -> None:
 
 
 def default_popen(*args: Any, **kwargs: Any) -> Any:  # pragma: no cover - procesos reales
-    """``subprocess.Popen`` sin ventana de consola en Windows y en su propio grupo en Mac y Linux."""
+    """``subprocess.Popen`` sin ventana de consola en Windows y en su propio grupo en Mac y Linux.
+
+    Sin heredar la entrada estándar: en Windows, crear un proceso que la hereda se cuelga mientras otro hilo la lee
+    (``sidecar.watch_input``)."""
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
     if sys.platform.startswith("win"):
         kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:

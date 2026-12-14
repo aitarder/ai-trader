@@ -33,6 +33,7 @@ def popen_launcher(args: list[str]) -> tuple[Iterable[str], Callable[[], int]]:
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "tools.validar_todo", *args],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

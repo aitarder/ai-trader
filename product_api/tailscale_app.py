@@ -101,7 +101,9 @@ def _family(platform: str) -> str:
 def _run_status(cmd: str) -> Run:  # pragma: no cover - programa real
     def run(args: Sequence[str]) -> str:
         # Con la sesión cerrada, tailscale puede salir con error pero aun así da el JSON.
-        done = subprocess.run([cmd, *args], capture_output=True, text=True, timeout=6, check=False)  # noqa: S603
+        done = subprocess.run(  # noqa: S603
+            [cmd, *args], capture_output=True, text=True, timeout=6, check=False, stdin=subprocess.DEVNULL
+        )
         return done.stdout
 
     return run

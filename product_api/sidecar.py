@@ -203,6 +203,28 @@ def stop_process(proc: subprocess.Popen[Any] | None, timeout: float = 10.0) -> N
         proc.kill()
 
 
+def private_stdin() -> IO[str]:
+    """Aparta la entrada estándar (la tubería de la app) para leerla solo aquí, y deja ``NUL`` en su lugar.
+
+    En Windows, mientras un hilo está bloqueado leyendo una tubería síncrona, crear un proceso que hereda esa
+    tubería como entrada se queda colgado para siempre (``CreateProcess`` duplica el asa y espera a la lectura).
+    Le pasaba al servidor de la app 0.3.3: cada consulta que lanza un programa (``tailscale status``, IB Gateway…)
+    se colgaba, se acababan los hilos y la app decía «El motor no responde». Con la tubería apartada en un
+    descriptor propio, no heredable, los hijos reciben ``NUL`` y nada espera.
+    """
+    fd = os.dup(0)  # no heredable (PEP 446)
+    nul = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nul, 0)
+    os.close(nul)
+    if sys.platform.startswith("win"):  # pragma: no cover - solo Windows
+        import ctypes
+        import msvcrt
+
+        std_input_handle = -10
+        ctypes.windll.kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0))  # type: ignore[attr-defined,unused-ignore]
+    return os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+
+
 def watch_input(stream: IO[str], on_close: Callable[[], None]) -> threading.Thread:
     """Llama a ``on_close`` cuando ``stream`` se cierra (la app que nos lanzó se ha ido)."""
 
@@ -269,9 +291,10 @@ def main(
         shutdown_hub()
         exit_now(0)
 
-    stream = stdin or sys.stdin
-    if args.vigilar_entrada and stream is not None:
-        watch_input(stream, _close)
+    if args.vigilar_entrada:
+        stream = stdin if stdin is not None else (private_stdin() if sys.stdin is not None else None)
+        if stream is not None:
+            watch_input(stream, _close)
 
     print(f"AI_TRADER_CARPETA={home}", flush=True)
     print(f"AI_TRADER_PUERTO={port}", flush=True)
