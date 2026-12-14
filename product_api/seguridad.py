@@ -338,7 +338,8 @@ class SecurityService:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         except OSError:
             pass
-        if self._team_log is not None:
+        # «sin manifiesto» es lo normal al programar: queda en el registro de seguridad y en Salud, no en la actividad
+        if self._team_log is not None and action != "integridad_sin_manifiesto":
             with contextlib.suppress(Exception):  # registrar nunca debe romper la acción original
                 self._team_log(user, action, detail)
 
