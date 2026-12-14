@@ -121,11 +121,15 @@ def plan_lines(
     picks: Sequence[Pick],
     max_lines: int,
     scanner_source: str,
+    ignore: frozenset[str] = frozenset(),
 ) -> LinePlan:
     """Reparte las líneas: posiciones abiertas, luego fijos, luego el escáner por orden. Nunca pasa de ``max_lines``.
 
     Las posiciones abiertas entran siempre (si no, el motor no podría decidir su salida); si solas ya superan el
     tope se avisa (los stops siguen vivos en IBKR igualmente).
+
+    ``ignore`` son los símbolos ajenos al sistema (``IBKR_IGNORAR``): el escáner no los mete, porque el broker se
+    niega a operar un activo que también se declara ajeno y el universo del día entero se rechazaría.
     """
     fixed_source = {instrument: source for instrument, source in fixed}
     out: list[PlannedAsset] = []
@@ -155,6 +159,9 @@ def plan_lines(
     for instrument, source in fixed:
         add(instrument, source, FIXED)
     for pick in picks:
+        if pick.instrument.symbol.upper() in ignore:
+            left_out.append(f"{pick.instrument.symbol} ({SCANNER}): ajeno al sistema (IBKR_IGNORAR)")
+            continue
         add(pick.instrument, scanner_source, f"{SCANNER}: {pick.reason}" if pick.reason else SCANNER)
     return LinePlan(tuple(out), used, tuple(left_out), tuple(warnings))
 
@@ -169,8 +176,10 @@ class RealtimeUniverse:
         scanner: WatchlistSource | None,
         *,
         calendar: UsMarketCalendar | None = None,
+        ignore: Iterable[str] = (),
     ) -> None:
         self.config = config
+        self.ignore = frozenset(s.upper() for s in ignore)
         self.fixed = tuple(fixed)
         self.scanner = scanner
         self.calendar = calendar or UsMarketCalendar()
@@ -201,6 +210,7 @@ class RealtimeUniverse:
             picks=picks,
             max_lines=self.config.max_lines,
             scanner_source=self.config.scanner_source,
+            ignore=self.ignore,
         )
         if warnings:
             plan = LinePlan(plan.assets, plan.lines_used, plan.left_out, plan.warnings + tuple(warnings))
