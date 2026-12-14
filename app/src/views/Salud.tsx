@@ -6,6 +6,7 @@ import { ago, dateTime } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { Status } from "../lib/types";
 import type { EngineState, Health } from "../lib/typesFuncional";
+import { IntegridadAviso } from "./Seguridad";
 
 // Salud del sistema (S7e): ¿está vivo el motor?, ¿van al día las velas?, ¿responde IBKR paper?, ¿hay un candado
 // atascado?, ¿está el kill-switch activo? Solo lee: arreglar nada se hace desde aquí.
@@ -97,6 +98,7 @@ export function Salud({ status }: { status: Status | null }) {
                 )}
               </dd>
             </div>
+            <IntegridadAviso />
           </dl>
 
           {h.velas.length > 0 ? (

@@ -9,6 +9,7 @@ import type { Mode, Status } from "../lib/types";
 import { useTeamMe } from "../lib/equipo";
 import type { TeamMe } from "../lib/typesEquipo";
 import { Alertas } from "./Alertas";
+import { Seguridad } from "./Seguridad";
 
 const MODES: { value: Mode; label: string; text: string }[] = [
   { value: "simulacion", label: "Simulación", text: "Opera en la cuenta paper de IBKR. Es lo único que el motor aplica hoy." },
@@ -16,7 +17,7 @@ const MODES: { value: Mode; label: string; text: string }[] = [
   { value: "automatico", label: "Automático", text: "Operará sin pedir confirmación. Se guarda, pero aún no se aplica." },
 ];
 
-export function Ajustes({ status, onAsistente }: { status: Resource<Status>; onAsistente?: () => void }) {
+export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Status>; onAsistente?: () => void; onLock?: () => void }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, maxWidth: 820 }}>
       {onAsistente ? (
@@ -26,6 +27,7 @@ export function Ajustes({ status, onAsistente }: { status: Resource<Status>; onA
       ) : null}
       <Connection status={status} />
       <TeamServer status={status} />
+      <Seguridad onLock={onLock} />
       <Capital status={status} />
       <ModeCard status={status} />
       <Preferences />

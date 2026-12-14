@@ -1,0 +1,82 @@
+name: Seguridad
+# S27: revisión automática de librerías vulnerables (pip-audit, npm audit nivel alto) y análisis antivirus ClamAV
+# del repositorio y de los instaladores. Falla si encuentra un virus o una vulnerabilidad alta.
+# - A mano (Actions → "Seguridad" → Run workflow), cada lunes y en cada PR que toque dependencias.
+# - Cuando termina "Instaladores de la app" (workflow_run), analiza los artefactos de ese run.
+# Es un workflow aparte: no toca app-instaladores.yml.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - pyproject.toml
+      - app/package.json
+      - app/package-lock.json
+      - .github/workflows/seguridad.yml
+  workflow_run:
+    workflows: ["Instaladores de la app"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  librerias:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: pip-audit (librerías de Python)
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip install -e ".[dev,data]"
+          pip-audit --skip-editable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm audit (solo nivel alto o crítico)
+        working-directory: app
+        run: npm audit --audit-level=high
+
+  clamav-repo:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar ClamAV y bajar firmas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam
+      - name: Analizar el repositorio
+        # clamscan sale con 1 si encuentra un virus (y el job falla) y con 2 si hay un error
+        run: clamscan --recursive --infected --exclude-dir='^\.git$' .
+
+  clamav-instaladores:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bajar los instaladores del run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: instaladores
+      - name: Instalar ClamAV y bajar firmas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam
+      - name: Analizar los instaladores
+        run: |
+          if [ -z "$(find instaladores -type f 2>/dev/null | head -n 1)" ]; then
+            echo "El run no dejó artefactos (los instaladores van en el borrador de Release): nada que analizar aquí."
+            exit 0
+          fi
+          find instaladores -type f
+          clamscan --recursive --infected --max-filesize=2000M --max-scansize=4000M instaladores
