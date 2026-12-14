@@ -1,0 +1,99 @@
+# Mapa de módulos: ¿dónde miro si algo falla?
+
+**Para Claude:** cuando te reporten un error, **empieza aquí**. Busca el síntoma en la tabla, abre solo esos
+archivos y su test, y arregla. No recorras todo el repo ni releas conversaciones antiguas salvo que esto no baste.
+Si el error es de un módulo del otro humano (ver dueño), avísalo antes de tocarlo (CLAUDE.md).
+
+Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (votan `Signal`) → `portfolio/`
+(director, ML, Monte Carlo → `TradeProposal`) → `risk/` (`RiskVerdict`) → broker (`backtest_and_sim/` o
+`execution/`) → `engine/journal.py`. Contratos comunes en `core/contracts.py` y `core/interfaces.py`.
+
+## 1. Por síntoma
+
+| Síntoma | Mira primero | Luego |
+| --- | --- | --- |
+| Faltan velas, precios raros, Yahoo falla o devuelve vacío | `data/sources/yahoo.py`, `data/ingest.py` | `data/cleaning.py`, `data/store.py`, `engine/live.py` (`source: yahoo:1h`, retoques de Yahoo) |
+| Velas de 1 h de bolsa / histórico IBKR | `data/intraday.py`, `data/sources/ibkr_history.py` | `data/sessions.py` |
+| Cripto: velas o precio en vivo | `data/sources/ccxt_source.py`, `data/sources/binance_public.py` | `execution/public_prices.py` |
+| `LookAheadError` | `engine/clock.py` (`GuardedReader`) | `data/store.py`, quien leyó (estrategia / director) |
+| Splits, dividendos, precio ajustado mal | `data/corporate_actions.py` | `AdjustedReader` (mismo archivo), `engine/runner.py`, `backtest_and_sim/sim_broker.py` |
+| Valor deslistado, universo | `data/universe.py`, `data/delisting.py` | `engine/delisting.py`, `data/listing_free.py` |
+| Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | — |
+| Una estrategia no vota o vota raro | `strategies/<nombre>.py` | `strategies/params.py` + `config/strategies.example.yaml`, `strategies/indicators.py`, `strategies/base_strategy.py` |
+| El director decide raro, pesos, probabilidad | `portfolio/director.py`, `portfolio/voting.py` | `portfolio/ml_weights.py`, `portfolio/params.py` + `config/portfolio.example.yaml` |
+| Monte Carlo (cálculo) | `portfolio/monte_carlo.py` | `product_api/charts.py` (gráfico) |
+| Stop, objetivo, plan por operación, beneficio ≥ 2× riesgo | `portfolio/stops.py`, `portfolio/trade_plan.py` | `portfolio/market_context.py`, `strategies/key_levels.py` |
+| Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |
+| Operación bloqueada o reducida por riesgo | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` |
+| Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py` |
+| Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
+| Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
+| Volatilidad objetivo | `risk/vol_target.py` | — |
+| Kill-switch no para / no se quita | `risk/kill_switch.py` | `engine/control.py`, `engine/state.py`, `product_api/app.py` (`/kill-switch`), `app/src/components/KillSwitch.tsx` |
+| Órdenes a IBKR, rechazos, fills, comisión | `execution/ibkr_broker.py` | `execution/ib_async_client.py`, `execution/ibkr_client.py` |
+| "sin conexión con IBKR", puerto, cuenta paper | `execution/settings.py` (`.env`), `execution/ib_async_client.py` | `servidor/GUIA_WINDOWS.md` → "Si algo va mal" |
+| **Motor PARADO**, descuadre de posiciones (`ReconciliationError`) | `execution/ibkr_broker.py` (reconciliación), `execution/ledger.py` | `.env` → `IBKR_IGNORAR` (lo lee `engine/live.py`) |
+| Stops en IBKR (`TRAIL`, `STP LMT`) | `execution/ibkr_broker.py` | `tools/probar_stops_ibkr.py` |
+| Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
+| El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
+| Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
+| Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
+| Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
+| El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
+| Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
+| Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
+| VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
+| Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
+| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py` |
+| Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
+| Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
+| La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
+| Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3) |
+| La app solo enseña datos de demo | `app/src/lib/api.ts`, `app/src/lib/demo*.ts` | `product_api/app.py` |
+| Asistente de primer arranque, claves | `product_api/conexiones.py`, `conexiones_routes.py` | `app/src/views/Asistente.tsx` |
+| Modo equipo, usuarios, notas, Tailscale | `product_api/equipo.py`, `equipo_routes.py` | `app/src/views/Equipo.tsx`, `servidor/GUIA_EQUIPO.md` |
+| App instalada (Tauri) no arranca su servidor | `product_api/sidecar.py`, `app/src-tauri/src/lib.rs` | `core/paths.py` (`AI_TRADER_HOME`), `.github/workflows/app-instaladores.yml` |
+| Config no se carga / clave desconocida | `core/config.py` | `config/<nombre>.example.yaml` y el `params.py`/`settings.py` del módulo |
+| Instalar o arrancar en local | `tools/instalar.py`, `tools/arrancar.py` | `Instalar.*`, `Arrancar.*`, `arrancar.sh` |
+| CI en rojo | `.github/workflows/ci.yml` | el test que falla: `tests/test_<modulo>_*.py` |
+
+## 2. Surface (Windows, donde corre el paper)
+
+- Guía y tabla de fallos: `servidor/GUIA_WINDOWS.md` → **"Si algo va mal"**.
+- Scripts: `servidor/windows/motor.bat` (log `engine_state\motor.log`), `panel.bat` (log `engine_state\panel.log`),
+  `preparar_windows.ps1` / `Preparar_servidor_Windows.bat` (preparar), `preparar_panel.ps1` / `Ver_panel.bat`
+  (panel remoto en Mac/móvil).
+- Motor en vivo: `engine/live.py` + `engine/watchdog.py`. IBKR: IB Gateway en `C:\Jts\ibgateway`, puerto 4002 (paper).
+- Primero pide o lee las últimas líneas de `motor.log`: casi siempre dicen el módulo.
+
+Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.yml`, `arrancar_motor.sh`, `bot.sh`.
+
+## 3. Pantalla de la app → ruta de la API → módulo
+
+| Pantalla (`app/src/views/`) | Ruta | Módulo de `product_api/` |
+| --- | --- | --- |
+| `Panel`, `Posiciones`, `Diario`, `Graficos` | `/estado`, `/posiciones`, `/diario`, `/curva`, `/velas` | `app.py`, `charts.py` |
+| `Estadisticas` | `/estadisticas` | `stats.py` |
+| `MonteCarlo` | `/montecarlo`, `/montecarlo/activo` | `charts.py` |
+| `Backtests`, `Comparar` | `/backtests`, `/backtests/comparar` | `app.py`, `funcional_routes.py` |
+| `Validacion` | `/validacion` | `validacion.py` → `tools/validar_todo.py` |
+| `Estrategias` | `/estrategias` | `app.py` |
+| `Aprendizaje` | `/aprendizaje*` | `aprendizaje.py` |
+| `Chat` | `/chat` | `chat.py` |
+| `Salud`, `InformeSemanal`, `DecisionExtra` | `/salud`, `/informe-semanal`, `/diario/decision` | `funcional.py`, `funcional_routes.py` |
+| `Equipo`, `Acceso` | `/equipo/*` | `equipo.py`, `equipo_routes.py` |
+| `Asistente`, `Ajustes` | `/conexiones*`, `/capital`, `/modo` | `conexiones*.py`, `app.py` |
+| `Alertas` | (en la app) | `app/src/lib/alerts.ts`, `notify.ts` |
+
+## 4. Archivos de estado (no están en git; `engine_state/` bajo `AI_TRADER_HOME` o el repo)
+
+`journal.jsonl` (diario) · `engine_state.json` (estado tras reinicio) · `status.json` (foto para la API) ·
+`commands.jsonl` (órdenes de la API al motor) · `live.lock` · `ml_model.json` · `trial_registry.jsonl` ·
+`lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
+
+## 5. Dueños
+
+Carlos: `data/`, `strategies/`, `validation/`, `events/`. Sebastián: `risk/`, `portfolio/`, `backtest_and_sim/`,
+`execution/`, `engine/`, `engine_ai/`, `product_api/`, `app/`, `servidor/`, `tools/`. `core/`: de los dos (avisar en el PR).
+
+Si añades o mueves un módulo, actualiza este mapa en el mismo PR.
