@@ -21,6 +21,7 @@ import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
 import { ConfigBot } from "./views/ConfigBot";
 import { Equipo } from "./views/Equipo";
+import { TrayBridge } from "./components/TrayBridge";
 import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
@@ -175,6 +176,7 @@ export function App() {
         </div>
       </aside>
 
+      <TrayBridge goTo={(s) => setSection(s as Section)} />
       <main className="main">
         <header className="topbar">
           <div>
