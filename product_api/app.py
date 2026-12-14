@@ -25,6 +25,8 @@ Rutas (JSON):
   del director para ese activo y el abanico de precios.
 - ``GET /backtests/guardados``: backtests guardados en ``runs/``. ``/estadisticas``, ``/curva``, ``/velas`` y
   ``/montecarlo`` aceptan ``?run=<carpeta>`` para leer ese backtest en vez del motor en marcha.
+- ``GET /analisis/grafico/{instrumento}?marco=1d&pregunta=...&claude=1``: dibujos del botón «Analizar este gráfico»
+  (niveles, liquidez, idea con cajas, camino esperado, tipo de mercado y texto; ``product_api/analisis_grafico.py``).
 - ``GET /informes`` y ``GET /informes/{nombre}``: informes de validación de ``reports/`` (``tools.validar_todo``).
 - Si existe ``app/dist`` (``npm run build``), la app entera se sirve en ``http://127.0.0.1:8765/``: basta un
   navegador, sin instalar la app de escritorio.
@@ -80,6 +82,7 @@ from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
 from portfolio.ml_weights import MLConfig
 from product_api import (
+    analisis_grafico,
     aprendizaje,
     conexiones,
     conexiones_routes,
@@ -727,6 +730,11 @@ def create_app(
         inputs=settings.health_inputs,
         log=note,
     )
+
+    def _explain_text(prompt: str, context: dict[str, Any]) -> str:
+        return str(ask(prompt, [], context, config=_lab(), factory=chat_factory or _default_factory)["respuesta"])
+
+    analisis_grafico.add_routes(app, lambda: _store(settings), deps, _explain_text, note)  # S37
     equipo_routes.add_routes(app, team, deps, settings.token)
     seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)

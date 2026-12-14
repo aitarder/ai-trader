@@ -1,5 +1,6 @@
 import { demoSeguridadRequest } from "./demoSeguridad";
 import type {
+  AnalisisGrafico,
   BacktestJob,
   ChatReply,
   ClosedTrade,
@@ -395,6 +396,10 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
     return rep as T;
   }
 
+  if (route.startsWith("GET /analisis/grafico/")) {
+    return demoAnalysis(decodeURIComponent(url.pathname.slice("/analisis/grafico/".length)), now) as T;
+  }
+
   switch (route) {
     case "GET /activos":
       return demoAssets() as T;
@@ -541,4 +546,48 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
     default:
       throw new Error(`Ruta de demostración desconocida: ${route}`);
   }
+}
+
+
+/** Análisis ficticio del gráfico (S37) sobre las velas ficticias: niveles = máx. y mín. recientes. */
+function demoAnalysis(symbol: string, now: number): AnalisisGrafico {
+  const bars = demoCandles(symbol, now).velas;
+  const last = bars[bars.length - 1]!;
+  const recent = bars.slice(-60);
+  const hi = Math.max(...recent.map((b) => b.h));
+  const lo = Math.min(...recent.map((b) => b.l));
+  const step = bars.length > 1 ? last.t - bars[bars.length - 2]!.t : 86400;
+  const entry = last.c;
+  const target = entry * 1.04;
+  const stop = entry * 0.98;
+  return {
+    simbolo: symbol,
+    marco: "1d",
+    as_of: new Date(last.t * 1000).toISOString(),
+    t_ultima: last.t,
+    paso_segundos: step,
+    ultimo_precio: entry,
+    mercado: { tipo: "tendencia", etiqueta: "Mercado: tendencia", encajan: ["trend_v1"], resumen: null },
+    niveles: [
+      { id: "n0", tipo: "resistencia", origen: "pivotes", precio: hi, bajo: hi * 0.997, alto: hi * 1.003, toques: 3, con_volumen: false, t_desde: recent[0]!.t, etiqueta: `Resistencia ${hi.toFixed(2)}` },
+      { id: "n1", tipo: "soporte", origen: "pivotes", precio: lo, bajo: lo * 0.997, alto: lo * 1.003, toques: 2, con_volumen: true, t_desde: recent[0]!.t, etiqueta: `Soporte ${lo.toFixed(2)}` },
+    ],
+    liquidez: [{ id: "l0", lado: "buyside", precio: hi, t: recent[Math.floor(recent.length / 2)]!.t, etiqueta: `Buyside liquidity ${hi.toFixed(2)}` }],
+    idea: { hay: true, direccion: "long", entrada: entry, stop, objetivo: target, stop_pct: 0.02, objetivo_pct: 0.04, beneficio_riesgo: 2, probabilidad: 0.62, horizonte_velas: 10, resumen: "plan ficticio" },
+    cajas: [
+      { id: "c0", tipo: "objetivo", color: "verde", precio_desde: entry, precio_hasta: target, paso_desde: 0, paso_hasta: 10, etiqueta: "Objetivo +4.0%" },
+      { id: "c1", tipo: "stop", color: "rojo", precio_desde: entry, precio_hasta: stop, paso_desde: 0, paso_hasta: 10, etiqueta: "Stop −2.0%" },
+      { id: "c2", tipo: "entrada", color: "gris", precio_desde: entry, precio_hasta: entry, paso_desde: 0, paso_hasta: 10, etiqueta: "Entrada" },
+    ],
+    camino: {
+      horizonte: 10,
+      simulaciones: 400,
+      mediana_final: entry * 1.01,
+      puntos: Array.from({ length: 11 }, (_, k) => ({ paso: k, t: last.t + k * step, precio: entry * (1 + 0.001 * k) })),
+    },
+    texto: "Datos ficticios (modo demostración). Con el motor real, aquí se explica qué se ve en el gráfico.",
+    texto_origen: "plantilla",
+    pregunta: null,
+    aviso: "Solo explica lo que el motor calcula. No envía órdenes ni es una recomendación.",
+  };
 }
