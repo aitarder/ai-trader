@@ -80,6 +80,7 @@ class PendingOrder:
     # Posición (con signo) que había al enviarla: lo que ya se haya ejecutado (posición − base) no se vuelve a
     # proyectar. None = desconocida (estado guardado por una versión anterior): se proyecta la orden entera.
     base_quantity: float | None = None
+    partial: bool = False  # S38: salida parcial (FLAT de solo una parte): no quita el stop del resto
 
     def remaining(self, current_quantity: float) -> float:
         """Cantidad aún por ejecutar de una entrada, vista la posición actual (ejecuciones parciales)."""
@@ -113,6 +114,8 @@ class EngineState:
     # entradas de risk/ (``DailyEntryLimit.to_dict``). Vacíos = estado guardado por una versión anterior.
     ledger: dict[str, Any] = field(default_factory=dict)
     entry_limit: dict[str, Any] = field(default_factory=dict)
+    # S38: salidas parciales por activo (``engine.partial_exits.PartialState.to_dict``).
+    partials: dict[Instrument, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -146,6 +149,7 @@ class EngineState:
             "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
             "ledger": self.ledger,
             "entry_limit": self.entry_limit,
+            "partials": [{"instrument": instrument_to_dict(i), **v} for i, v in self.partials.items()],
         }
 
     @classmethod
@@ -181,6 +185,10 @@ class EngineState:
             delisted={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data.get("delisted", [])},
             ledger=dict(data.get("ledger") or {}),
             entry_limit=dict(data.get("entry_limit") or {}),
+            partials={
+                instrument_from_dict(e["instrument"]): {k: v for k, v in e.items() if k != "instrument"}
+                for e in data.get("partials", [])
+            },
         )
 
 
@@ -195,6 +203,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "stop_kind": p.stop_kind.value,
         "costs": p.costs,
         "base_quantity": p.base_quantity,
+        "partial": p.partial,
     }
 
 
@@ -209,6 +218,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         stop_kind=StopKind(e.get("stop_kind", StopKind.FIXED.value)),
         costs=float(e.get("costs", 0.0)),
         base_quantity=None if base is None else float(base),
+        partial=bool(e.get("partial", False)),
     )
 
 

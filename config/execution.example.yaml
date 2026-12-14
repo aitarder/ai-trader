@@ -33,3 +33,20 @@ ibkr:
   # posición cambia. Déjalo en true: protege la posición aunque el sistema se caiga.
   protective_stops: true
   ledger_path: var/ibkr_paper_ledger.json   # libro propio del sistema (cash, posiciones, órdenes); no se sube
+
+# Bloque S31 · ejecución barata. APAGADO por defecto: apagado, todo sigue a mercado como hasta ahora.
+# Hoy lo aplica el simulador (backtest y paper interno de S32); en IBKR las órdenes siguen a mercado hasta conectarlo.
+# Cada orden deja en el diario lo que habría costado a mercado y el ahorro logrado (informe semanal de S32).
+order_style:
+  limit:
+    enabled: false
+    margin: 0.0005          # 5 pb mejor que la referencia (pasivo). Negativo = tope «marcable» que casi siempre llena
+    timeout_minutes: 30     # sin llenarse en este tiempo (en el simulador: la vela siguiente) ...
+    on_timeout: cancel      # ... se cancela (cancel) o pasa a mercado (market)
+    apply_to_exits: false   # los cierres van a mercado (salir siempre manda)
+  close:
+    enabled: false
+    kind: moc               # moc: a mercado en la subasta de cierre · loc: con tope = referencia ± loc_margin
+    loc_margin: 0.005
+    daily_only: true        # solo para decisiones con velas diarias
+    apply_to_exits: true

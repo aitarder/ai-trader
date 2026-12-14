@@ -96,6 +96,7 @@ from data.corporate_actions import (
     CorporateActionSource,
     adjust_bars,
 )
+from execution.order_style import LIMIT, LOC, MARKET, MOC, ExecutionRecord, OrderStyle
 from risk.quantity import QuantityRule, QuantityRules
 
 _LOG = logging.getLogger(__name__)
@@ -110,6 +111,17 @@ class _PendingOrder:
     seq: int
     verdict: RiskVerdict
     submitted_at: datetime
+    # S31: estilo de la orden. ``market`` = como siempre (apertura de la vela siguiente).
+    style: str = MARKET
+    ref_price: float | None = None  # último cierre al enviar (base del precio límite)
+    limit: float | None = None
+    bars_left: int = 0  # velas que aún puede esperar una limitada
+    cursor: datetime | None = None  # última vela ya probada (la orden sigue con las posteriores)
+    waited: int = 0
+    first_open: float | None = None  # apertura de la primera vela tras el envío: lo que daría mercado
+    resolved_bar: Bar | None = None
+    exec_price: float | None = None
+    partial: bool = False  # S38: cierra solo ``approved_quantity`` (salida parcial), no toda la posición
 
 
 @dataclass(slots=True)
@@ -121,6 +133,7 @@ class _StopOrder:
     extreme: float  # mejor precio visto (máximo en largos, mínimo en cortos); empieza en el precio medio
     first_ts: datetime  # primera vela (inclusive) en la que puede saltar: la de la entrada
     last_checked: datetime | None = None
+    breakeven: bool = False  # S38: tras la primera salida parcial el nivel no baja del precio medio (largo)
 
 
 @dataclass(slots=True)
@@ -146,6 +159,14 @@ class SimBroker:
     dividendos a las posiciones. El ``reader`` debe dar precios SIN ajustar (los reales).
     ``broker_stops``: deja un stop vivo por entrada, como el broker real (decisión #29). ``False`` solo sirve para
     probar el respaldo del motor, o para que ``validation/`` mida el efecto del stop del broker.
+    ``order_style`` (S31): órdenes limitadas / al cierre en vez de a mercado (``execution.order_style``). Modelo de
+    llenado, prudente: una compra limitada a L se llena a la apertura si esta ya es <= L; si no, a L solo si la
+    vela baja ESTRICTAMENTE por debajo de L (rozarlo no basta); la venta, al revés. Vive ``timeout_minutes`` (en
+    velas: ``ceil(minutos / separación de velas)``, mínimo la vela de ejecución); luego se cancela o pasa a mercado
+    (apertura de la vela siguiente). MOC llena al cierre de la primera vela tras el envío (su stop empieza en la
+    vela siguiente); LOC, solo si ese cierre cumple el tope. Los stops y los cierres de stop nunca se limitan.
+    Cada orden de ese estilo deja un ``ExecutionRecord`` (``take_execution_records``) con el ahorro frente a la
+    apertura que habría dado mercado.
     """
 
     def __init__(
@@ -157,6 +178,7 @@ class SimBroker:
         quantity_rules: QuantityRules | None = None,
         actions: CorporateActionSource | None = None,
         broker_stops: bool = True,
+        order_style: OrderStyle | None = None,
     ) -> None:
         if getattr(reader, "adjusted", False) is True:
             raise ValueError("el simulador debe ejecutar con precios reales: usa un lector SIN ajustar")
@@ -187,6 +209,8 @@ class SimBroker:
         self._unreported: list[Fill] = []
         self._stops: dict[Instrument, _StopOrder] = {}
         self._broker_stops = broker_stops
+        self._style = order_style if order_style is not None else OrderStyle()
+        self._exec_records: list[ExecutionRecord] = []
 
     # ------------------------------------------------------------------ interfaz Broker
 
@@ -223,8 +247,75 @@ class SimBroker:
                 f"{instrument.symbol}: {verdict.approved_quantity:g} no cumple paso {rule.step:g} y mínimo "
                 f"{rule.min_quantity:g} (el broker real la rechazaría)"
             )
-        self._pending.append(_PendingOrder(self._next_seq, verdict, now))
+        order = _PendingOrder(self._next_seq, verdict, now)
         self._next_seq += 1
+        self._apply_style(order, now)
+        self._pending.append(order)
+
+    def submit_partial(self, verdict: RiskVerdict, now: datetime) -> None:
+        """Salida parcial (S38): cierra ``approved_quantity`` de la posición (``direction`` FLAT) sin tocar el resto
+        ni su stop. Se ejecuta como cualquier cierre; un cierre total pendiente o una orden ya viva en el activo
+        la descarta (con aviso)."""
+        self._advance_clock(now)
+        instrument = verdict.proposal.instrument
+        if verdict.proposal.direction is not Direction.FLAT or verdict.approved_quantity <= 0:
+            raise ValueError("submit_partial: hace falta un FLAT con cantidad positiva")
+        if any(o.verdict.proposal.instrument == instrument for o in self._pending):
+            _LOG.warning("salida parcial ignorada: %s ya tiene una orden pendiente", instrument.symbol)
+            return
+        order = _PendingOrder(self._next_seq, verdict, now, partial=True)
+        self._next_seq += 1
+        self._apply_style(order, now)
+        self._pending.append(order)
+
+    def move_stop_to_breakeven(self, instrument: Instrument) -> bool:
+        """S38: sube (largo) o baja (corto) el stop vivo, como mínimo, al precio medio. ``False`` si no hay stop."""
+        stop = self._stops.get(instrument)
+        if stop is None or instrument not in self._holdings:
+            return False
+        stop.breakeven = True
+        return True
+
+    def take_execution_records(self) -> list[ExecutionRecord]:
+        """Registros de ahorro de ejecución (S31) desde la última llamada; el motor los pasa al diario."""
+        out, self._exec_records = self._exec_records, []
+        return out
+
+    def _bar_spacing(self, instrument: Instrument, now: datetime) -> timedelta | None:
+        bars = sorted(self._read(instrument, now, _INITIAL_LOOKBACK), key=lambda b: b.timestamp)
+        gaps = [b.timestamp - a.timestamp for a, b in zip(bars, bars[1:], strict=False) if b.timestamp > a.timestamp]
+        return min(gaps) if gaps else None
+
+    def _apply_style(self, order: _PendingOrder, now: datetime) -> None:
+        """Decide si la orden va a mercado, limitada o al cierre y fija su precio límite (S31)."""
+        if not self._style.enabled:
+            return
+        proposal = order.verdict.proposal
+        instrument = proposal.instrument
+        is_exit = proposal.direction is Direction.FLAT
+        spacing = self._bar_spacing(instrument, now)
+        style = self._style.plan(instrument, is_exit=is_exit, spacing=spacing)
+        known = self._read(instrument, now, 1)
+        if style == MARKET or not known:
+            return  # sin precio de referencia no hay límite que poner: a mercado, como siempre
+        order.style = style
+        order.ref_price = known[-1].close
+        side = self._side(order)
+        if style == LIMIT:
+            order.limit = self._style.limit_price(side, order.ref_price)
+            lifetime = timedelta(minutes=self._style.limit.timeout_minutes)
+            order.bars_left = max(1, math.ceil(lifetime / spacing)) if spacing else 1
+        elif style == LOC:
+            order.limit = self._style.close_limit(side, order.ref_price)
+
+    def _side(self, order: _PendingOrder) -> int:
+        direction = order.verdict.proposal.direction
+        if direction is Direction.LONG:
+            return 1
+        if direction is Direction.SHORT:
+            return -1
+        holding = self._holdings.get(order.verdict.proposal.instrument)
+        return -1 if holding is not None and holding.quantity > 0 else 1
 
     def fills(self, now: datetime) -> list[Fill]:
         """Ejecuta las órdenes cuya vela de ejecución ya se conoce en ``now`` y devuelve sus ``Fill``."""
@@ -233,8 +324,14 @@ class SimBroker:
         self._unreported = []
         ready: list[tuple[datetime, int, _PendingOrder, Bar]] = []
         still_pending: list[_PendingOrder] = []
+        self._resolve_styles(now)
         for order in self._pending:
-            bar = self._execution_bar(order.verdict.proposal.instrument, order.submitted_at, now)
+            if order.style != MARKET and order.resolved_bar is None:
+                still_pending.append(order)  # limitada / al cierre que aún no se ha resuelto
+                continue
+            bar = order.resolved_bar or self._execution_bar(
+                order.verdict.proposal.instrument, order.cursor or order.submitted_at, now
+            )
             if bar is None:
                 still_pending.append(order)
             else:
@@ -419,13 +516,86 @@ class SimBroker:
                 return min(candidates, key=lambda b: b.timestamp) if candidates else None
             count *= 2
 
+    def _resolve_styles(self, now: datetime) -> None:
+        """S31: resuelve las órdenes limitadas / al cierre con las velas nuevas conocidas en ``now``."""
+        kept: list[_PendingOrder] = []
+        for order in self._pending:
+            if order.style == MARKET or order.resolved_bar is not None or not self._resolve(order, now):
+                kept.append(order)
+        self._pending = kept
+
+    @staticmethod
+    def _limit_fill(order: _PendingOrder, side: int, bar: Bar) -> float | None:
+        """Precio al que se llena una limitada en ``bar`` (modelo prudente, ver el docstring de la clase)."""
+        limit = order.limit
+        assert limit is not None
+        if side > 0:
+            return bar.open if bar.open <= limit else (limit if bar.low < limit else None)
+        return bar.open if bar.open >= limit else (limit if bar.high > limit else None)
+
+    def _resolve(self, order: _PendingOrder, now: datetime) -> bool:
+        """Avanza una orden con estilo por las velas nuevas. ``True`` si se cancela (hay que quitarla)."""
+        instrument = order.verdict.proposal.instrument
+        start = (order.cursor or order.submitted_at) + timedelta(microseconds=1)
+        side = self._side(order)
+        for bar in self._bars_from(instrument, start, now):
+            if bar.timestamp <= order.submitted_at:
+                continue
+            if order.first_open is None:
+                order.first_open = bar.open
+            if order.style == MOC:
+                order.resolved_bar, order.exec_price = bar, bar.close
+                return False
+            if order.style == LOC:
+                assert order.limit is not None
+                ok = bar.close <= order.limit if side > 0 else bar.close >= order.limit
+                if ok:
+                    order.resolved_bar, order.exec_price = bar, bar.close
+                    return False
+                self._record(order, bar.timestamp, side, "loc_cancelled", None)
+                return True
+            price = self._limit_fill(order, side, bar)
+            if price is not None:
+                order.resolved_bar, order.exec_price = bar, price
+                return False
+            order.cursor = bar.timestamp
+            order.waited += 1
+            order.bars_left -= 1
+            if order.bars_left <= 0:
+                if self._style.limit.on_timeout == "market":
+                    order.style = MARKET  # sigue pendiente: a mercado en la apertura de la vela siguiente
+                    return False
+                self._record(order, bar.timestamp, side, "limit_cancelled", None)
+                return True
+        return False
+
+    def _record(
+        self, order: _PendingOrder, at: datetime, side: int, kind: str, price: float | None, qty: float = 0.0
+    ) -> None:
+        reference = order.first_open or order.ref_price
+        quantity = qty or order.verdict.approved_quantity
+        if reference is None or quantity <= 0:
+            return
+        if kind in ("moc", "loc") and price is not None:
+            reference = price  # el ahorro de entrar en la subasta de cierre no se puede medir con velas
+        self._exec_records.append(
+            ExecutionRecord(at, order.verdict.proposal.instrument, side, quantity, kind, reference, price, order.waited)
+        )
+
     def _execute(self, order: _PendingOrder, bar: Bar, now: datetime) -> Fill | None:
         proposal = order.verdict.proposal
         instrument = proposal.instrument
         holding = self._holdings.get(instrument)
         current = holding.quantity if holding is not None else 0.0
 
-        if proposal.direction is Direction.FLAT:
+        if proposal.direction is Direction.FLAT and order.partial:
+            size = order.verdict.approved_quantity
+            ratio = self._split_ratio(instrument, order.submitted_at, bar, now)
+            if ratio != 1.0:
+                size = self._quantity_rules.round_down(instrument, size * ratio)
+            size = min(size, abs(current))
+            quantity = -math.copysign(size, current) if size > 0 else 0.0
+        elif proposal.direction is Direction.FLAT:
             quantity = -current
         else:
             size = order.verdict.approved_quantity
@@ -439,7 +609,7 @@ class SimBroker:
         if quantity == 0:
             return None  # FLAT sin posición en el momento de ejecutar
 
-        price = bar.open
+        price = order.exec_price if order.exec_price is not None else bar.open
         costs = float(self._costs.estimate(instrument, quantity, price))  # con signo: + compra, − venta (S8)
         if not (math.isfinite(costs) and costs >= 0):  # NaN dejaría cash y equity en NaN y el drawdown en 0
             raise ValueError(f"el estimador devolvió costes negativos o no finitos ({costs})")
@@ -454,8 +624,13 @@ class SimBroker:
                 distance=proposal.stop_distance,
                 trailing=proposal.stop_kind is StopKind.TRAILING,
                 extreme=after.avg_price,
-                first_ts=bar.timestamp,
+                # MOC: se llena al cierre, así que el stop solo cuenta desde la vela siguiente.
+                first_ts=bar.timestamp + timedelta(microseconds=1) if order.style == MOC else bar.timestamp,
             )
+        if order.style != MARKET or order.limit is not None:
+            side = 1 if quantity > 0 else -1
+            kind = order.style if order.style in (MOC, LOC) else ("limit" if order.style == LIMIT else "limit_market")
+            self._record(order, bar.timestamp, side, kind, price, abs(quantity))
         return Fill(instrument=instrument, filled_at=bar.timestamp, quantity=quantity, price=price, costs=costs)
 
     # ------------------------------------------------------------------ stops en el broker
@@ -467,7 +642,10 @@ class SimBroker:
             base = max(holding.avg_price, stop.extreme) if long else min(holding.avg_price, stop.extreme)
         else:
             base = holding.avg_price
-        return base * (1 - stop.distance) if long else base * (1 + stop.distance)
+        level = base * (1 - stop.distance) if long else base * (1 + stop.distance)
+        if stop.breakeven:  # S38: tras la primera salida parcial, nunca peor que el precio medio
+            level = max(level, holding.avg_price) if long else min(level, holding.avg_price)
+        return level
 
     def _bars_from(self, instrument: Instrument, start: datetime, now: datetime) -> list[Bar]:
         """Velas conocidas en ``now`` con ``timestamp >= start``, en orden."""

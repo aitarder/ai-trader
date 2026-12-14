@@ -1,0 +1,12 @@
+# Paper interno con precios reales (bloque S32, «paper doble»). Copia a config/paper_twin.yaml para cambiarlo.
+# Cada perfil es una versión del bot que opera con el SIMULADOR sobre las mismas velas que el paper de IBKR, a la vez
+# y sin pisarse (carpeta engine_state/paper/<name>/). Nunca envía órdenes a IBKR.
+#   python -m engine.paper_twin --bucle        (junto a python -m engine.live --bucle)
+#   python -m engine.weekly_report --fuente ibkr=engine_state/journal.jsonl \
+#       --fuente base=engine_state/paper/base/journal.jsonl --backtest runs/<backtest>/journal.jsonl
+# APAGADO por defecto.
+enabled: false
+profiles:
+  - {name: base, enabled: true}                  # igual que el paper de IBKR: mide cuánto cuesta ejecutar de verdad
+  - {name: sin-ml, enabled: false, use_ml: false} # versión sin el modelo de ML, para ver si el ML aporta
+  # - {name: capital-pequeno, enabled: false, capital: 5000}
