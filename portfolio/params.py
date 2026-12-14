@@ -56,6 +56,9 @@ class PortfolioParams:
     # LONG = risk-on, SHORT = risk-off, FLAT = neutral → multiplicadores de peso por estrategia y de base_risk
     regime_multipliers: Mapping[Direction, Mapping[str, float]] = field(default_factory=dict)
     regime_base_risk: Mapping[Direction, float] = field(default_factory=dict)
+    # decisión #43: riesgo mínimo al pasar min_probability (el director reparte entre min_risk y base_risk según la
+    # probabilidad). 0 = comportamiento anterior (de 0 a base_risk)
+    min_risk: float = 0.0
     # --- gestión profesional (S35); todo desactivado por defecto, así que nada cambia si la config no lo trae ---
     daily_budget: BudgetConfig = field(default_factory=BudgetConfig)
     trade_plan: PlanConfig = field(default_factory=PlanConfig)
@@ -72,6 +75,8 @@ class PortfolioParams:
             raise ValueError("hace falta 0,5 <= min_probability < full_probability <= 1")
         if not 0 < self.base_risk <= 1:
             raise ValueError("base_risk debe estar en (0, 1]")
+        if not 0 <= self.min_risk <= self.base_risk:
+            raise ValueError("min_risk debe estar entre 0 y base_risk")
         if not 0 <= self.exit_threshold <= 1:
             raise ValueError("exit_threshold debe estar entre 0 y 1")
         if self.max_bar_age_days <= 0:
@@ -232,6 +237,7 @@ def params_from_dict(
         regime_max_age_days=_number(regime, "max_age_days", "regime.") if "max_age_days" in regime else 10.0,
         regime_multipliers=regime_mults,
         regime_base_risk=regime_risk,
+        min_risk=float(data.get("min_risk", 0.0)),
         daily_budget=BudgetConfig.from_dict(data.get("daily_budget")),
         trade_plan=PlanConfig.from_dict(data.get("trade_plan")),
         vol_sizing=VolSizingConfig.from_dict(data.get("vol_sizing")),
