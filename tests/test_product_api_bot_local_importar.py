@@ -43,6 +43,20 @@ def test_no_pisa_lo_existente_salvo_que_se_pida(tmp_path: Path) -> None:
     assert (dst / ".env.antes-de-importar").read_text(encoding="utf-8") == "OTRA=1\n"
 
 
+def test_lleva_ibkr_ignorar_aunque_el_env_ya_exista(tmp_path: Path) -> None:
+    """Sin esto el motor de la app se paraba con código 4 por las NVDA previas de la paper (15-12)."""
+    src, dst = make_old_bot(tmp_path / "old"), tmp_path / "new"
+    (src / ".env").write_text("IBKR_PORT=4002\nIBKR_IGNORAR=nvda, AAPL  # previas\n", encoding="utf-8")
+    dst.mkdir()
+    (dst / ".env").write_text("IBKR_PORT=4002\nIBKR_IGNORAR=AAPL\nOTRA=1\n", encoding="utf-8")
+    out = importar.import_bot(src, dst)
+    text = (dst / ".env").read_text(encoding="utf-8")
+    assert "IBKR_IGNORAR=AAPL,NVDA" in text and "OTRA=1" in text and text.count("IBKR_IGNORAR") == 1
+    assert ".env: IBKR_IGNORAR" in out["copiados"]
+    out = importar.import_bot(src, dst)  # una segunda vez no cambia nada
+    assert ".env: IBKR_IGNORAR" not in out["copiados"]
+
+
 def test_rechaza_carpetas_malas(tmp_path: Path) -> None:
     src = make_old_bot(tmp_path / "old")
     with pytest.raises(ValueError, match="No existe"):

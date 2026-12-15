@@ -102,6 +102,41 @@ def _copy_tree(src: Path, dst: Path, root: Path, overwrite: bool, report: dict[s
         _copy_file(path, dst / path.relative_to(src), overwrite, report, str(path.relative_to(root)).replace("\\", "/"))
 
 
+def _ignored_symbols(text: str) -> list[str]:
+    """Símbolos de ``IBKR_IGNORAR`` de un ``.env`` (sin comentarios, en mayúsculas, sin repetir)."""
+    out: list[str] = []
+    for line in text.splitlines():
+        key, _, val = line.partition("=")
+        if key.strip() == "IBKR_IGNORAR" and not line.lstrip().startswith("#"):
+            for symbol in val.split("#")[0].split(","):
+                symbol = symbol.strip().strip("\"'").upper()
+                if symbol and symbol not in out:
+                    out.append(symbol)
+    return out
+
+
+def _merge_ignored(env_src: Path, env_dst: Path) -> bool:
+    """Lleva ``IBKR_IGNORAR`` del bot antiguo al ``.env`` que ya existe sin pisar nada más.
+
+    Sin esto, el motor de la app se para al arrancar (código 4) por las posiciones ajenas que el bot antiguo ignoraba
+    (p. ej. las 1000 NVDA previas de la cuenta paper). ``True`` si ha cambiado algo.
+    """
+    old = _ignored_symbols(env_src.read_text(encoding="utf-8", errors="replace"))
+    text = env_dst.read_text(encoding="utf-8", errors="replace")
+    current = _ignored_symbols(text)
+    missing = [s for s in old if s not in current]
+    if not missing:
+        return False
+    lines = [
+        line
+        for line in text.splitlines()
+        if not (line.partition("=")[0].strip() == "IBKR_IGNORAR" and not line.lstrip().startswith("#"))
+    ]
+    lines.append(f"IBKR_IGNORAR={','.join(current + missing)}")
+    env_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
+
+
 def import_bot(
     source: Path,
     dest: Path,
@@ -127,6 +162,8 @@ def import_bot(
         if env_dst.exists() and overwrite and env_dst.read_bytes() != env_src.read_bytes():
             shutil.copy2(env_dst, dest / ".env.antes-de-importar")
         _copy_file(env_src, env_dst, overwrite, report, ".env")
+        if ".env" in report["omitidos"] and _merge_ignored(env_src, env_dst):
+            report["copiados"].append(".env: IBKR_IGNORAR")
     for cfg in _local_configs(source):
         _copy_file(cfg, dest / "config" / cfg.name, overwrite, report, f"config/{cfg.name}")
     if (source / "engine_state").is_dir():
