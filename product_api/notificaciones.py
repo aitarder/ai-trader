@@ -7,11 +7,20 @@ notificación. Se configura en el ``.env`` del servidor:
 - ``NTFY_TEMA``: nombre del tema, largo y difícil de adivinar (quien lo sepa puede leer los avisos). Vacío = apagado.
 - ``NTFY_SERVIDOR``: por defecto ``https://ntfy.sh``; puede ser uno propio.
 - ``NTFY_TOKEN``: opcional, si el servidor ntfy pide usuario.
+- ``NTFY_NOMBRE``: título con el que llega cada aviso (por defecto «Jordan Belfort», el nombre del bot); el
+  asunto concreto va en la primera línea del texto.
+- ``NTFY_SILENCIO``: horas sin avisos de lunes a viernes, p. ej. ``08:00-14:30`` (clase). Lo que pase en ese rato se
+  guarda y llega en un solo aviso al terminar. Vacío = sin silencio. ``NTFY_ZONA``: zona horaria (``Atlantic/Canary``).
 
 Qué se avisa (lo que deja el motor en su diario): ejecuciones (operaciones), decisiones bloqueadas por ``risk/``,
 kill-switch y avisos del motor que hablan de errores o paradas. Cada aviso se manda una sola vez: el punto por el que
 va se guarda en ``engine_state/notificaciones.json``. Los avisos nunca incluyen claves ni tokens; solo símbolo,
 cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta en la siguiente vuelta.
+
+Salud del bot (avisos urgentes): además del diario, se vigila el estado de los procesos que lleva la app (motor e
+IB Gateway, ``bot_local``). Avisa cuando uno se para y necesita una persona, cuando se relanza una y otra vez, cuando
+el motor lleva más de :data:`WAIT_ALERT_MINUTES` minutos esperando a IBKR, y otra vez cuando vuelve a estar en marcha.
+El tema se relee en cada vuelta (``config_source``): si se pone desde la app, empieza a avisar sin reiniciar.
 """
 
 from __future__ import annotations
@@ -23,13 +32,18 @@ import threading
 import urllib.request
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
 MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se manda un resumen en vez de cien avisos
+WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
+DEFAULT_NAME = "Jordan Belfort"
+RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +51,21 @@ class NtfyConfig:
     topic: str = ""
     server: str = "https://ntfy.sh"
     token: str = ""
+    quiet: tuple[time, time] | None = None  # silencio de lunes a viernes (hora local de ``zone``)
+    zone: str = "Atlantic/Canary"
+    name: str = DEFAULT_NAME  # título de todos los avisos en el móvil
 
     @property
     def enabled(self) -> bool:
         return bool(self.topic.strip())
+
+    def is_quiet(self, now: datetime) -> bool:
+        """¿Estamos en las horas de silencio (lunes a viernes)?"""
+        if self.quiet is None:
+            return False
+        local = now.astimezone(ZoneInfo(self.zone))
+        start, end = self.quiet
+        return local.weekday() < 5 and start <= local.time() < end
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> NtfyConfig:
@@ -50,7 +75,32 @@ class NtfyConfig:
         server = (env.get("NTFY_SERVIDOR") or "https://ntfy.sh").strip().rstrip("/")
         if not server.startswith("https://"):
             raise ValueError("NTFY_SERVIDOR debe empezar por https://")
-        return cls(topic, server, env.get("NTFY_TOKEN", "").strip())
+        zone = (env.get("NTFY_ZONA") or "Atlantic/Canary").strip()
+        try:
+            ZoneInfo(zone)
+        except Exception as exc:
+            raise ValueError(f"NTFY_ZONA: zona horaria desconocida ({zone})") from exc
+        return cls(
+            topic,
+            server,
+            env.get("NTFY_TOKEN", "").strip(),
+            _parse_quiet(env.get("NTFY_SILENCIO", "")),
+            zone,
+            (env.get("NTFY_NOMBRE") or DEFAULT_NAME).strip()[:60],
+        )
+
+
+def _parse_quiet(text: str) -> tuple[time, time] | None:
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        start, end = (time.fromisoformat(part.strip()) for part in text.split("-"))
+    except ValueError as exc:
+        raise ValueError("NTFY_SILENCIO: escribe las horas así: 08:00-14:30") from exc
+    if not start < end:
+        raise ValueError("NTFY_SILENCIO: la hora de inicio debe ser anterior a la de fin")
+    return start, end
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +144,101 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
     return out
 
 
-TAG_CATEGORY = {"moneybag": "operaciones", "shield": "bloqueos", "warning": "errores"}  # S40: qué recibir
+_PROC_NAMES = {"motor": "El motor", "gateway": "IB Gateway"}
+
+
+def _minutes_since(iso: object, now: datetime) -> float:
+    try:
+        start = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return 0.0
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    return (now - start).total_seconds() / 60.0
+
+
+def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, alerted: dict[str, bool]) -> list[Message]:
+    """Avisos urgentes a partir del estado de los procesos vigilados (``Supervisor.status()``).
+
+    ``alerted`` guarda qué procesos tienen un aviso de problema pendiente, para mandar «vuelve a estar en marcha»
+    una sola vez cuando se recuperan. Las claves llevan el instante del cambio de estado: cada problema avisa una vez.
+    """
+    out: list[Message] = []
+    for proc, st in health.items():
+        name = _PROC_NAMES.get(proc, proc)
+        state, since = str(st.get("estado") or ""), str(st.get("desde") or "")
+        detail = str(st.get("detalle") or "")[:300]
+        launches = int(st.get("lanzamientos") or 0)
+        if state == "necesita_persona":
+            out.append(
+                Message(
+                    f"salud:{proc}:persona:{since}",
+                    f"{name} parado: necesita que lo mires",
+                    detail,
+                    "urgent",
+                    "rotating_light",
+                )
+            )
+            alerted[proc] = True
+        elif state == "relanzando" and launches >= RELAUNCH_ALERT_FROM:
+            out.append(
+                Message(
+                    f"salud:{proc}:relanza:{launches // 10}",
+                    f"{name} se cae y se relanza",
+                    f"Lleva {launches} arranques. {detail}",
+                    "high",
+                    "rotating_light",
+                )
+            )
+            alerted[proc] = True
+        elif state == "esperando" and (waited := _minutes_since(since, now)) >= WAIT_ALERT_MINUTES:
+            out.append(
+                Message(
+                    f"salud:{proc}:espera:{since}",
+                    f"{name} lleva {waited:.0f} min sin poder arrancar",
+                    detail or "Esperando a IBKR.",
+                    "high",
+                    "rotating_light",
+                )
+            )
+            alerted[proc] = True
+        elif state == "en_marcha" and alerted.pop(proc, False):
+            out.append(
+                Message(
+                    f"salud:{proc}:ok:{since}",
+                    f"{name} vuelve a estar en marcha",
+                    "Todo en orden de nuevo.",
+                    "default",
+                    "white_check_mark",
+                )
+            )
+    return out
+
+
+def held_summary(held: Sequence[Message]) -> Message:
+    """Un solo aviso con lo que pasó durante el silencio (lo urgente primero)."""
+    order = {"urgent": 0, "high": 1, "default": 2, "low": 3, "min": 4}
+    ranked = sorted(held, key=lambda m: order.get(m.priority, 2))
+    lines = [f"• {m.title}" for m in ranked[:12]]
+    if len(ranked) > 12:
+        lines.append(f"… y {len(ranked) - 12} más (detalle en el Diario de la app).")
+    top = min((order.get(m.priority, 2) for m in held), default=2)
+    return Message(
+        f"silencio:{held[-1].key}",
+        f"AI Trader: {len(held)} avisos mientras estabas en clase",
+        "\n".join(lines),
+        "high" if top <= 1 else "default",
+        "school",
+    )
+
+
+TAG_CATEGORY = {  # S40: qué recibir
+    "moneybag": "operaciones",
+    "shield": "bloqueos",
+    "warning": "errores",
+    "rotating_light": "errores",
+    "white_check_mark": "errores",
+}
 
 
 class Notifier:
@@ -107,25 +251,50 @@ class Notifier:
         cursor_path: Path,
         send: Callable[[NtfyConfig, Message], None] | None = None,
         allowed: Callable[[], Collection[str]] | None = None,
+        *,
+        config_source: Callable[[], NtfyConfig] | None = None,
+        health: Callable[[], Mapping[str, Mapping[str, Any]]] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.allowed = allowed  # S40: categorías que el usuario quiere recibir (None = todas)
         self.config = config
+        self.config_source = config_source  # relee el tema en cada vuelta (puesto desde la app sin reiniciar)
+        self.health = health  # estado del motor e IB Gateway (lo pone la app al crear bot_local)
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self._alerted: dict[str, bool] = {}
+        self._was_enabled = config.enabled
         self.entries = entries
         self.cursor_path = cursor_path
         self.send = send or send_ntfy
         self.last_error: str | None = None
 
-    def _seen(self) -> set[str]:
+    def _load(self) -> dict[str, Any]:
         try:
             data = json.loads(self.cursor_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return set()
-        return set(data.get("enviados", [])) if isinstance(data, dict) else set()
+            return {}
+        return data if isinstance(data, dict) else {}
 
-    def _save(self, seen: set[str]) -> None:
+    def _seen(self) -> set[str]:
+        return set(self._load().get("enviados", []))
+
+    def _held(self) -> list[Message]:
+        """Avisos guardados durante el silencio (sobreviven a un reinicio del servidor)."""
+        out: list[Message] = []
+        for m in self._load().get("pendientes", []):
+            try:
+                out.append(Message(str(m["key"]), str(m["title"]), str(m["body"]), str(m["priority"]), str(m["tags"])))
+            except (KeyError, TypeError):
+                continue
+        return out
+
+    def _save(self, seen: set[str], held: Sequence[Message] = ()) -> None:
         self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.cursor_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"enviados": sorted(seen)[-2000:]}), encoding="utf-8")
+        pending = [
+            {"key": m.key, "title": m.title, "body": m.body, "priority": m.priority, "tags": m.tags} for m in held
+        ]
+        tmp.write_text(json.dumps({"enviados": sorted(seen)[-2000:], "pendientes": pending[-200:]}), encoding="utf-8")
         os.replace(tmp, self.cursor_path)
 
     def prime(self) -> None:
@@ -133,32 +302,63 @@ class Notifier:
         if not self.cursor_path.exists():
             self._save({m.key for m in messages_from_entries(self.entries())})
 
+    def _refresh_config(self) -> None:
+        if self.config_source is None:
+            return
+        try:
+            self.config = self.config_source()
+        except Exception as exc:  # tema mal escrito o llavero sin responder: se sigue con el anterior
+            self.last_error = f"{type(exc).__name__}: {exc}"
+
     def run_once(self) -> int:
         """Manda lo nuevo y devuelve cuántos avisos salieron. Nunca lanza."""
+        self._refresh_config()
         if not self.config.enabled:
+            self._was_enabled = False
             return 0
         try:
             seen = self._seen()
-            all_new = [m for m in messages_from_entries(self.entries()) if m.key not in seen]
+            if not self._was_enabled:  # recién encendido: el diario anterior no se manda, la salud sí
+                seen.update(m.key for m in messages_from_entries(self.entries()))
+                self._was_enabled = True
+            journal = [m for m in messages_from_entries(self.entries()) if m.key not in seen]
+            status = self.health() if self.health is not None else {}
+            alerts = [m for m in health_messages(status, self.clock(), self._alerted) if m.key not in seen]
+            all_new = journal + alerts
             ok = None if self.allowed is None else set(self.allowed())
-            new = [m for m in all_new if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
-            if len(new) > MAX_PER_ROUND:
+            wanted = [m for m in journal if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
+            urgent = [m for m in alerts if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
+            held = self._held()
+            if self.config.is_quiet(self.clock()):  # horas de clase: se guarda todo y se manda al terminar
+                seen.update(m.key for m in all_new)
+                self._save(seen, [*held, *urgent, *wanted])
+                self.last_error = None
+                return 0
+            sent = 0
+            if held:
+                self.send(self.config, held_summary(held))
+                sent += 1
+            for m in urgent:  # la salud va siempre suelta: nunca se esconde en un resumen
+                self.send(self.config, m)
+            if len(wanted) > MAX_PER_ROUND:
                 summary = Message(
                     "resumen",
                     "AI Trader: avisos acumulados",
-                    f"{len(new)} avisos nuevos ({sum(m.title.startswith('Operación') for m in new)} operaciones). "
-                    "Detalle en el Diario de la app.",
+                    f"{len(wanted)} avisos nuevos ({sum(m.title.startswith('Operación') for m in wanted)} "
+                    "operaciones). Detalle en el Diario de la app.",
                     "default",
                     "bell",
                 )
                 self.send(self.config, summary)
+                sent += len(urgent) + 1
             else:
-                for m in new:
+                for m in wanted:
                     self.send(self.config, m)
+                sent += len(urgent) + len(wanted)
             seen.update(m.key for m in all_new)
             self._save(seen)
             self.last_error = None
-            return len(new) if len(new) <= MAX_PER_ROUND else 1
+            return sent
         except Exception as exc:  # red caída, ntfy no responde...: se reintenta en la siguiente vuelta
             self.last_error = f"{type(exc).__name__}: {exc}"
             return 0
@@ -178,15 +378,14 @@ class Notifier:
 
 def send_ntfy(config: NtfyConfig, message: Message) -> None:
     # Las cabeceras HTTP solo admiten latin-1: el título va en UTF-8 codificado (RFC 2047), que ntfy entiende.
-    title = "=?UTF-8?B?" + base64.b64encode(message.title.encode()).decode() + "?="
+    title = "=?UTF-8?B?" + base64.b64encode(config.name.encode()).decode() + "?="
+    body = f"{message.title}\n{message.body}"
     headers = {"Title": title, "Priority": message.priority}
     if message.tags:
         headers["Tags"] = message.tags
     if config.token:
         headers["Authorization"] = f"Bearer {config.token}"
-    req = urllib.request.Request(
-        f"{config.server}/{config.topic}", data=message.body.encode(), headers=headers, method="POST"
-    )
+    req = urllib.request.Request(f"{config.server}/{config.topic}", data=body.encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=10):  # noqa: S310 - servidor https de la configuración
         pass
 
