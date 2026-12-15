@@ -27,6 +27,7 @@ tocan aquí). Las cuestiones abiertas (universo, capital, cortos, umbrales) sale
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -272,23 +273,29 @@ def refresh_bars(
     notes: list[str] = []
     conflicts: dict[str, int] = {}
     known = set(store.instruments())
-    for asset in assets:
-        start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
-        try:
-            report = ingest(
-                source_factory(asset.source, data_config),
-                asset.instrument,
-                start,
-                now,
-                store,
-                data_config,
-                retrieved_at=now,
-            )
-        except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
-            notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
-            continue
-        if report.write.conflicts:
-            conflicts[asset.instrument.symbol] = report.write.conflicts
+    # Una fuente por tipo (``ibkr:1h``...) para todo el paso y cerrada al final: cada fuente de IBKR abre su conexión
+    # con el MISMO clientId de datos, así que una por activo daba «Error 326: client id is already in use».
+    sources: dict[str, DataSource] = {}
+    try:
+        for asset in assets:
+            start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
+            try:
+                if asset.source not in sources:
+                    sources[asset.source] = source_factory(asset.source, data_config)
+                report = ingest(
+                    sources[asset.source], asset.instrument, start, now, store, data_config, retrieved_at=now
+                )
+            except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
+                notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
+                continue
+            if report.write.conflicts:
+                conflicts[asset.instrument.symbol] = report.write.conflicts
+    finally:
+        for source in sources.values():
+            close = getattr(source, "close", None)
+            if callable(close):
+                with contextlib.suppress(Exception):  # cerrar nunca debe tumbar el paso
+                    close()
     seen = {} if reported_conflicts is None else reported_conflicts
     if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
         detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
