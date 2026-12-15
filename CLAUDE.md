@@ -8,6 +8,12 @@
 Si tu humano escribe **despegue**, deja todo lo demás y sigue **`docs/DESPEGUE.md`** paso a paso: guía para poner
 el bot en marcha en la Surface solo con la app (instalar, asistente de 7 pasos, ajustes y comprobación).
 
+## Cambios que llegan a la app instalada
+
+La app se actualiza sola (cierra servidor y motor, instala y vuelve a arrancar el motor) cuando ve una versión
+mayor en `app-ultima`. Si tu cambio debe llegar a la Surface, **sube la versión** (`app/package.json`,
+`app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`) en el mismo PR. Detalle: `docs/INSTALAR.md`.
+
 ## Si te reportan un error: ve directo al módulo
 
 Antes de explorar el repo o releer la conversación, abre **`docs/MAPA_MODULOS.md`**: por síntoma te dice qué

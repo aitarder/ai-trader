@@ -11,9 +11,9 @@
 //!   Ajustes y no quiera nada local), no lo arranca.
 //! - Si el instalador no lleva el servidor (compilación local sin `tauri.sidecar.conf.json`), sigue como antes.
 //!
-//! S25: actualizaciones firmadas (plugin updater de Tauri). Solo al abrir la app: busca `latest.json` en la Release
+//! S25: actualizaciones firmadas (plugin updater de Tauri). Al abrir la app y cada 30 min: busca `latest.json` en la Release
 //! fija `app-ultima`, comprueba la firma con la clave pública de `tauri.conf.json` (`plugins.updater.pubkey`), la
-//! instala y reinicia. Si esa clave está vacía (aún no se ha generado) o `AI_TRADER_SIN_ACTUALIZAR=1`, no hace nada.
+//! instala (cerrando antes servidor y motor) y reinicia. Si esa clave está vacía (aún no se ha generado) o `AI_TRADER_SIN_ACTUALIZAR=1`, no hace nada.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -53,7 +53,7 @@ fn api_sana() -> bool {
     matches!(s.read(&mut buf), Ok(n) if n >= 5 && buf.starts_with(b"HTTP/"))
 }
 
-/// Cierra un `servidor-app` huérfano (de una sesión anterior) que ocupa el puerto sin contestar.
+/// Cierra todos los `servidor-app` (uno huérfano de una sesión anterior, o el servidor y su motor antes de actualizar).
 fn cerrar_servidor_huerfano() {
     #[cfg(windows)]
     {
@@ -169,37 +169,63 @@ fn actualizador_desactivado() -> bool {
     )
 }
 
-/// Busca una versión nueva; si la hay y su firma es válida, la descarga, para el servidor local, la instala y reinicia.
-/// Cualquier fallo (sin red, sin Release, firma mala) solo se anota en el registro: la app sigue como está.
+/// Cada cuánto se vuelve a mirar si hay versión nueva (la app vive en la bandeja durante días).
+const INTERVALO_ACTUALIZACION: Duration = Duration::from_secs(30 * 60);
+
+/// Al abrir la app y luego cada `INTERVALO_ACTUALIZACION`, busca una versión nueva (ver `comprobar_e_instalar`).
 fn buscar_actualizacion(app: &tauri::AppHandle) {
     if actualizador_desactivado() || !actualizador_configurado(app) {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let actualizador = match app.updater() {
-            Ok(a) => a,
-            Err(e) => return eprintln!("AI Trader: actualizador no disponible: {e}"),
-        };
-        let nueva = match actualizador.check().await {
-            Ok(Some(n)) => n,
-            Ok(None) => return,
-            Err(e) => {
-                return eprintln!("AI Trader: no se ha podido comprobar si hay versión nueva: {e}")
-            }
-        };
-        eprintln!("AI Trader: versión nueva {}; descargando", nueva.version);
-        let bytes = match nueva.download(|_, _| {}, || {}).await {
-            Ok(b) => b,
-            Err(e) => return eprintln!("AI Trader: fallo al descargar la actualización: {e}"),
-        };
-        // El instalador no puede sustituir archivos mientras el servidor local los tiene abiertos.
-        parar_servidor(&app);
-        if let Err(e) = nueva.install(bytes) {
-            return eprintln!("AI Trader: fallo al instalar la actualización: {e}");
-        }
-        app.restart();
+    std::thread::spawn(move || loop {
+        tauri::async_runtime::block_on(comprobar_e_instalar(&app));
+        std::thread::sleep(INTERVALO_ACTUALIZACION);
     });
+}
+
+/// Si hay versión nueva con firma válida: la descarga, avisa, cierra el servidor local y el motor (todos los
+/// `servidor-app`), la instala y la app vuelve a abrirse; el servidor nuevo arranca IB Gateway y el motor solo
+/// (S39, «este ordenador es el bot»). Cualquier fallo (sin red, sin Release, firma mala) solo se anota en el
+/// registro: la app sigue como está y lo reintenta en la próxima vuelta.
+async fn comprobar_e_instalar(app: &tauri::AppHandle) {
+    let actualizador = match app.updater() {
+        Ok(a) => a,
+        Err(e) => return eprintln!("AI Trader: actualizador no disponible: {e}"),
+    };
+    let nueva = match actualizador.check().await {
+        Ok(Some(n)) => n,
+        Ok(None) => return,
+        Err(e) => {
+            return eprintln!("AI Trader: no se ha podido comprobar si hay versión nueva: {e}")
+        }
+    };
+    eprintln!("AI Trader: versión nueva {}; descargando", nueva.version);
+    let bytes = match nueva.download(|_, _| {}, || {}).await {
+        Ok(b) => b,
+        Err(e) => return eprintln!("AI Trader: fallo al descargar la actualización: {e}"),
+    };
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title("AI Trader se está actualizando")
+            .body(format!(
+                "Instalando la versión {}. El motor se para un momento y vuelve a arrancar solo.",
+                nueva.version
+            ))
+            .show();
+    }
+    // El instalador no puede sustituir archivos mientras el servidor o el motor los tienen abiertos.
+    parar_servidor(app);
+    cerrar_servidor_huerfano();
+    if let Err(e) = nueva.install(bytes) {
+        eprintln!("AI Trader: fallo al instalar la actualización: {e}");
+        arrancar_servidor(app); // no se ha instalado: vuelve a dejar el bot como estaba
+        return;
+    }
+    app.restart();
 }
 
 /// S41: manda un aviso a la interfaz (que sigue viva aunque la ventana esté escondida).
