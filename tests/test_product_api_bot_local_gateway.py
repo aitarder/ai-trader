@@ -176,3 +176,14 @@ def test_estado_da_enlace_pasos_y_aviso_2fa(tmp_path: Path, monkeypatch: pytest.
 def test_script_incompatible_se_explica() -> None:
     with pytest.raises(gl.GatewayError, match="script de arranque"):
         gl.patch_start_script("echo hola\n", version="1037", ibc_dir=Path("x"), tws_path="y", ini=Path("z.ini"))
+
+
+def test_no_lanza_otro_gateway_si_el_puerto_ya_responde(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_gateway(monkeypatch)
+    popen = FakePopen([None])
+    mgr, _, _ = manager(tmp_path, secrets={"IBKR_USUARIO": "u", "IBKR_PASSWORD": "p"}, popen=popen)
+    mgr.configure()
+    mgr._port_open = lambda _h, _p: True
+    estado = mgr.start()
+    assert not popen.calls
+    assert estado["estado"] == "conectado"

@@ -114,7 +114,10 @@ export function App() {
   const [asistente, setAsistente] = useState(false);
   const conexiones = useResource<EstadoConexiones>(settings.demo ? null : "/conexiones/estado");
   useEffect(() => {
-    if (conexiones.data && !conexiones.data.completo && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
+    // Solo si falta lo imprescindible (dónde va el bot o IBKR). La clave de Claude es opcional: se pone en Ajustes
+    // y no debe reabrir el asistente entero tras cada actualización.
+    const faltaBase = conexiones.data?.faltan.some((f) => f !== "ia") ?? false;
+    if (conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
       setAsistente(true);
     }
   }, [conexiones.data]);
