@@ -861,7 +861,11 @@ def main(
             calendar = UsMarketCalendar()
             scanner = (scanner_factory or _load_scanner)(client)
             realtime = RealtimeUniverse(
-                config.realtime, [(a.instrument, a.source) for a in config.assets], scanner, calendar=calendar
+                config.realtime,
+                [(a.instrument, a.source) for a in config.assets],
+                scanner,
+                calendar=calendar,
+                ignore=settings.ignore_symbols,
             )
             config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock())
             check_store_timeframes(config.assets, store, store_path)

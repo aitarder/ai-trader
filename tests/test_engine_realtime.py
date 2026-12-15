@@ -127,6 +127,18 @@ def test_sin_repetidos_si_el_escaner_trae_un_fijo() -> None:
     assert [a.why for a in plan.assets] == ["universo fijo"]
 
 
+def test_el_escaner_no_mete_simbolos_ajenos_ibkr_ignorar(tmp_path: Path) -> None:
+    """NVDA en IBKR_IGNORAR: el broker no lo admitiría y el universo del día entero se rechazaría."""
+    picks = [FakePick(stock("NVDA")), FakePick(stock("AAPL"))]
+    plan = plan_lines(fixed=[], held=[], picks=picks, max_lines=10, scanner_source="x", ignore=frozenset({"NVDA"}))
+    assert [a.instrument.symbol for a in plan.assets] == ["AAPL"]
+    assert plan.left_out == ("NVDA (escáner): ajeno al sistema (IBKR_IGNORAR)",)
+    rt = RealtimeUniverse(
+        RealtimeConfig(enabled=True, record_path=tmp_path / "u.json"), [], FakeScanner(picks), ignore=["nvda"]
+    )
+    assert [i.symbol for i in rt.assets(datetime(2026, 3, 9, 14, tzinfo=UTC), []).instruments] == ["AAPL"]
+
+
 # --- universo del día
 
 
