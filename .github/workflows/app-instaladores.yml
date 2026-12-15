@@ -252,7 +252,13 @@ jobs:
           base = "app/src-tauri/"
           cfg = json.load(open(base + "tauri.sidecar.conf.json"))
           pubkey = json.load(open(base + "tauri.conf.json")).get("plugins", {}).get("updater", {}).get("pubkey", "").strip()
-          clave = os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").strip()
+          # La clave es base64 de una línea: un salto de línea pegado con el secreto rompe la firma
+          # ("Invalid symbol 10"). Se limpia aquí y se pasa ya limpia al build por GITHUB_ENV (enmascarada).
+          clave = "".join(os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").split())
+          if clave:
+              print("::add-mask::" + clave)
+              with open(os.environ["GITHUB_ENV"], "a") as entorno:
+                  entorno.write("TAURI_SIGNING_PRIVATE_KEY=" + clave + "\n")
           firmar = bool(clave and pubkey)
           if firmar:
               extra = json.load(open(base + "tauri.updater.conf.json"))
@@ -272,7 +278,7 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # TAURI_SIGNING_PRIVATE_KEY llega limpia por GITHUB_ENV (paso "cfg"); no se repite aquí para no pisarla.
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
