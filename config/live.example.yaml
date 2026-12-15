@@ -73,7 +73,7 @@ live_analysis:
   news_max_age_minutes: 30    # ignora noticias más viejas que esto
   cooldown_minutes: 30        # tras un disparo, ese activo no vuelve a disparar en este tiempo
 
-# Bloque S36: lo profesional conectado al motor en vivo. Todo APAGADO por defecto (apagado, el motor es el de S34).
+# Bloque S36: lo profesional conectado al motor en vivo. APAGADO por defecto salvo calendar (encendido desde S43).
 #  - calendar: antes de ABRIR una posición se consulta el calendario de C29 (events.live.EventCalendar): sin entradas
 #    nuevas desde unas horas antes de un evento macro o de resultados (motivo en el diario) y, ese día, menos riesgo por
 #    operación. No toca las salidas ni los stops. Los eventos macro se escriben a mano en config/events (live_v1).
@@ -83,7 +83,7 @@ live_analysis:
 #  - briefings: informe antes de la apertura y tras el cierre (Claude si hay clave; si no, texto plano), guardado en
 #    engine_state/informes/ (ultimo_apertura.txt, ultimo_cierre.txt) y apuntado en el diario. Solo explica.
 live_pro:
-  calendar: false
+  calendar: true              # decisión #45 (15 dic): ENCENDIDO por defecto (S43). Las fechas macro están en config/events
   news: false
   briefings: false
   market_wide_symbols: []     # p. ej. [SPY, QQQ]: activos que dispara una noticia macro/geopolítica sin tickers

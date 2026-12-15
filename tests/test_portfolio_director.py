@@ -62,7 +62,7 @@ def test_example_config_loads_and_validates() -> None:
         CorrelationGroup(frozenset({"trend_v1", "momentum_v1", "tsmom_v1", "breakout_v1", "squeeze_v1"}), 0.5),
         CorrelationGroup(frozenset({"mean_reversion_v1", "panic_rebound_v1"}), 0.4),
     )
-    assert (p.atr_period, p.atr_multiple, p.stop_min, p.stop_max) == (14, 2.0, 0.005, 0.30)
+    assert (p.atr_period, p.atr_multiple, p.stop_min, p.stop_max) == (14, 3.0, 0.025, 0.30)
     assert p.max_bar_age_days == 5
     assert p.max_exposure == 0.20  # el max_exposure_per_asset de config/risk_limits
 
@@ -360,7 +360,9 @@ def test_costs_are_evaluated_at_the_size_actually_proposed() -> None:
     """
     closes = geometric(100.0, 0.001, 300)  # +2,02 % en 20 velas, sin azar
     reader = bars_for(closes)
-    p = params(full_probability=0.75, min_risk=0.0)  # escala lineal desde 0
+    p = params(
+        full_probability=0.75, min_risk=0.0, stop={"atr_multiple": 2.0, "min_distance": 0.005}
+    )  # escala lineal desde 0
     stop = stop_distance(reader.latest(AAA, as_of=NOW, count=300), period=14, multiple=2.0, minimum=0.005, maximum=0.3)
     full_notional = min(10_000 * p.base_risk / stop, 10_000)
     costs = FixedFeeCosts(0.0075 * full_notional)
