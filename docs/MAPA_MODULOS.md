@@ -47,7 +47,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
-| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py` |
+| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
 | Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
