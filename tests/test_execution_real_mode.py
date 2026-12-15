@@ -22,7 +22,7 @@ from portfolio.market_context import SuggestedStopConfig, suggested_stop_distanc
 from tests.helpers_execution import SPY
 
 NOW = datetime(2026, 12, 14, 15, 0, tzinfo=UTC)
-ON = RealModeConfig(enabled=True, account="U1234567", approved_strategies=("trend_v1",))
+ON = RealModeConfig(enabled=True, account="U1234567", approved_strategies=("trend_v1",), require_ready=False)
 
 
 def mode(tmp: Path, cfg: RealModeConfig = ON) -> RealMode:

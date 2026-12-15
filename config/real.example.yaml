@@ -10,10 +10,27 @@ enabled: false
 confirmers: [carlos, sebas]     # los dos usuarios del modo equipo que deben confirmar
 confirmation_hours: 24          # las dos confirmaciones deben ser de las últimas 24 h
 account: ""                     # cuenta REAL de IBKR (empieza por U); vacío = no arranca
-start_capital: 1000             # capital asignado al empezar (los tamaños se calculan sobre esto)
+# Plan de S44 (docs/PLAN_DINERO_REAL.md): arranque con ~15 % del capital previsto (aquí 5000 → 750), tramos mensuales
+# (+25 % si se cumplen los criterios, -50 % o parada si se rompen) y pérdida máxima = 10 % del capital real inicial.
+start_capital: 750              # capital asignado al empezar (los tamaños se calculan sobre esto)
 capital_cap: 5000               # tope: nunca se asigna más
-scale_step: 500                 # sube (o baja) un escalón por periodo con resultado neto positivo (o negativo)
-scale_every_days: 14
-max_loss: 500                   # pérdida neta acumulada en real que APAGA el modo (hay que volver a confirmar)
+scale_step: 190                 # ≈ +25 % del inicial por tramo bueno (y baja un escalón en un tramo malo)
+scale_every_days: 30            # tramos mensuales
+max_loss: 75                    # = 10 % del capital real inicial: pérdida neta acumulada que APAGA el modo (parar y revisar)
 approved_strategies: []         # solo estas operan en real (las que aprobaron validación y paper); vacía = ninguna
+require_ready: true             # S44: no se abre si tools.listo_para_real no da todo ✓ (salvo anulación de los dos, registrada)
 state_dir: engine_state/real    # estado, libro y diario del real, separados del paper
+
+# Criterios de «listo para real» (tools/listo_para_real.py). Todos deben dar ✓. Fuentes y razones en docs/PLAN_DINERO_REAL.md.
+plan:
+  criteria:
+    min_days: 90                # mínimo ~3 meses en paper
+    min_trades: 100             # y al menos 100 operaciones cerradas
+    min_psr: 0.95               # PSR (Sharpe probabilístico) frente a Sharpe 0 >= 0,95 (equivale a cumplir el MinTRL)
+    min_profit_factor: 1.2      # factor de beneficio neto de costes
+    max_dd_ratio: 1.5           # caída máxima en paper <= 1,5 x la del backtest
+    max_cost_ratio: 1.25        # costes reales <= 1,25 x los previstos
+    quiet_days: 28              # sin incidentes graves en las últimas 4 semanas
+  scale_up: 0.25                # +25 % del capital real si se mantienen los criterios en el tramo
+  scale_down: 0.50              # -50 % (o parada) si se rompen
+  kelly_fraction_max: 0.25      # tamaño: como mucho 1/4 de Kelly
