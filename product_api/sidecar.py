@@ -159,6 +159,7 @@ def _default_serve(port: int) -> None:
     app = create_app()
     hub = app.state.bot_local
     _active_hub = hub
+    app.state.notifier.start()  # avisos al móvil (ntfy): el bucle no hace nada mientras no haya tema
     try:
         hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
         start_team_panel(app, hub, port)

@@ -149,13 +149,7 @@ class ApiSettings:
         engine = load_config("engine")
         journal = Path(str(engine.get("journal_path") or "engine_state/journal.jsonl"))
         state = Path(str(engine.get("state_path") or "engine_state/engine_state.json")).parent
-        env = read_dotenv(root / ".env")
-        # S40: API_TOKEN y NTFY_TEMA también pueden venir del llavero (puestos desde la app); el .env manda
-        for name in ("API_TOKEN", "NTFY_TEMA"):
-            if not env.get(name):
-                stored = conexiones.ConexionesService(project_root()).stored(name)
-                if stored:
-                    env[name] = stored
+        env = _env_with_keychain(root)
         token = env.get("API_TOKEN") or None
         team = equipo.merge_users(
             equipo.parse_team_users(env.get("TEAM_USERS")), equipo.users_from_config(_team_config(), env)
@@ -172,6 +166,32 @@ class ApiSettings:
             web_dir=web if (web / "index.html").exists() else None,
             ntfy=notificaciones.NtfyConfig.from_env(env),
         )
+
+
+def _env_with_keychain(root: Path = ROOT) -> dict[str, str]:
+    """El ``.env``; ``API_TOKEN`` y ``NTFY_TEMA`` también pueden venir del llavero (S40: puestos desde la app)."""
+    env = dict(read_dotenv(root / ".env"))
+    for name in ("API_TOKEN", "NTFY_TEMA"):
+        if not env.get(name):
+            stored = conexiones.ConexionesService(project_root()).stored(name)
+            if stored:
+                env[name] = stored
+    return env
+
+
+def _bot_health(hub: bot_local_routes.BotLocalHub) -> dict[str, dict[str, Any]]:
+    """Estado del motor e IB Gateway, solo con «este ordenador es el bot» activo (si no, no hay nada que vigilar)."""
+    if not hub.service.config.activo:
+        return {}
+    out: dict[str, dict[str, Any]] = {"motor": hub.service.motor.status()}
+    if hub.gateway.supervisor.running:
+        out["gateway"] = hub.gateway.supervisor.status()
+    return out
+
+
+def _ntfy_now() -> notificaciones.NtfyConfig:
+    """La configuración de ntfy tal como está ahora (el tema puede ponerse desde la app sin reiniciar)."""
+    return notificaciones.NtfyConfig.from_env(_env_with_keychain())
 
 
 def _version() -> str:
@@ -527,6 +547,7 @@ def create_app(
     config_bot_service: config_bot.ConfigBotService | None = None,
     bot_local_hub: bot_local_routes.BotLocalHub | None = None,
 ) -> FastAPI:
+    own_settings = settings is None  # cargada aquí = la de verdad: el tema de ntfy se relee en cada vuelta
     settings = settings or ApiSettings.load()
     runner = runner or BacktestRunner(settings.runs_dir)
     inbox = CommandInbox(settings.inbox_path)
@@ -798,6 +819,7 @@ def create_app(
         lambda: _journal_entries(settings),
         settings.state_dir / "notificaciones.json",
         allowed=config_bot_service.avisos_permitidos,
+        config_source=_ntfy_now if own_settings else None,
     )
     notificaciones.add_routes(app, deps, notifier)
     app.state.notifier = notifier  # python -m product_api lo arranca en segundo plano
@@ -810,6 +832,7 @@ def create_app(
     # S39: el bot dentro de la app (motor vigilado, IB Gateway con IBC, Tailscale, importar). No arranca nada solo.
     hub = bot_local_hub or bot_local_routes.BotLocalHub(project_root(), conexiones_service)
     app.state.bot_local = hub
+    notifier.health = lambda: _bot_health(hub)  # avisos urgentes: motor parado, IBKR sin responder...
     bot_local_routes.add_routes(app, hub, deps, note)
 
     def _restart_engine_if_running() -> bool:  # S40 + S39: aplicar la configuración reiniciando el motor si corre

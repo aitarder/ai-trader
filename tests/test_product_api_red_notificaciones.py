@@ -146,3 +146,106 @@ def test_config_ntfy_apagada_por_defecto_y_validada() -> None:
         nt.NtfyConfig.from_env({"NTFY_TEMA": "ai-trader-xyz-2026", "NTFY_SERVIDOR": "http://inseguro"})
     off = nt.Notifier(nt.NtfyConfig(), lambda: entries(), Path("/nonexistent/x.json"), lambda c, m: None)
     assert off.run_once() == 0
+
+
+# --- salud del bot y horas de silencio --------------------------------------------------------------------------
+
+from datetime import UTC, datetime, time  # noqa: E402
+
+CFG_ON = nt.NtfyConfig(topic="ai-trader-test-123456")
+
+
+def _notifier(tmp_path: Path, health: dict[str, Any], now: list[datetime], cfg: nt.NtfyConfig = CFG_ON) -> Any:
+    sent: list[nt.Message] = []
+    n = nt.Notifier(
+        cfg,
+        lambda: [],
+        tmp_path / "cursor.json",
+        send=lambda _c, m: sent.append(m),
+        health=lambda: health,
+        clock=lambda: now[0],
+    )
+    return n, sent
+
+
+def test_salud_avisa_motor_parado_una_vez_y_cuando_vuelve(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 15, 18, 0, tzinfo=UTC)]
+    health: dict[str, Any] = {
+        "motor": {
+            "estado": "necesita_persona",
+            "desde": "2026-12-15T17:59:00+00:00",
+            "detalle": "El motor se ha parado (código 4)",
+            "lanzamientos": 1,
+        }
+    }
+    n, sent = _notifier(tmp_path, health, now)
+    assert n.run_once() == 1
+    assert sent[0].priority == "urgent" and "parado" in sent[0].title
+    assert n.run_once() == 0  # el mismo problema no se repite
+    health["motor"] = {"estado": "en_marcha", "desde": "2026-12-15T18:05:00+00:00", "lanzamientos": 2}
+    assert n.run_once() == 1 and "vuelve" in sent[-1].title
+    assert n.run_once() == 0
+
+
+def test_salud_espera_larga_a_ibkr_y_relanzamientos(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 15, 18, 5, tzinfo=UTC)]
+    health: dict[str, Any] = {
+        "motor": {
+            "estado": "esperando",
+            "desde": "2026-12-15T18:00:00+00:00",
+            "detalle": "Esperando a IB Gateway",
+            "lanzamientos": 0,
+        }
+    }
+    n, sent = _notifier(tmp_path, health, now)
+    assert n.run_once() == 0  # 5 minutos: aún no
+    now[0] = datetime(2026, 12, 15, 18, 11, tzinfo=UTC)
+    assert n.run_once() == 1 and "sin poder arrancar" in sent[-1].title
+    health["gateway"] = {"estado": "relanzando", "desde": "2026-12-15T18:10:00+00:00", "lanzamientos": 3}
+    assert n.run_once() == 1 and sent[-1].title.startswith("IB Gateway")
+
+
+def test_silencio_en_clase_guarda_y_manda_un_resumen_al_acabar(tmp_path: Path) -> None:
+    cfg = nt.NtfyConfig.from_env({"NTFY_TEMA": "ai-trader-test-123456", "NTFY_SILENCIO": "08:00-14:30"})
+    assert cfg.quiet == (time(8, 0), time(14, 30)) and cfg.zone == "Atlantic/Canary"
+    # martes 15-12-2026, 10:00 en Canarias (UTC+0 en invierno)
+    now = [datetime(2026, 12, 15, 10, 0, tzinfo=UTC)]
+    health: dict[str, Any] = {
+        "motor": {"estado": "necesita_persona", "desde": "2026-12-15T09:59:00+00:00", "detalle": "x", "lanzamientos": 1}
+    }
+    n, sent = _notifier(tmp_path, health, now, cfg)
+    assert n.run_once() == 0 and sent == []
+    health["motor"] = {"estado": "en_marcha", "desde": "2026-12-15T10:30:00+00:00", "lanzamientos": 2}
+    assert n.run_once() == 0 and sent == []
+    now[0] = datetime(2026, 12, 15, 14, 31, tzinfo=UTC)
+    assert n.run_once() == 1
+    assert "mientras estabas en clase" in sent[0].title and sent[0].priority == "high"
+    assert "parado" in sent[0].body and "vuelve" in sent[0].body
+    assert n.run_once() == 0
+    # el fin de semana no hay silencio
+    assert not cfg.is_quiet(datetime(2026, 12, 19, 10, 0, tzinfo=UTC))
+
+
+def test_silencio_mal_escrito() -> None:
+    with pytest.raises(ValueError):
+        nt.NtfyConfig.from_env({"NTFY_TEMA": "ai-trader-test-123456", "NTFY_SILENCIO": "14:30-08:00"})
+    with pytest.raises(ValueError):
+        nt.NtfyConfig.from_env({"NTFY_TEMA": "ai-trader-test-123456", "NTFY_SILENCIO": "clase"})
+
+
+def test_tema_puesto_despues_empieza_sin_mandar_el_historial(tmp_path: Path) -> None:
+    cfgs = [nt.NtfyConfig()]
+    entries = [{"tipo": "note", "at": "2026-12-15T10:00:00+00:00", "mensaje": "error viejo"}]
+    sent: list[nt.Message] = []
+    n = nt.Notifier(
+        nt.NtfyConfig(),
+        lambda: entries,
+        tmp_path / "c.json",
+        send=lambda _c, m: sent.append(m),
+        config_source=lambda: cfgs[0],
+    )
+    assert n.run_once() == 0
+    cfgs[0] = CFG_ON
+    assert n.run_once() == 0 and sent == []
+    entries.append({"tipo": "note", "at": "2026-12-15T11:00:00+00:00", "mensaje": "error nuevo"})
+    assert n.run_once() == 1 and "nuevo" in sent[0].body
