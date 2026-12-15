@@ -257,6 +257,11 @@ jobs:
           if firmar:
               extra = json.load(open(base + "tauri.updater.conf.json"))
               cfg.setdefault("bundle", {}).update(extra["bundle"])
+              # La clave pegada a mano en GitHub puede llevar saltos de línea o espacios (pasó al pegarla desde el
+              # Bloc de notas: «Invalid symbol 10»). Es base64 en una línea: se quitan y se pasa limpia al build.
+              limpia = "".join(clave.split())
+              with open(os.environ["GITHUB_ENV"], "a") as entorno:
+                  entorno.write("TAURI_SIGNING_PRIVATE_KEY=" + limpia + "\n")
           else:
               faltan = []
               if not clave:
@@ -272,7 +277,6 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
