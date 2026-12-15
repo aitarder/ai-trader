@@ -231,7 +231,8 @@ def test_el_presupuesto_diario_no_se_gasta_con_propuestas_descartadas(alcista: S
     podía entrar). Ahora el contador del director es el de entradas que de verdad salieron."""
     for sim in (alcista, bajista):
         director: Any = sim.session.engine.director
-        last_day = sim.entries()[-1].decided_at.astimezone(UTC).date()
+        # el día del contador del director (puede ser posterior a la última entrada si ese día se descartó alguna)
+        last_day = director._entries_day or sim.entries()[-1].decided_at.astimezone(UTC).date()
         real = sum(1 for r in sim.entries() if r.decided_at.astimezone(UTC).date() == last_day)
         counted = director._entries_today if director._entries_day == last_day else 0
         assert counted == real
@@ -249,3 +250,27 @@ def test_release_entry_devuelve_el_hueco_del_presupuesto() -> None:
     director.release_entry(instrument, now)
     director.release_entry(instrument, now)  # nunca baja de 0
     assert director._entries_today == 0
+
+
+def test_el_riesgo_medio_por_operacion_se_acerca_al_1_2_por_ciento(alcista: Simulacro, bajista: Simulacro) -> None:
+    """S43 (decisión #45): con stops anchos (3×ATR, mínimo 2,5 %) y tope de ETF del 60 %, el riesgo real por operación
+    ya no lo recorta el tope de exposición (antes 0,2-0,5 % de media). El límite que queda es el riesgo que propone el
+    director (1-2 % según la confianza, a la mitad los días de datos macro) menos los costes: media ~0,7-0,9 %."""
+    risks = [r.risk_pct for sim in (alcista, bajista) for r in sim.rounds() if r.risk_pct is not None]
+    assert len(risks) >= 10
+    assert 0.006 <= sum(risks) / len(risks) <= 0.02
+    assert max(risks) <= 0.02 + 1e-9  # nunca más del 2 % (decisión #35)
+
+
+def test_el_peor_gap_de_un_etf_no_pasa_del_3_por_ciento_del_capital(alcista: Simulacro, bajista: Simulacro) -> None:
+    """S43: un -5 % de golpe (sin dar tiempo al stop) en una posición cuesta como mucho ~3 % del capital."""
+    from core.config import load_config
+    from risk.limits import RiskLimits
+
+    limits = RiskLimits.from_dict(load_config("risk_limits"))
+    assert limits.max_gross_exposure <= 1.0  # sin apalancamiento
+    assert limits.exposure_cap("etf") * 0.05 <= 0.03 + 1e-9
+    assert limits.exposure_cap("stock") <= 0.25
+    for sim in (alcista, bajista):
+        for fill in sim.journal.fills:
+            assert abs(fill.quantity) * fill.price / sim.capital * 0.05 <= 0.0305

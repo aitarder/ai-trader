@@ -15,8 +15,10 @@ max_trades_per_day: 8           # TECHO FIJO de entradas nuevas por día (decisi
 max_exposure_per_asset: 0.20    # valor de una posición / capital asignado. Con 2 % de riesgo este tope manda cuando el stop es < 10 %:
                                 # el riesgo real es entonces 20 % × stop (p. ej. stop 4 % → 0,8 %). Ajustarlo es decisión de Carlos
 max_exposure_by_class:          # PROPUESTA (14 dic, pendiente de Carlos): tope por clase; las que falten usan max_exposure_per_asset
-  etf: 0.35                     # ETF amplios (SPY, QQQ, TLT, GLD...): con 20 % el tope recortaba 48 de 51 entradas
-  index: 0.35
+  etf: 0.60                     # decisión #45 (15 dic): ETF amplios y líquidos. Con 0,35 el riesgo real era 0,2-0,5 % en vez de 1-2 %.
+                                # Peor gap simulado (-5 % de golpe en un ETF): 0,60 × 5 % = 3 % del capital, justo el límite que nos
+                                # hemos puesto. NO subir más sin pensar en el gap. Acciones sueltas: siguen en max_exposure_per_asset (0,20)
+  index: 0.60
 drawdown_scaling:               # PROPUESTA (14 dic, pendiente de Carlos): bajar el riesgo en rachas malas (no cierra nada)
   - {at: 0.05, scale: 0.5}      # drawdown >= 5 %: las entradas nuevas arriesgan la mitad
   - {at: 0.075, scale: 0.25}    # drawdown >= 7,5 %: un cuarto. El kill-switch sigue siendo solo manual (#39)

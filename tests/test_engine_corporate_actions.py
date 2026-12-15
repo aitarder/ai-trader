@@ -80,7 +80,8 @@ def backtest(bars: list[Bar], source: MemoryCorporateActions | None = None) -> B
         actions=source,
         # Sin salida por tiempo (S9): este escenario mide los splits con posiciones abiertas; cerrar antes por tiempo
         # deja DDD fuera antes de su contrasplit y la compra posterior se redondea distinto (no es lo que se prueba).
-        director_params=replace(load_params(), time_exit_enabled=False),
+        # S43: se fijan los valores de stop anteriores (2×ATR, mínimo 0,5 %) para que el escenario de splits siga igual
+        director_params=replace(load_params(), time_exit_enabled=False, atr_multiple=2.0, stop_min=0.005),
     )
 
 

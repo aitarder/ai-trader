@@ -33,9 +33,10 @@ actualizan** con el ZIP, así que esconden las novedades. Mira qué tienes en `C
 - **Si hay copias** (p. ej. `live.yaml`, `risk_limits.yaml`, `portfolio.yaml`): renómbralas a `*.yaml.viejo` y
   copia otra vez solo lo que cambiaste a propósito (cuenta, capital, activos) sobre una copia del `.example`.
   Lo nuevo de esta versión que debe llegarte:
-  - `risk_limits`: `max_exposure_by_class` (ETF e índices 35 %), `drawdown_scaling`, `reentry_cooldown_hours: 72`,
+  - `risk_limits`: `max_exposure_by_class` (ETF e índices **60 %**, decisión #45), `drawdown_scaling`, `reentry_cooldown_hours: 72`,
     `kill_switch_auto: false`.
-  - `live`: sección `realtime` (motor en tiempo real; viene **apagado**, `enabled: false`).
+  - `portfolio`: `stop.atr_multiple: 3.0` y `stop.min_distance: 0.025` (decisión #45, S43).
+  - `live`: `live_pro.calendar: true` (calendario macro encendido, S43) y sección `realtime` (motor en tiempo real; viene **apagado**, `enabled: false`).
   - `ml`: `min_trades: 30`. `execution`: salidas parciales encendidas.
 - **`config/real.yaml` no lo crees.** Sin él, el dinero real está bloqueado.
 

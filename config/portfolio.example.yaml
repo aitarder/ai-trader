@@ -69,8 +69,9 @@ monte_carlo:
 
 stop:
   atr_period: 14
-  atr_multiple: 2.0      # stop_distance = atr_multiple × ATR / precio
-  min_distance: 0.005    # 0,5 %
+  atr_multiple: 3.0      # decisión #45: stop más ancho (antes 2.0); con 2×ATR en velas de 1 h el stop era 0,7-1,5 %, puro ruido
+                         # stop_distance = atr_multiple × ATR / precio
+  min_distance: 0.025    # decisión #45: suelo del stop 2,5 % (antes 0,5 %): un stop menor que el ruido normal de un ETF solo regala comisiones
   max_distance: 0.30     # 30 %
   # Tipo de stop por operación (decisión #29). El director lo elige al abrir y lo anota en el motivo del diario.
   #   mode: auto     → regla de abajo; fixed → todo stop fijo; trailing → todo trailing (para que validación compare).
