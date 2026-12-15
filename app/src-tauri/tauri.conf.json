@@ -35,7 +35,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVFRUFGREMyMUM2RTY5MDIKUldRQ2FXNGN3djNxWHFldEZ6S3JLM244bWsvTTA5VXVBQks2ZVByb1lrNTZOajk5dWJ6bXVUcXYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU1NUEyMDgyRDg2Nzk0QjcKUldTM2xHZllnaUJhNVIwWnhpWjBjczhxKzJUVm5ndTRyUHZRQjNXeDZhVzg2d0JMTGtya0dKTnMK",
       "endpoints": ["https://github.com/aitarder/ai-trader/releases/download/app-ultima/latest.json"],
       "windows": { "installMode": "passive" }
     }
