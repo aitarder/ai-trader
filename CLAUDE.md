@@ -14,6 +14,11 @@ La app se actualiza sola (cierra servidor y motor, instala y vuelve a arrancar e
 mayor en `app-ultima`. Si tu cambio debe llegar a la Surface, **sube la versión** (`app/package.json`,
 `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`) en el mismo PR. Detalle: `docs/INSTALAR.md`.
 
+## Palabra clave «despegue-2»
+
+Si tu humano escribe **despegue-2**, sigue **`docs/DESPEGUE_2.md`**: poner al día el bot de la Surface con las
+decisiones del 15 dic (más riesgo real, calendario, plan de dinero real, avisos) y comprobar que opera.
+
 ## Si te reportan un error: ve directo al módulo
 
 Antes de explorar el repo o releer la conversación, abre **`docs/MAPA_MODULOS.md`**: por síntoma te dice qué
