@@ -116,6 +116,12 @@ class IbkrHistorySource:
             self._client = IbAsyncHistoryClient()
         return self._client
 
+    def close(self) -> None:
+        """Suelta la conexión con IBKR: el ``clientId`` de datos es uno solo y otra fuente no podría usarlo (326)."""
+        disconnect = getattr(self._client, "disconnect", None)
+        if callable(disconnect):
+            disconnect()
+
     def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
         client = self._get_client()
         session = self._sessions.close_for(instrument)

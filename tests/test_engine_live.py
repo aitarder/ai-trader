@@ -146,6 +146,34 @@ def test_refresh_descarga_historia_la_primera_vez_y_luego_solo_lo_reciente(tmp_p
     assert source.calls[-1][0] == now - timedelta(days=10)
 
 
+def test_refresh_usa_una_sola_fuente_por_tipo_y_la_cierra(tmp_path: Path) -> None:
+    """Una fuente de IBKR por activo abría varias conexiones con el mismo clientId: «Error 326» en la Surface."""
+    made: list[FakeSource] = []
+    closed: list[FakeSource] = []
+
+    class Closable(FakeSource):
+        def close(self) -> None:
+            closed.append(self)
+
+    def factory(spec: str, cfg: DataConfig) -> FakeSource:
+        made.append(Closable())
+        return made[-1]
+
+    qqq = Instrument("QQQ", AssetClass.ETF)
+    assets = [LiveAsset(SPY, "ibkr:1h"), LiveAsset(qqq, "ibkr:1h")]
+    now = day(400) + timedelta(hours=3)
+    notes = refresh_bars(
+        assets,
+        BarStore(MemoryBackend()),
+        load_data_config(),
+        now,
+        refresh_days=10,
+        history_start=START,
+        source_factory=factory,
+    )
+    assert notes == [] and len(made) == 1 and closed == made
+
+
 def test_velas_retocadas_por_el_proveedor_un_solo_aviso_y_solo_si_hay_nuevas() -> None:
     backend = MemoryBackend()
     store = BarStore(backend)

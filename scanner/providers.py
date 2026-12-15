@@ -23,6 +23,17 @@ from scanner.model import Candidate, ScannerConfig
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
 
 
+def scan_location(instrument: str, location: str) -> str:
+    """Ubicación válida para el tipo de escaneo: los ETF de IBKR van en ``ETF.EQ.US.MAJOR``, no en ``STK.US.MAJOR``.
+
+    Con la misma ubicación para los dos, IBKR respondía «Market Scanner is not configured for one of the chosen
+    locations» y el escáner entero caía a la lista de respaldo.
+    """
+    if instrument.startswith("ETF.") and location.startswith("STK."):
+        return instrument + location.removeprefix("STK.US")
+    return location
+
+
 class ConfigSymbols:
     """Respaldo: la lista amplia de ``scanner.fallback`` (acciones y ETF de EE. UU.)."""
 
@@ -57,17 +68,23 @@ class IbkrScannerSymbols:
         except Exception as exc:  # noqa: BLE001 - cualquier fallo de conexión = fuente no disponible
             raise DataSourceUnavailableError(f"IBKR no responde en {self._host}:{self._port}: {exc}") from exc
         found: dict[str, Instrument] = {}
+        errors: list[str] = []
         try:
             for kind in self._config.ibkr_instruments:
                 for code in self._config.ibkr_scan_codes:
                     sub = lib.ScannerSubscription(
                         instrument=kind,
-                        locationCode=self._config.ibkr_location,
+                        locationCode=scan_location(kind, self._config.ibkr_location),
                         scanCode=code,
                         numberOfRows=self._config.ibkr_rows,
                         abovePrice=self._config.min_price,
                     )
-                    for row in ib.reqScannerData(sub):
+                    try:
+                        rows = ib.reqScannerData(sub)
+                    except Exception as exc:  # noqa: BLE001 - un escaneo que falla no tumba los demás
+                        errors.append(f"{kind}/{code}: {exc}")
+                        continue
+                    for row in rows:
                         contract = row.contractDetails.contract
                         symbol = str(contract.symbol).strip().upper()
                         if not symbol or str(contract.currency) != "USD":
@@ -80,7 +97,8 @@ class IbkrScannerSymbols:
         finally:
             ib.disconnect()
         if not found:
-            raise DataSourceUnavailableError("el escáner de IBKR no devolvió nada (¿mercado cerrado o sin permisos?)")
+            detail = f": {errors[0]}" if errors else " (¿mercado cerrado o sin permisos?)"
+            raise DataSourceUnavailableError(f"el escáner de IBKR no devolvió nada{detail}")
         return list(found.values())
 
 
