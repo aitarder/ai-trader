@@ -98,6 +98,7 @@ from product_api import (
     equipo_routes,
     funcional,
     funcional_routes,
+    listo_real,
     notificaciones,
     pantallas,
     red,
@@ -824,6 +825,7 @@ def create_app(
     notificaciones.add_routes(app, deps, notifier)
     app.state.notifier = notifier  # python -m product_api lo arranca en segundo plano
     dinero_real.add_routes(app, deps, equipo_routes.who)  # S33: puerta del dinero real (apagada)
+    listo_real.add_routes(app, deps, equipo_routes.who)  # S44: «¿listo para dinero real?» (solo lectura)
     if conexiones_service is None:  # S26: claves del llavero al entorno (sin pisar lo ya definido)
         conexiones_service = conexiones.ConexionesService(ROOT)
         conexiones_service.load_into_env()

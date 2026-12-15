@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,6 +51,7 @@ class RealModeConfig:
     max_loss: float = 500.0  # pérdida neta acumulada en real que apaga el modo
     approved_strategies: tuple[str, ...] = ()
     account: str = ""  # cuenta real de IBKR (U...); vacío = no arranca
+    require_ready: bool = True  # S44: no abre si tools.listo_para_real no da todo ✓ (salvo anulación de los dos)
     state_dir: Path = field(default=Path("engine_state/real"))
 
     def __post_init__(self) -> None:
@@ -90,6 +91,7 @@ class RealModeConfig:
             max_loss=float(data.get("max_loss", 500.0)),
             approved_strategies=tuple(str(s) for s in data.get("approved_strategies") or ()),
             account=str(data.get("account") or "").strip(),
+            require_ready=bool(data.get("require_ready", True)),
             state_dir=Path(str(data.get("state_dir") or "engine_state/real")),
         )
 
@@ -112,8 +114,14 @@ class Gate:
 class RealMode:
     """Estado del modo real en ``<state_dir>/modo_real.json``. Todas las decisiones son deterministas."""
 
-    def __init__(self, config: RealModeConfig, state_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        config: RealModeConfig,
+        state_dir: Path | None = None,
+        readiness: Callable[[], tuple[bool, str]] | None = None,
+    ) -> None:
         self.config = config
+        self._readiness = readiness  # S44: (¿todo ✓?, motivo); por defecto tools.listo_para_real.check_default
         self.path = (state_dir or config.state_dir) / STATE_FILE
 
     # --- estado en disco
@@ -156,10 +164,47 @@ class RealMode:
         self._save(data)
         return self.gate(now)
 
+    def override_ready(self, user: str, now: datetime, reason: str) -> None:
+        """S44: anulación EXPLÍCITA de «listo para real». Cada uno de los dos la firma con un motivo; caduca igual que
+        la confirmación y queda en el historial. Sin los dos no vale."""
+        who = user.strip().lower()
+        if who not in self.config.confirmers:
+            raise RealModeError(f"{user!r} no puede anular (solo {', '.join(self.config.confirmers)})")
+        if len(reason.strip()) < 10:
+            raise RealModeError("explica el motivo de la anulación (mínimo 10 caracteres)")
+        data = self._load()
+        override = dict(data.get("override") or {})
+        override[who] = now.isoformat()
+        data["override"] = override
+        self._log(data, now, who, f"ANULA «listo para real»: {reason.strip()}")
+        self._save(data)
+
+    def _ready_reason(self, data: dict[str, Any], now: datetime) -> str | None:
+        """Motivo por el que «listo para real» bloquea, o ``None`` si no bloquea (todo ✓ o anulado por los dos)."""
+        if not self.config.require_ready:
+            return None
+        window = timedelta(hours=self.config.confirmation_hours)
+        stamps = {k: v for k, v in (data.get("override") or {}).items() if k in self.config.confirmers}
+        if len(stamps) == len(self.config.confirmers) and all(
+            now - datetime.fromisoformat(str(v)) <= window for v in stamps.values()
+        ):
+            return None
+        try:
+            if self._readiness is not None:
+                ok, why = self._readiness()
+            else:
+                from tools.listo_para_real import check_default
+
+                ok, why = check_default()
+        except Exception as exc:  # noqa: BLE001 - ante dudas, cerrado
+            return f"no se pudo comprobar listo_para_real: {exc}"
+        return None if ok else why
+
     def switch_off(self, user: str, now: datetime, reason: str = "apagado a mano") -> Gate:
         """Cualquiera lo apaga, al instante: se borran las dos confirmaciones."""
         data = self._load()
         data["confirmations"] = {}
+        data["override"] = {}
         data["switched_off"] = f"{reason} ({user}, {now.isoformat(timespec='minutes')})"
         self._log(data, now, user, f"apaga dinero real: {reason}")
         self._save(data)
@@ -187,6 +232,9 @@ class RealMode:
                 reasons.append(f"falta la confirmación de {person}")
             elif now - datetime.fromisoformat(at) > window:
                 reasons.append(f"la confirmación de {person} caducó (más de {self.config.confirmation_hours:g} h)")
+        not_ready = self._ready_reason(data, now)
+        if not_ready:
+            reasons.append(not_ready)
         if net_pnl <= -self.config.max_loss:
             reasons.append(f"pérdida máxima en real alcanzada ({net_pnl:,.2f} ≤ -{self.config.max_loss:,.2f})")
         if data.get("switched_off"):
