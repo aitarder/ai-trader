@@ -380,6 +380,8 @@ class GatewayManager:
         proc = self.supervisor.status()
         open_port = self._port_open("127.0.0.1", GATEWAY_PORT_PAPER)
         step = ("conectado" if open_port else "iniciando") if proc["estado"] == "en_marcha" else proc["estado"]
+        if open_port and proc["estado"] != "en_marcha":
+            step = "conectado"  # abierto fuera de este servidor (p. ej. sigue vivo tras actualizar la app)
         return {
             "instalado": gateway is not None,
             "version": gateway["version"] if gateway else None,
@@ -463,9 +465,13 @@ class GatewayManager:
     # --- arrancar / parar -----------------------------------------------------------------------------------------
 
     def start(self) -> dict[str, Any]:
+        """Arranca Gateway con IBC. Si el puerto paper ya responde (Gateway abierto antes, p. ej. al reiniciar la app
+        tras una actualización), no lanza otro: el segundo no podría entrar y se relanzaría sin fin («relanzando»)."""
         problem = self._ready_to_start()
         if problem:
             raise GatewayError(problem)
+        if not self.supervisor.running and self._port_open("127.0.0.1", GATEWAY_PORT_PAPER):
+            return self.estado()
         self.supervisor.spec.cwd = self.ibc_dir()
         self.supervisor.start()
         return self.estado()
