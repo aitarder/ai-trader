@@ -41,7 +41,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -820,6 +820,13 @@ class Engine:
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
                 self._state.released[instrument] = pending
+                if pending.submitted_at.astimezone(UTC).date() == now.astimezone(UTC).date():
+                    # Nunca se abrió: no debe gastar una de las entradas del día (16-12: tres órdenes rechazadas por
+                    # IBKR agotaban el presupuesto y el motor ya no podía entrar en nada más ese día).
+                    release = getattr(self.director, "release_entry", None)
+                    if callable(release):
+                        release(instrument, now)
+                        message += "; se devuelve su hueco del presupuesto diario"
             self.journal.record_note(Note(now, message, instrument), self.mode)
 
     def _drop_pending_entries(self, now: datetime) -> None:

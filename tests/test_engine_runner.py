@@ -466,6 +466,41 @@ def test_orden_que_el_broker_ya_no_tiene_se_suelta_y_se_vuelve_a_decidir() -> No
     assert len(w.journal.fills) == 1 and AAA in w.engine.stops
 
 
+def test_entrada_rechazada_el_mismo_dia_devuelve_su_hueco_del_presupuesto() -> None:
+    """16-12: las órdenes rechazadas por IBKR gastaban el presupuesto diario y el motor ya no entraba en nada."""
+
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(8)})
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+    released: list[Instrument] = []
+    w.director.release_entry = lambda instrument, now: released.append(instrument)  # type: ignore[attr-defined]
+    w.engine.step(avail(2))
+    broker.pending.clear()  # IBKR la rechaza
+    w.engine.step(avail(2) + timedelta(minutes=30))  # mismo día
+    assert released == [AAA]
+    assert any("se devuelve su hueco" in n.message for n in w.journal.notes)
+
+
+def test_entrada_rechazada_otro_dia_no_toca_el_presupuesto_de_hoy() -> None:
+    class Reporting(FakeSimBroker):
+        def pending_instruments(self) -> frozenset[Instrument]:
+            return frozenset(v.proposal.instrument for v, _ in self.pending)
+
+    w = World({AAA: [100.0] * 8}, {day(i): Direction.LONG for i in range(8)})
+    broker = Reporting(w.reader, FakeCosts(), 10_000.0)
+    w.engine.broker = broker
+    released: list[Instrument] = []
+    w.director.release_entry = lambda instrument, now: released.append(instrument)  # type: ignore[attr-defined]
+    w.engine.step(avail(2))
+    broker.pending.clear()
+    w.engine.step(avail(3))
+    assert released == []
+
+
 def test_los_costes_de_las_ordenes_pendientes_se_guardan() -> None:
     from engine.state import EngineState, PendingOrder
 

@@ -255,18 +255,67 @@ def check_tradable(universe: Sequence[Instrument], settings: IbkrSettings) -> No
         )
 
 
+def pid_alive(pid: int) -> bool:
+    """¿Sigue vivo el proceso ``pid``? Ante la duda, sí (el candado no se roba nunca a un motor vivo).
+
+    En Windows NO se usa ``os.kill(pid, 0)``: allí mataría el proceso. Se pregunta con ``OpenProcess``.
+    """
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":  # pragma: no cover - solo Windows
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return bool(kernel32.GetLastError() == 5)  # acceso denegado: existe
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_owner_pid(text: str) -> int | None:
+    match = re.match(r"pid (\d+)", text)
+    return int(match.group(1)) if match else None
+
+
 @contextmanager
 def process_lock(path: Path, now: datetime) -> Iterator[None]:
-    """Candado de archivo (vale en Mac, Windows y Linux). Si el proceso muere, el archivo queda: bórralo a mano
-    tras comprobar que no hay otro ``engine.live`` corriendo (el mensaje lo explica)."""
+    """Candado de archivo (vale en Mac, Windows y Linux).
+
+    Si el proceso que lo dejó ya no existe (se cerró de golpe, p. ej. al actualizar la app a mitad de un paso), el
+    candado está huérfano y se recupera solo: antes el motor no volvía a arrancar (código 3) hasta borrarlo a mano.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError as exc:
         owner = path.read_text(encoding="utf-8", errors="replace").strip()
-        raise LockedError(
-            f"ya hay un motor en marcha ({owner or 'sin datos'}). Si no es así (se cerró de golpe), borra {path}"
-        ) from exc
+        pid = _lock_owner_pid(owner)
+        if pid is not None and pid != os.getpid() and not pid_alive(pid):
+            print(f"Candado huérfano ({owner}): ese proceso ya no existe, se recupera.", file=sys.stderr)
+            path.unlink(missing_ok=True)
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError as again:  # otro motor lo cogió justo ahora
+                raise LockedError(
+                    f"ya hay un motor en marcha (recién arrancado). Si no es así, borra {path}"
+                ) from again
+        else:
+            raise LockedError(
+                f"ya hay un motor en marcha ({owner or 'sin datos'}). Si no es así (se cerró de golpe), borra {path}"
+            ) from exc
     try:
         os.write(fd, f"pid {os.getpid()} desde {now.isoformat(timespec='seconds')}".encode())
         os.close(fd)
