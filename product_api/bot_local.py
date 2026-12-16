@@ -26,6 +26,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -145,6 +146,17 @@ class SupervisorSpec:
     relaunch_after: float = RELAUNCH_SECONDS
     poll: float = 0.5
     wait_poll: float = 10.0
+    # Vivo pero sin servicio (16-12: IB Gateway se quedó en el inicio de sesión con «Unrecognized Username or
+    # Password» de 8:02 a 11:26 y nadie lo relanzó, porque el proceso seguía vivo). Si ``serving`` dice que no durante
+    # ``stuck_after`` segundos seguidos, se termina el proceso y se relanza como si se hubiera caído. Como mucho
+    # ``max_stuck_restarts`` veces cada 24 h (cada intento fallido de entrar cuenta en IBKR); después, una persona.
+    serving: Callable[[], bool] | None = None
+    stuck_after: float = 600.0
+    stuck_check_every: float = 60.0
+    max_stuck_restarts: int = 3
+
+
+STUCK_WINDOW_SECONDS = 86_400.0  # ventana del tope de relanzamientos por estar sin servicio
 
 
 class Supervisor:
@@ -156,10 +168,15 @@ class Supervisor:
         *,
         popen: Popen = default_popen,
         terminate: Callable[[Any], None] = terminate_tree,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.spec = spec
         self._popen = popen
         self._terminate = terminate
+        self._clock = clock
+        self._stuck_restarts: list[float] = []  # cuándo se relanzó por estar sin servicio (reloj de ``clock``)
+        self._stuck_note: str | None = None  # por qué terminó el último proceso, si lo terminó la vigilancia
+        self._stuck_gave_up = False
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -213,6 +230,7 @@ class Supervisor:
             if self.running:
                 return False
             self._stop.clear()
+            self._stuck_note, self._stuck_gave_up = None, False
             self._set(WAITING, "Arrancando…")
             self._thread = threading.Thread(target=self._loop, name=f"vigilar-{self.spec.name}", daemon=True)
             self._thread.start()
@@ -251,6 +269,23 @@ class Supervisor:
             if self._stop.is_set():
                 return
             self._last_code = code
+            stuck, self._stuck_note = self._stuck_note, None
+            if self._stuck_gave_up:
+                self._stuck_gave_up = False
+                msg = (
+                    f"{self.spec.name} no da servicio tras {len(self._stuck_restarts)} relanzamientos en 24 h "
+                    "(p. ej. no consigue entrar en IBKR): no se relanza más solo, porque cada intento fallido cuenta. "
+                    "Hace falta una persona: mira el registro y pulsa Arrancar."
+                )
+                self._note(msg)
+                self._set(NEEDS_HUMAN, msg)
+                return
+            if stuck is not None:
+                wait = self.spec.relaunch_after
+                self._note(f"{stuck}; se relanza en {wait:g} segundos")
+                self._set(RELAUNCHING, f"{stuck}; se relanza en {wait:g} s.")
+                self._stop.wait(wait)
+                continue
             if code in self.spec.no_relaunch:
                 msg = (
                     f"{self.spec.name} se ha parado (código {code}): hace falta una persona. "
@@ -297,12 +332,50 @@ class Supervisor:
 
     def _watch(self) -> int | None:
         proc = self._proc
+        spec = self.spec
+        down_since: float | None = self._clock()  # recién lanzado: aún no da servicio
+        next_check = self._clock() + spec.stuck_check_every
+        ended = False  # ya se pidió terminarlo por estar sin servicio
         while not self._stop.is_set():
             code = proc.poll()
             if code is not None:
                 return int(code)
-            self._stop.wait(self.spec.poll)
+            if spec.serving is not None and not ended and self._clock() >= next_check:
+                now = self._clock()
+                next_check = now + spec.stuck_check_every
+                if self._safe_serving():
+                    down_since = None
+                elif down_since is None:
+                    down_since = now
+                elif now - down_since >= spec.stuck_after:
+                    self._end_stuck(proc, now)
+                    ended = True
+            self._stop.wait(spec.poll)
         return None
+
+    def _safe_serving(self) -> bool:
+        assert self.spec.serving is not None
+        try:
+            return bool(self.spec.serving())
+        except Exception:  # una comprobación rota no debe matar al proceso: se da por bueno
+            return True
+
+    def _end_stuck(self, proc: Any, now: float) -> None:
+        """Termina un proceso vivo que lleva ``stuck_after`` sin servicio; ``_loop`` decide si se relanza."""
+        spec = self.spec
+        self._stuck_restarts = [t for t in self._stuck_restarts if now - t < STUCK_WINDOW_SECONDS]
+        minutes = spec.stuck_after / 60
+        if len(self._stuck_restarts) >= spec.max_stuck_restarts:
+            self._stuck_gave_up = True
+            self._note(f"{spec.name} lleva {minutes:g} min vivo sin dar servicio y ya no quedan reintentos: se para")
+        else:
+            self._stuck_restarts.append(now)
+            self._stuck_note = (
+                f"{spec.name} llevaba {minutes:g} min vivo sin dar servicio (p. ej. sin entrar en IBKR); "
+                f"reintento {len(self._stuck_restarts)} de {spec.max_stuck_restarts} en 24 h"
+            )
+            self._note(f"{self._stuck_note}: se termina")
+        self._terminate(proc)
 
 
 # --- que no se duerma el equipo -----------------------------------------------------------------------------------
