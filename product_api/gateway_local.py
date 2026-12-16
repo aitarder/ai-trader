@@ -21,6 +21,7 @@ import json
 import re
 import stat
 import sys
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable, Mapping, MutableMapping
@@ -309,6 +310,9 @@ class GatewayManager:
         relaunch_after: float = 60.0,
         poll: float = 0.5,
         installer: Installer | None = None,
+        stuck_after: float = 600.0,
+        stuck_check_every: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         import os
 
@@ -337,9 +341,14 @@ class GatewayManager:
                 no_relaunch=frozenset(),
                 relaunch_after=relaunch_after,
                 poll=poll,
+                # Vivo sin abrir el puerto paper 10 min (atascado en el inicio de sesión): se relanza, máx. 3 al día.
+                serving=lambda: self._port_open("127.0.0.1", GATEWAY_PORT_PAPER),
+                stuck_after=stuck_after,
+                stuck_check_every=stuck_check_every,
             ),
             popen=popen,
             terminate=terminate,
+            clock=clock,
         )
 
     # --- rutas ----------------------------------------------------------------------------------------------------

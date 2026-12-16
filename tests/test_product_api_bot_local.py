@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -228,3 +230,69 @@ def test_sidecar_no_arranca_el_motor_dos_veces(tmp_path: Path) -> None:
         stdin=io.StringIO(""),
     )
     assert started == [tmp_path.resolve()]
+
+
+def _auto_clock(step: float = 100.0) -> Callable[[], float]:
+    """Reloj que avanza solo en cada lectura (lo lee únicamente el hilo vigilante)."""
+    ticks = itertools.count(0.0, step)
+    return lambda: next(ticks)
+
+
+def _gateway_spec(tmp_path: Path, serving: Callable[[], bool], **kw: object) -> SupervisorSpec:
+    return SupervisorSpec(
+        name="IB Gateway",
+        command=lambda: ["gw"],
+        cwd=tmp_path,
+        log=tmp_path / "g.log",
+        no_relaunch=frozenset(),
+        relaunch_after=0.0,
+        poll=0.001,
+        serving=serving,
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_vivo_sin_servicio_se_relanza_hasta_un_tope(tmp_path: Path) -> None:
+    # 16-12: IB Gateway se quedó de 8:02 a 11:26 en el inicio de sesión, vivo, y nadie lo relanzó.
+    popen = FakePopen([None, None, None])
+    sup = Supervisor(_gateway_spec(tmp_path, lambda: False, max_stuck_restarts=2), popen=popen, clock=_auto_clock())
+    sup.start()
+    assert wait_until(lambda: sup.status()["estado"] == NEEDS_HUMAN, 5.0)
+    assert len(popen.procs) == 3 and all(p.terminated for p in popen.procs)
+    assert "no se relanza más" in sup.status()["detalle"]
+    log = (tmp_path / "g.log").read_text(encoding="utf-8")
+    assert "reintento 1 de 2 en 24 h" in log and "reintento 2 de 2 en 24 h" in log
+    sup.start()  # una persona pulsa Arrancar: vuelve a lanzarlo
+    assert wait_until(lambda: len(popen.procs) == 4)
+    sup.stop()
+
+
+def test_con_servicio_no_se_relanza(tmp_path: Path) -> None:
+    checks = [0]
+
+    def serving() -> bool:
+        checks[0] += 1
+        return True
+
+    popen = FakePopen([None])
+    sup = Supervisor(_gateway_spec(tmp_path, serving), popen=popen, clock=_auto_clock())
+    sup.start()
+    assert wait_until(lambda: checks[0] >= 30)
+    assert len(popen.procs) == 1 and not popen.procs[0].terminated and sup.status()["estado"] == RUNNING
+    sup.stop()
+
+
+def test_caidas_cortas_del_servicio_no_relanzan(tmp_path: Path) -> None:
+    pattern = itertools.cycle([False, False, True])  # nunca 10 min seguidos sin servicio
+    checks = [0]
+
+    def serving() -> bool:
+        checks[0] += 1
+        return next(pattern)
+
+    popen = FakePopen([None])
+    sup = Supervisor(_gateway_spec(tmp_path, serving), popen=popen, clock=_auto_clock())
+    sup.start()
+    assert wait_until(lambda: checks[0] >= 30)
+    assert len(popen.procs) == 1 and not popen.procs[0].terminated
+    sup.stop()

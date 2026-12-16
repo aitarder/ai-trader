@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -187,3 +188,22 @@ def test_no_lanza_otro_gateway_si_el_puerto_ya_responde(tmp_path: Path, monkeypa
     estado = mgr.start()
     assert not popen.calls
     assert estado["estado"] == "conectado"
+
+
+def test_gateway_vivo_sin_abrir_el_puerto_se_relanza(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 16-12: atascado en «Unrecognized Username or Password» con el proceso vivo y el 4002 cerrado.
+    with_gateway(monkeypatch)
+    popen = FakePopen([None, None])
+    ticks = itertools.count(0.0, 100.0)
+    mgr, _, _ = manager(
+        tmp_path,
+        secrets={"IBKR_USUARIO": "u", "IBKR_PASSWORD": "p"},
+        popen=popen,
+        relaunch_after=0.0,
+        clock=lambda: next(ticks),
+    )
+    mgr.configure()
+    mgr.start()
+    assert wait_until(lambda: len(popen.calls) >= 2)
+    assert popen.procs[0].terminated and "sin dar servicio" in mgr.log.read_text(encoding="utf-8")
+    mgr.stop()
