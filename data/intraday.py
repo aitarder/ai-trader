@@ -1,7 +1,7 @@
-"""Velas de 1 hora de acciones y ETF, point-in-time (bloque C23).
+"""Velas intradía de acciones y ETF (1 h, 30 min y 15 min), point-in-time (bloque C23; 15/30 min: decisión #47).
 
 Reglas (y su porqué):
-- Una vela de 1 h solo existe DENTRO de la sesión del mercado (``SessionClose.hour_bars``): la pre-apertura y el
+- Una vela intradía solo existe DENTRO de la sesión del mercado (``SessionClose.hour_bars``): la pre-apertura y el
   after-hours que traen algunos proveedores se descartan, porque no se pueden operar igual ni tienen el mismo
   volumen y el backtest los trataría como velas normales.
 - ``timestamp`` = cierre de la vela (los proveedores fechan por APERTURA: se convierte aquí, nunca después).
@@ -22,28 +22,34 @@ from data.sessions import SessionClose
 
 BarRow = tuple[datetime, float, float, float, float, float]  # inicio (con zona), open, high, low, close, volume
 
-SESSION_TIMEFRAMES: dict[str, timedelta] = {"1h": timedelta(hours=1)}
+SESSION_TIMEFRAMES: dict[str, timedelta] = {
+    "15m": timedelta(minutes=15),
+    "30m": timedelta(minutes=30),
+    "1h": timedelta(hours=1),
+}
 
 
 def check_timeframe(timeframe: str) -> None:
-    """Falla pronto si el marco temporal no es uno de los de bolsa soportados (hoy solo ``1h``)."""
+    """Falla pronto si el marco temporal no es uno de los de bolsa soportados (``15m``, ``30m`` o ``1h``)."""
     if timeframe not in SESSION_TIMEFRAMES:
         raise ValueError(
             f"marco temporal de bolsa no soportado: {timeframe!r} (usa uno de {sorted(SESSION_TIMEFRAMES)})"
         )
 
 
-def rows_to_raw(rows: Iterable[BarRow], session: SessionClose) -> tuple[list[RawBar], int]:
+def rows_to_raw(rows: Iterable[BarRow], session: SessionClose, timeframe: str = "1h") -> tuple[list[RawBar], int]:
     """Convierte filas fechadas por su INICIO en velas fechadas por su cierre, solo las de la sesión.
 
-    Devuelve ``(velas, descartadas)``; ``descartadas`` cuenta las que caen fuera de la sesión o de la rejilla horaria.
+    Devuelve ``(velas, descartadas)``; ``descartadas`` cuenta las que caen fuera de la sesión o de la rejilla del marco.
     """
+    check_timeframe(timeframe)
+    step = SESSION_TIMEFRAMES[timeframe]
     out: list[RawBar] = []
     dropped = 0
     for start, o, h, low, c, v in rows:
         if start.tzinfo is None:
             raise ValueError("las velas intradía deben traer zona horaria")
-        close = session.hour_bar_close(start)
+        close = session.hour_bar_close(start, step)
         if close is None:
             dropped += 1
             continue

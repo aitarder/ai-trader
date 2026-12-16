@@ -1,4 +1,4 @@
-"""Históricos de velas de 1 hora de IBKR (``reqHistoricalData``, barra ``1 hour``) para acciones y ETF (bloque C23).
+"""Históricos de velas intradía de IBKR (``reqHistoricalData``: 1 hora, 30 y 15 min) de acciones y ETF (C23).
 
 Es solo LECTURA de históricos: no envía órdenes. Necesita TWS o IB Gateway abierto (la cuenta paper vale) y
 ``pip install -e ".[ibkr]"``. Las velas se piden con ``useRTH=True`` (solo sesión regular) y fecha en UTC
@@ -14,15 +14,17 @@ import importlib
 import os
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from core.contracts import Instrument
-from data.intraday import BarRow, check_timeframe, rows_to_raw
+from data.intraday import SESSION_TIMEFRAMES, BarRow, check_timeframe, rows_to_raw
 from data.models import DataSourceUnavailableError, RawBar
 from data.sessions import SessionCalendar
 
-_BAR_SIZE = {"1h": "1 hour"}
+_BAR_SIZE = {"1h": "1 hour", "30m": "30 mins", "15m": "15 mins"}
+# Tramo por petición: IBKR solo da velas de menos de 30 min en tramos de hasta una semana.
+_DEFAULT_CHUNK = {"1h": "1 M", "30m": "1 M", "15m": "1 W"}
 
 
 class HistoryClient(Protocol):
@@ -85,7 +87,7 @@ class IbAsyncHistoryClient:
 
 
 class IbkrHistorySource:
-    """Velas de 1 h de IBKR detrás de la interfaz ``DataSource``."""
+    """Velas intradía de IBKR detrás de la interfaz ``DataSource``."""
 
     name = "ibkr"
 
@@ -95,7 +97,7 @@ class IbkrHistorySource:
         timeframe: str = "1h",
         *,
         client: HistoryClient | None = None,
-        chunk: str = "1 M",
+        chunk: str | None = None,
         pause_s: float = 2.0,
         sleep: Callable[[float], None] = time.sleep,
         max_requests: int = 400,
@@ -104,7 +106,7 @@ class IbkrHistorySource:
         self._sessions = sessions
         self._timeframe = timeframe
         self._client = client
-        self._chunk = chunk
+        self._chunk = chunk or _DEFAULT_CHUNK[timeframe]
         self._pause_s = pause_s
         self._sleep = sleep
         self._max_requests = max_requests
@@ -127,7 +129,7 @@ class IbkrHistorySource:
         session = self._sessions.close_for(instrument)
         rows: list[BarRow] = []
         cursor = end.astimezone(UTC)
-        oldest = start.astimezone(UTC) - timedelta(hours=1)  # la vela que cierra en ``start`` abrió una hora antes
+        oldest = start.astimezone(UTC) - SESSION_TIMEFRAMES[self._timeframe]  # la vela que cierra en ``start``
         for request in range(self._max_requests):
             if request:
                 self._sleep(self._pause_s)  # pacing de IBKR
@@ -141,5 +143,5 @@ class IbkrHistorySource:
             if earliest <= oldest or earliest >= cursor:  # llegamos al inicio, o IBKR no retrocede
                 break
             cursor = earliest  # el siguiente tramo termina donde empieza este
-        bars, self.dropped_off_session = rows_to_raw(rows, session)
+        bars, self.dropped_off_session = rows_to_raw(rows, session, self._timeframe)
         return [b for b in bars if start <= b.timestamp <= end]

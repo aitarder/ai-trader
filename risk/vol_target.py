@@ -6,7 +6,10 @@ quedaría no pase de ``target_vol``. Nunca aumenta una posición (sin apalancami
 (reducirlas necesitaría órdenes que el contrato no tiene): solo frena entradas nuevas.
 
 Cálculo (point-in-time, con el ``BarReader`` y ``as_of = now``):
-- Fechas = las de los últimos ``window`` retornos diarios del activo nuevo (cierre a cierre).
+- Fechas = las de los últimos ``window`` retornos diarios del activo nuevo (cierre a cierre). Con velas intradía
+  (1 h, 30 o 15 min) se toma la última vela de cada día como su cierre y se leen las velas que hagan falta para
+  cubrir ``window`` días (antes se trataba cada vela como un día: con velas de 1 h casi nunca había historia
+  suficiente y la entrada no se limitaba).
 - Peso de cada posición = cantidad × último precio / capital asignado (con signo; el activo nuevo suma su posición
   actual y la entrada). Retorno de la cartera en cada fecha = Σ peso × retorno del activo esa fecha (sin vela esa
   fecha, p. ej. bolsa en fin de semana, cuenta 0).
@@ -21,7 +24,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from core.config import load_config
@@ -75,10 +78,16 @@ class VolLimit:
 
 
 def _daily_returns(bars: Sequence[Bar]) -> dict[date, float]:
-    out: dict[date, float] = {}
-    for prev, cur in zip(bars, bars[1:], strict=False):
-        out[cur.timestamp.date()] = cur.close / prev.close - 1
-    return out
+    """Retornos cierre a cierre por día; con velas intradía, el cierre de un día es su última vela."""
+    closes: dict[date, float] = {}
+    for bar in bars:
+        closes[bar.timestamp.date()] = bar.close  # en orden: la última vela del día se queda
+    days = sorted(closes)
+    return {cur: closes[cur] / closes[prev] - 1 for prev, cur in zip(days, days[1:], strict=False)}
+
+
+_DAY = timedelta(days=1)
+_INTRADAY = timedelta(hours=20)
 
 
 def _var(xs: Sequence[float]) -> float:
@@ -99,7 +108,12 @@ class PortfolioVolTarget:
         self.params = params if params is not None else load_vol_target_params()
 
     def _bars(self, instrument: Instrument, now: datetime) -> list[Bar]:
-        bars = self.reader.latest(instrument, as_of=now, count=self.params.window + 1)
+        count = self.params.window + 1
+        bars = self.reader.latest(instrument, as_of=now, count=count)
+        if len(bars) >= 2:
+            spacing = bars[-1].timestamp - bars[-2].timestamp
+            if timedelta(0) < spacing < _INTRADAY:  # velas intradía: las de ``window`` días (24 h por día de sobra)
+                bars = self.reader.latest(instrument, as_of=now, count=count * math.ceil(_DAY / spacing) + 1)
         if any(b.available_at > now for b in bars):
             raise LookAheadError(f"el lector devolvió velas de {instrument.symbol} posteriores a {now.isoformat()}")
         return bars

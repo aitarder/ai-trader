@@ -89,9 +89,10 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         ibkr = IbkrSettings.load()
     except (OSError, ValueError, KeyError):
         return None
-    from data.store import ParquetBackend
+    from engine.timeframes import AnyFrameBackend
 
-    store = ParquetBackend(settings.store_path or live.store_path or data_config.store_path)  # S24: el del motor
+    # S24: el almacén del motor; #47: con sus carpetas de 15 y 30 min
+    store = AnyFrameBackend(settings.store_path or live.store_path or data_config.store_path)
     grace = 2 * timedelta(minutes=live.interval_minutes)
 
     def last_bar(instrument: Any) -> datetime | None:

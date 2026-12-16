@@ -34,7 +34,7 @@ class IngestReport:
     retrieved_at: datetime
     cleaning: CleaningReport
     write: WriteResult
-    off_session_dropped: int = 0  # C23: velas de 1 h fuera de la sesión (pre/after-hours) o desalineadas
+    off_session_dropped: int = 0  # C23: velas intradía fuera de la sesión (pre/after-hours) o desalineadas
 
     def summary(self) -> str:
         c, w = self.cleaning, self.write
@@ -46,7 +46,7 @@ class IngestReport:
             f"  guardadas nuevas {w.added} · ya existían {w.unchanged} · conflictos con lo guardado {w.conflicts}",
         ]
         if self.off_session_dropped:
-            lines.append(f"  velas de 1 h fuera de la sesión o desalineadas, descartadas: {self.off_session_dropped}")
+            lines.append(f"  velas intradía fuera de la sesión o desalineadas, descartadas: {self.off_session_dropped}")
         if c.suspicious_jumps:
             fechas = ", ".join(d.date().isoformat() for d in c.suspicious_jumps[:5])
             lines.append(f"  AVISO: {len(c.suspicious_jumps)} salto(s) sospechoso(s) (¿split?): {fechas}")

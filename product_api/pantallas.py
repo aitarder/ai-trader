@@ -98,6 +98,15 @@ def market_view(
 # ------------------------------------------------------------------------------------------------ escáner
 
 
+def _frame_label(source: object) -> str | None:
+    """Marco de las velas de un activo para la app (``yahoo:15m`` → ``15 min``); ``None`` si no se sabe."""
+    if not isinstance(source, str):
+        return None
+    kind, _, rest = source.partition(":")
+    frame = rest.rpartition(":")[2] if kind == "ccxt" else rest or ("1h" if kind == "ibkr" else "1d")
+    return {"15m": "15 min", "30m": "30 min", "1h": "1 h", "1d": "1 día"}.get(frame, frame or None)
+
+
 def scanner_view(record_path: Path) -> dict[str, Any]:
     """El registro de S29 (``realtime_universe.json``) o una explicación de por qué aún no hay."""
     if not record_path.exists():
@@ -119,7 +128,12 @@ def scanner_view(record_path: Path) -> dict[str, Any]:
         "lineas_usadas": data.get("lines_used"),
         "lineas_max": data.get("max_lines"),
         "activos": [
-            {"simbolo": a.get("symbol"), "clase": a.get("asset_class"), "motivo": a.get("why")}
+            {
+                "simbolo": a.get("symbol"),
+                "clase": a.get("asset_class"),
+                "motivo": a.get("why"),
+                "marco": _frame_label(a.get("source")),
+            }
             for a in data.get("assets", [])
         ],
         "fuera": list(data.get("left_out", [])),

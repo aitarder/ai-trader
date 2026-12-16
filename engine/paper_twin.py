@@ -30,7 +30,7 @@ from core.config import load_config
 from core.interfaces import CostEstimator
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import AdjustedReader, MemoryCorporateActions
-from data.store import BarStore, ParquetBackend, PointInTimeReader
+from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import write_status
@@ -194,7 +194,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     live = LiveConfig.from_config()
     data_config = load_data_config()
-    store = BarStore(ParquetBackend(live.store_path or data_config.store_path))
+    from engine.timeframes import TimeframeRoutedBackend
+
+    routes = TimeframeRoutedBackend(Path(live.store_path or data_config.store_path))  # #47
+    routes.set_assets(live.assets)
+    store = BarStore(routes)
     ml = _load_ml_model()
     sessions = [
         build_twin(p, store=store, universe=live.universe, data_config=data_config, ml_model=ml) for p in active
