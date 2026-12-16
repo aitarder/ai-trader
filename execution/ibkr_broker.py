@@ -89,6 +89,7 @@ DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día
 
 log = logging.getLogger(__name__)
 
+_FILL_POLL_S = 0.25  # cada cuánto se mira si la entrada ya se ejecutó para ponerle el stop en el mismo paso
 _PROTECTIVE_TIF = "GTC"  # el stop sobrevive a la sesión (si no, caduca cada tarde y la posición queda sin protección)
 
 # IBKR usa Double.MAX_VALUE como "sin valor" en comisiones y precios.
@@ -278,6 +279,8 @@ class IbkrBroker:
                 proposal.stop_distance, proposal.stop_kind is StopKind.TRAILING
             )
         self._save()
+        if self._settings.protective_stops:
+            self._protect_new_entry(contract.key, now)
 
     def submit_partial(self, verdict: RiskVerdict, now: datetime) -> None:
         """S38: cierra ``approved_quantity`` de la posición (FLAT) y redimensiona el stop del broker al resto.
@@ -857,6 +860,58 @@ class IbkrBroker:
             )
         if changed:
             self._save()
+
+    def _protect_new_entry(self, key: str, now: datetime) -> None:
+        """Deja vivo en IBKR el stop de la entrada recién enviada en este mismo paso (decisión #29).
+
+        Antes el stop salía en la sincronización siguiente, que suele ser la del paso siguiente: la posición pasaba
+        un paso entero sin stop en IBKR (16-12: UNH, unos 10 minutos). Una entrada a mercado en horario se ejecuta
+        en un segundo, así que se espera hasta ``entry_fill_wait_s`` a que IBKR la dé por terminada (con sus
+        ejecuciones) y ``_sync`` la mete en el libro y pone el stop. Si no se ejecuta a tiempo (mercado cerrado,
+        limitada sin llenar), el stop sale como antes en la sincronización que vea la ejecución; si se ejecutó solo
+        en parte, se protege ya lo ejecutado. Nunca lanza: la entrada ya está enviada y un fallo aquí no la deshace.
+        """
+        wait = self._settings.entry_fill_wait_s
+        refs = {o.order_ref for o in self._live_orders(key) if not o.is_exit}
+        if wait <= 0 or not refs:
+            return
+        tol = self._settings.quantity_tolerance
+        waited = 0.0
+        try:
+            while True:
+                self._client.pump()
+                updates = [u for u in self._client.order_updates() if u.order_ref in refs]
+                ended = len(updates) == len(refs) and all(u.status.is_terminal for u in updates)
+                filled = sum(u.filled for u in updates)
+                shares = {e.exec_id: e.shares for e in self._client.executions() if e.order_ref in refs}
+                executed = sum(shares.values())
+                if ended and filled <= tol:
+                    return  # anulada o rechazada sin ejecutarse: no hay nada que proteger
+                synced = False
+                if ended and executed >= filled - tol:
+                    self._sync(now)
+                    synced = True
+                    if self._stop_in_place(key):
+                        return
+                if waited >= wait:
+                    if not synced and executed > tol:
+                        self._sync(now)
+                    return
+                self._sleep(_FILL_POLL_S)
+                waited += _FILL_POLL_S
+        except BrokerError as exc:
+            log.warning("stop de %s pendiente: se pondrá en la siguiente sincronización (%s)", key, exc)
+
+    def _stop_in_place(self, key: str) -> bool:
+        """Hay posición y un stop vivo (sin cancelación pedida) por toda ella."""
+        position = self._ledger.positions.get(key)
+        if position is None:
+            return False
+        tol = self._settings.quantity_tolerance
+        return any(
+            o.protective and not o.cancel_requested and abs(o.quantity - abs(position.quantity)) <= tol
+            for o in self._live_orders(key, with_protective=True)
+        )
 
     def _manage_protective(self, now: datetime) -> None:
         """Deja una orden de stop viva por cada posición con ``StopSpec`` y la mantiene al día (decisión #29)."""

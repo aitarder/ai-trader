@@ -235,3 +235,68 @@ def test_the_stop_survives_a_blocked_entry_attempt_with_the_kill_switch() -> Non
     broker.submit(verdict(SPY, Direction.LONG, 5), T2)  # ignorada
     broker.fills(T3)
     assert len(live_stops(broker)) == 1 and len(client.placed) == 2
+
+
+class AutoFillClient(FakeIbkrClient):
+    """IBKR en horario: ejecuta las entradas a mercado en cuanto procesa mensajes (o las rechaza)."""
+
+    reject: bool = False
+
+    def pump(self) -> None:
+        super().pump()
+        for ref, order in list(self.orders.items()):
+            if order.request.order_type == "MKT" and not order.status.is_terminal:
+                if self.reject:
+                    self.finish(ref, OrderStatus.REJECTED, "sin KID")
+                else:
+                    self.execute(ref, price=100.0 if len(self.execs) == 0 else 110.0)
+
+
+def test_the_stop_goes_out_in_the_same_step_as_the_entry() -> None:
+    # 16-12: el stop de UNH salió en el paso siguiente al de su entrada y la posición estuvo ~10 min sin stop en IBKR.
+    sleeps: list[float] = []
+    broker, client = make_broker(AutoFillClient(), protective_stops=True, sleeps=sleeps)
+    broker.submit(verdict(SPY, Direction.SHORT, 5, stop_distance=0.05), T0)
+    stop = client.placed[-1]
+    assert (stop.order_type, stop.action, stop.quantity, stop.stop_price) == ("STP", OrderAction.BUY, 5, 105.0)
+    assert live_stops(broker) == [stop.order_ref] and sleeps == []
+    # El Fill llega al motor en el paso siguiente, como siempre, y el stop no se duplica.
+    assert len(broker.fills(T1)) == 1 and live_stops(broker) == [stop.order_ref] and len(client.placed) == 2
+
+
+def test_an_entry_that_grows_the_position_replaces_the_stop_in_the_same_step() -> None:
+    sleeps: list[float] = []
+    broker, client = make_broker(AutoFillClient(), protective_stops=True, sleeps=sleeps)
+    broker.submit(verdict(SPY, Direction.LONG, 10, stop_distance=0.05), T0)
+    broker.submit(verdict(SPY, Direction.LONG, 5, stop_distance=0.1, at=T2), T2)
+    stop = client.placed[-1]
+    # precio medio (10×100 + 5×110) / 15 = 103,33 y distancia nueva 10 % → 93,0; el viejo se canceló antes
+    assert (stop.order_type, stop.quantity, stop.stop_price) == ("STP", 15, 93.0)
+    assert live_stops(broker) == [stop.order_ref] and sum(sleeps) <= 1.0
+
+
+def test_an_entry_that_does_not_fill_in_time_gets_its_stop_on_the_next_sync() -> None:
+    sleeps: list[float] = []
+    broker, client = make_broker(protective_stops=True, sleeps=sleeps, entry_fill_wait_s=1.0)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)  # mercado cerrado: la orden espera a la apertura
+    assert live_stops(broker) == [] and sum(sleeps) == pytest.approx(1.0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    assert len(live_stops(broker)) == 1
+
+
+def test_a_rejected_entry_does_not_wait_nor_place_a_stop() -> None:
+    sleeps: list[float] = []
+    rejecting = AutoFillClient()
+    rejecting.reject = True
+    broker, client = make_broker(rejecting, protective_stops=True, sleeps=sleeps)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert sleeps == [] and live_stops(broker) == [] and len(client.placed) == 1
+
+
+def test_without_waiting_the_stop_comes_on_the_next_sync_as_before() -> None:
+    broker, client = make_broker(AutoFillClient(), protective_stops=True, entry_fill_wait_s=0)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert live_stops(broker) == []
+    broker.fills(T1)
+    assert len(live_stops(broker)) == 1

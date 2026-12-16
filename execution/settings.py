@@ -65,6 +65,9 @@ class IbkrSettings:
     crypto_limit_slippage: float = 0.01
     # Decisión #29: cada posición lleva su stop VIVO en IBKR. Solo se apaga en los tests de otras piezas.
     protective_stops: bool = True
+    # Segundos que se espera tras enviar una entrada a que IBKR la ejecute para dejar su stop vivo en el mismo paso
+    # (0 = como antes: el stop sale en la siguiente sincronización, normalmente el paso siguiente).
+    entry_fill_wait_s: float = 5.0
     ledger_path: Path | None = None  # None = libro solo en memoria (tests)
     # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper): no se concilian, no
     # entran en el libro ni en el capital asignado, y el sistema nunca las opera. Símbolos en mayúsculas.
@@ -76,6 +79,8 @@ class IbkrSettings:
     def __post_init__(self) -> None:
         if self.on_startup_mismatch not in ("halt", "adopt"):
             raise ValueError("on_startup_mismatch debe ser 'halt' o 'adopt'")
+        if not self.entry_fill_wait_s >= 0:
+            raise ValueError("entry_fill_wait_s no puede ser negativo")
         if self.real_money:
             gate = self.real_gate
             if gate is None or getattr(gate, "open", False) is not True:
@@ -139,6 +144,7 @@ class IbkrSettings:
             stock_tif=str(cfg.get("stock_tif", "DAY")),
             crypto_limit_slippage=float(cfg.get("crypto_limit_slippage", 0.01)),
             protective_stops=bool(cfg.get("protective_stops", True)),
+            entry_fill_wait_s=float(cfg.get("entry_fill_wait_s", 5.0)),
             ledger_path=ledger_path,
             ignore_symbols=parse_symbols(cfg.get("ignore_symbols") or [], merged.get("IBKR_IGNORAR") or ""),
         )
