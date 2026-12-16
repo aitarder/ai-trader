@@ -54,8 +54,9 @@ from data.corporate_actions import (
 )
 from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
+from data.intraday import SESSION_TIMEFRAMES
 from data.sources.base import DataSource
-from data.store import BarStore, ParquetBackend, PointInTimeReader
+from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
@@ -65,6 +66,7 @@ from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
 from engine.market_calendar import UsMarketCalendar
 from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
+from engine.timeframes import TimeframeRoutedBackend, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
@@ -222,6 +224,27 @@ def check_store_timeframes(assets: Sequence[LiveAsset], store: BarStore, store_p
             + "; ".join(problems)
             + "). Pon en config/live.yaml un store_path propio para este marco (p. ej. data_store/bars_1h)"
         )
+
+
+def route_assets(
+    routes: TimeframeRoutedBackend,
+    assets: Sequence[LiveAsset],
+    store: BarStore,
+    store_path: Path | str,
+    *,
+    previous: Sequence[LiveAsset] | None = None,
+) -> None:
+    """Manda cada activo a la carpeta de su marco (#47) y comprueba que no se mezclen marcos.
+
+    Si la comprobación falla se vuelve al reparto ``previous`` (el universo que sigue operando).
+    """
+    routes.set_assets(assets)
+    try:
+        check_store_timeframes(assets, store, store_path)
+    except ValueError:
+        if previous is not None:
+            routes.set_assets(previous)
+        raise
 
 
 def check_tradable(universe: Sequence[Instrument], settings: IbkrSettings) -> None:
@@ -736,6 +759,13 @@ def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: date
         f"motor en tiempo real: {len(assets)} activos, {plan.lines_used} líneas de datos "
         f"(tope {config.realtime.max_lines})"
     )
+    frames: dict[str, int] = {}
+    for asset in assets:
+        frame = source_frame(asset.source)
+        if frame is not None:
+            frames[frame] = frames.get(frame, 0) + 1
+    if len(frames) > 1:  # #47: cuántos activos opera en cada marco
+        text += "; velas: " + ", ".join(f"{frames[f]} de {f}" for f in SESSION_TIMEFRAMES if f in frames)
     if plan.left_out:
         text += f"; fuera por falta de líneas: {len(plan.left_out)}"
     journal.record_note(Note(now, text), MODE)
@@ -831,8 +861,9 @@ def main(
             )
         data_config = load_data_config()
         store_path = config.store_path or data_config.store_path
-        store = BarStore(ParquetBackend(store_path))
-        check_store_timeframes(config.assets, store, store_path)
+        routes = TimeframeRoutedBackend(Path(store_path))  # #47: carpeta propia para las velas de 15 y 30 min
+        store = BarStore(routes)
+        route_assets(routes, config.assets, store, store_path)
         if client_factory is None:
             from execution.ib_async_client import IbAsyncClient
             from execution.public_prices import PublicCryptoPrices
@@ -875,7 +906,7 @@ def main(
                 ignore=settings.ignore_symbols,
             )
             config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock())
-            check_store_timeframes(config.assets, store, store_path)
+            route_assets(routes, config.assets, store, store_path)
 
         def open_session(cfg: LiveConfig, client: Any) -> LiveSession:
             return _open_session(
@@ -931,7 +962,7 @@ def main(
                 if set(plan.instruments) != set(config.universe):
                     try:
                         new_config = _apply_plan(config, plan, journal, now)
-                        check_store_timeframes(new_config.assets, store, store_path)
+                        route_assets(routes, new_config.assets, store, store_path, previous=config.assets)
                         _close_session(session)
                         client = client_factory()
                         session = open_session(new_config, client)

@@ -74,7 +74,7 @@ from core.config import load_config
 from core.contracts import Direction, Instrument
 from core.paths import project_root
 from data.config import load_data_config
-from data.store import ParquetBackend, StorageBackend
+from data.store import StorageBackend
 from engine.control import CommandInbox, read_status
 from engine.journal import (
     decision_to_dict,
@@ -500,9 +500,12 @@ def _store(settings: ApiSettings) -> StorageBackend:
     """Velas guardadas por ``data/`` (solo lectura). En los tests, ``store_path`` apunta a una carpeta temporal.
 
     Sin ``store_path`` propio se usa el almacén del motor (``store_path`` de ``config/live``, S24: velas de 1 h) para
-    que los gráficos enseñen las mismas velas sobre las que decide; si no tiene, el de ``config/data``.
+    que los gráficos enseñen las mismas velas sobre las que decide; si no tiene, el de ``config/data``. Con las
+    carpetas de 15 y 30 min (#47), las del marco en que opera ahora cada activo.
     """
-    return ParquetBackend(settings.store_path or _live_store_path() or load_data_config().store_path)
+    from engine.timeframes import AnyFrameBackend
+
+    return AnyFrameBackend(settings.store_path or _live_store_path() or load_data_config().store_path)
 
 
 def _live_store_path() -> Path | None:

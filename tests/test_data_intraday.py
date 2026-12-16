@@ -99,9 +99,32 @@ def test_available_at_is_close_plus_margin_and_last_bar_uses_daily_delay() -> No
 
 
 def test_check_timeframe() -> None:
-    check_timeframe("1h")
+    for frame in ("1h", "30m", "15m"):  # decisión #47
+        check_timeframe(frame)
     with pytest.raises(ValueError, match="15m"):
-        check_timeframe("15m")
+        check_timeframe("5m")
+
+
+def test_15_and_30_minute_grids_fit_the_session() -> None:
+    quarter = NY.hour_bars(MON, timedelta(minutes=15))
+    half = NY.hour_bars(MON, timedelta(minutes=30))
+    assert len(quarter) == 26 and len(half) == 13
+    assert quarter[0] == (ny(MON, 9, 30), ny(MON, 9, 45))
+    assert half[-1] == (ny(MON, 15, 30), ny(MON, 16, 0))
+    assert NY.hour_bar_close(ny(MON, 9, 45), timedelta(minutes=15)) == ny(MON, 10, 0)
+    assert NY.hour_bar_close(ny(MON, 9, 45), timedelta(minutes=30)) is None  # desalineada
+    with pytest.raises(ValueError, match="positivo"):
+        NY.hour_bars(MON, timedelta(0))
+
+
+def test_rows_to_raw_with_15_minute_bars() -> None:
+    rows: list[BarRow] = [(start, 1.0, 2.0, 0.5, 1.5, 10.0) for start, _ in NY.hour_bars(MON, timedelta(minutes=15))]
+    rows.append((ny(MON, 16, 0), 1.0, 2.0, 0.5, 1.5, 10.0))  # after-hours
+    raw, dropped = rows_to_raw(rows, NY, "15m")
+    assert len(raw) == 26 and dropped == 1
+    assert raw[-1].timestamp == ny(MON, 16, 0)
+    _, dropped_1h = rows_to_raw(rows, NY, "1h")
+    assert dropped_1h == 27 - 7  # con la rejilla de 1 h solo encajan 7
 
 
 def test_config_margin_default_and_validation() -> None:
@@ -127,8 +150,10 @@ def test_build_source_specs() -> None:
     assert build_source("yahoo:1h", CONFIG).session_timeframe == "1h"  # type: ignore[attr-defined]
     assert isinstance(build_source("ibkr:1h", CONFIG), IbkrHistorySource)
     assert isinstance(build_source("ibkr", CONFIG), IbkrHistorySource)
+    assert build_source("yahoo:15m", CONFIG).session_timeframe == "15m"  # type: ignore[attr-defined]
+    assert build_source("ibkr:30m", CONFIG).session_timeframe == "30m"  # type: ignore[attr-defined]
     with pytest.raises(ValueError, match="15m"):
-        build_source("yahoo:15m", CONFIG)
+        build_source("yahoo:5m", CONFIG)
     with pytest.raises(ValueError, match="no reconocida"):
         build_source("bloomberg", CONFIG)
 
@@ -169,6 +194,18 @@ def test_yahoo_hourly_converts_filters_and_clamps_730_days(monkeypatch: pytest.M
     assert bars[0].timestamp == ny(MON, 10, 30)
     assert calls[0]["interval"] == "1h"
     assert calls[0]["start"] >= (now - timedelta(days=730)).date()  # recortado al límite de Yahoo
+
+
+def test_yahoo_15_minutes_clamps_to_60_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    rows = [(start, 1.0, 2.0, 0.5, 1.5, 10.0) for start, _ in NY.hour_bars(MON, timedelta(minutes=15))]
+    monkeypatch.setitem(sys.modules, "yfinance", _fake_yfinance(rows, calls))
+    now = datetime(2024, 1, 10, 12, tzinfo=UTC)
+    source = YahooSource(CONFIG.sessions, "15m", now=now)
+    bars = source.fetch(SPY, datetime(2015, 1, 1, tzinfo=UTC), now)
+    assert len(bars) == 26 and source.dropped_off_session == 0
+    assert calls[0]["interval"] == "15m"
+    assert calls[0]["start"] >= (now - timedelta(days=60)).date()
 
 
 def test_yahoo_hourly_without_yfinance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,3 +308,20 @@ def test_ingest_last_bar_of_day_waits_for_closing_auction() -> None:
     last = reader.latest(SPY, as_of=ny(MON, 23, 0), count=10)[-1]
     assert last.timestamp == ny(MON, 16, 0) and last.available_at == ny(MON, 17, 0)
     assert len(reader.latest(SPY, as_of=ny(MON, 16, 30), count=10)) == 6  # a las 16:30 aún no se conoce
+
+
+def test_ibkr_15_minutes_uses_its_bar_size_and_weekly_chunks() -> None:
+    rows = [(start, 1.0, 2.0, 0.5, 1.5, 10.0) for start, _ in NY.hour_bars(MON, timedelta(minutes=15))]
+
+    class Client:
+        calls: list[tuple[str, str]] = []
+
+        def history(self, instrument: Instrument, end: datetime, duration: str, bar_size: str) -> Sequence[BarRow]:
+            self.calls.append((duration, bar_size))
+            return rows if not self.calls[:-1] else []
+
+    client = Client()
+    source = IbkrHistorySource(CONFIG.sessions, "15m", client=client, sleep=lambda _: None)
+    bars = source.fetch(SPY, ny(MON, 9, 45), ny(MON, 16, 0))
+    assert len(bars) == 26
+    assert client.calls[0] == ("1 W", "15 mins")

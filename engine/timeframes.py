@@ -1,0 +1,178 @@
+"""Varios marcos temporales a la vez: velas de 15 min, 30 min y 1 h en el mismo motor (decisión #47).
+
+Cada activo opera en UN marco (el de su fuente: ``yahoo:15m``, ``yahoo:30m``, ``yahoo:1h``...): el motor ya decide
+sobre cada activo cuando llega una vela NUEVA suya, así que un activo de 15 min decide cada 15 min y uno de 1 h cada
+hora, con las mismas estrategias, el mismo director y el mismo ``risk/``. Un mismo activo nunca opera en dos marcos a
+la vez (sería una sola posición con dos opiniones que se pisan).
+
+Dos piezas:
+
+1. :func:`scanner_source_for`: con ``realtime.scanner_timeframes`` (p. ej. ``[15m, 30m, 1h]``) cada valor del escáner
+   recibe un marco FIJO según su símbolo (un resumen CRC32, igual en cada arranque y en cada máquina). Así un símbolo
+   no cambia de marco de un día a otro y sus velas nunca se mezclan, y los tres marcos reciben un reparto parecido de
+   valores para comparar su rendimiento con el diario.
+2. :class:`TimeframeRoutedBackend`: guarda las velas de cada marco en su propia carpeta. Las de 1 h (y las diarias)
+   siguen en la raíz del almacén de siempre; las de 30 y 15 min van a ``<raíz>/marco_30m`` y ``<raíz>/marco_15m``.
+   Así un símbolo que ayer iba en 1 h y hoy va en 15 min no mezcla velas en el mismo archivo (las medias, el ATR y
+   Monte Carlo cuentan velas: mezclarlas los rompería sin avisar).
+"""
+
+from __future__ import annotations
+
+import zlib
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Protocol
+
+from core.contracts import Bar, Instrument
+from data.intraday import SESSION_TIMEFRAMES
+from data.store import ParquetBackend, StorageBackend
+
+# Marcos con carpeta propia. 1 h se queda en la raíz: es el almacén que ya tenía el motor (S24).
+SUBFOLDER_TIMEFRAMES = ("15m", "30m")
+
+
+def subfolder(root: Path, timeframe: str) -> Path:
+    """Carpeta de las velas de ``timeframe`` dentro del almacén (``marco_15m``, ``marco_30m``)."""
+    return root / f"marco_{timeframe}"
+
+
+def source_frame(spec: str) -> str | None:
+    """Marco de bolsa intradía de una fuente (``yahoo:15m`` → ``15m``); ``None`` si es diaria, cripto o csv."""
+    kind, _, rest = spec.partition(":")
+    if kind == "yahoo":
+        frame = rest
+    elif kind == "ibkr":
+        frame = rest or "1h"
+    else:
+        return None
+    return frame if frame in SESSION_TIMEFRAMES else None
+
+
+def parse_timeframes(raw: object) -> tuple[str, ...]:
+    """Valida ``realtime.scanner_timeframes``: lista (o texto con comas) de ``15m`` / ``30m`` / ``1h``, sin repetir."""
+    if raw is None or raw == "" or raw == []:
+        return ()
+    items: list[str]
+    if isinstance(raw, str):
+        items = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, list | tuple):
+        items = [str(p).strip() for p in raw]
+    else:
+        raise ValueError(f"live.realtime.scanner_timeframes debe ser una lista, recibido {raw!r}")
+    for item in items:
+        if item not in SESSION_TIMEFRAMES:
+            raise ValueError(
+                f"live.realtime.scanner_timeframes: marco no soportado {item!r} (usa {sorted(SESSION_TIMEFRAMES)})"
+            )
+    if len(set(items)) != len(items):
+        raise ValueError("live.realtime.scanner_timeframes tiene marcos repetidos")
+    return tuple(items)
+
+
+def frame_for_symbol(symbol: str, timeframes: Sequence[str]) -> str:
+    """Marco fijo de un símbolo: el mismo siempre (CRC32 del símbolo en mayúsculas), repartido entre ``timeframes``."""
+    if not timeframes:
+        raise ValueError("hace falta al menos un marco")
+    return timeframes[zlib.crc32(symbol.upper().encode()) % len(timeframes)]
+
+
+def scanner_source_for(instrument: Instrument, base_source: str, timeframes: Sequence[str]) -> str:
+    """Fuente de un valor del escáner: ``base_source`` con el marco que le toca (sin marcos, ``base_source`` tal cual).
+
+    ``yahoo:1h`` + ``[15m, 30m, 1h]`` → ``yahoo:15m``, ``yahoo:30m`` o ``yahoo:1h`` según el símbolo. Solo se reparte
+    con fuentes de bolsa (``yahoo``/``ibkr``); cripto y divisas van con su fuente de siempre.
+    """
+    kind = base_source.partition(":")[0]
+    if not timeframes or kind not in ("yahoo", "ibkr") or source_frame(base_source) is None:
+        return base_source
+    return f"{kind}:{frame_for_symbol(instrument.symbol, timeframes)}"
+
+
+class _HasSource(Protocol):
+    @property
+    def instrument(self) -> Instrument: ...
+
+    @property
+    def source(self) -> str: ...
+
+
+class TimeframeRoutedBackend:
+    """``StorageBackend`` que manda cada activo a la carpeta de su marco (ver el docstring del módulo).
+
+    El reparto sale del universo vigente (:meth:`set_assets`, el motor lo llama cada vez que cambia). Un activo fuera
+    del universo (p. ej. el VIX de referencia) se lee y guarda en la raíz, como siempre.
+    """
+
+    def __init__(self, root: Path, *, backends: Mapping[str, StorageBackend] | None = None) -> None:
+        self.root = root
+        self._backends: dict[str, StorageBackend] = (
+            dict(backends)
+            if backends is not None
+            else {
+                "": ParquetBackend(root),
+                **{tf: ParquetBackend(subfolder(root, tf)) for tf in SUBFOLDER_TIMEFRAMES},
+            }
+        )
+        self._route: dict[Instrument, str] = {}
+
+    def set_assets(self, assets: Iterable[_HasSource]) -> None:
+        """Reparte el universo: cada activo a la carpeta del marco de su fuente."""
+        route: dict[Instrument, str] = {}
+        for asset in assets:
+            frame = source_frame(asset.source)
+            if frame in SUBFOLDER_TIMEFRAMES:
+                route[asset.instrument] = frame
+        self._route = route
+
+    def frame_of(self, instrument: Instrument) -> str:
+        """Carpeta del activo: ``""`` (raíz: 1 h y diarias), ``"30m"`` o ``"15m"``."""
+        return self._route.get(instrument, "")
+
+    def _backend(self, instrument: Instrument) -> StorageBackend:
+        return self._backends[self.frame_of(instrument)]
+
+    def load(self, instrument: Instrument) -> list[Bar]:
+        return self._backend(instrument).load(instrument)
+
+    def save(self, instrument: Instrument, bars: Sequence[Bar]) -> None:
+        self._backend(instrument).save(instrument, bars)
+
+    def instruments(self) -> list[Instrument]:
+        """Los activos con velas en SU carpeta (un activo de 15 min con velas viejas de 1 h en la raíz no cuenta)."""
+        out: list[Instrument] = []
+        for frame, backend in self._backends.items():
+            out.extend(i for i in backend.instruments() if self.frame_of(i) == frame)
+        return out
+
+
+class AnyFrameBackend:
+    """Solo lectura para la app: de las carpetas del almacén (raíz, ``marco_30m``, ``marco_15m``) da las velas de la que
+    tenga la vela más reciente del activo (la del marco en que opera ahora).
+
+    La app no sabe en qué marco opera hoy cada valor del escáner; así sus gráficos y su análisis siguen viendo las
+    velas de todos los activos del motor.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._backends: list[StorageBackend] = [ParquetBackend(root)]
+        self._backends.extend(ParquetBackend(subfolder(root, tf)) for tf in SUBFOLDER_TIMEFRAMES)
+
+    def load(self, instrument: Instrument) -> list[Bar]:
+        best: list[Bar] = []
+        for backend in self._backends:
+            bars = backend.load(instrument)
+            if bars and (not best or bars[-1].timestamp > best[-1].timestamp):
+                best = bars
+        return best
+
+    def save(self, instrument: Instrument, bars: Sequence[Bar]) -> None:
+        raise PermissionError("AnyFrameBackend es solo de lectura")
+
+    def instruments(self) -> list[Instrument]:
+        seen: dict[Instrument, None] = {}
+        for backend in self._backends:
+            for instrument in backend.instruments():
+                seen.setdefault(instrument, None)
+        return list(seen)

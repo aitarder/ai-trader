@@ -76,7 +76,9 @@ def test_escaner_sin_registro_y_con_registro(tmp_path: Path) -> None:
                 "session": "2026-12-14",
                 "max_lines": 100,
                 "lines_used": 2,
-                "assets": [{"symbol": "NVDA", "asset_class": "stock", "why": "escáner: volumen"}],
+                "assets": [
+                    {"symbol": "NVDA", "asset_class": "stock", "why": "escáner: volumen", "source": "yahoo:15m"}
+                ],
                 "left_out": ["TSLA"],
                 "warnings": [],
             }
@@ -84,7 +86,12 @@ def test_escaner_sin_registro_y_con_registro(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     view = pantallas.scanner_view(path)
-    assert view["activo"] and view["activos"][0] == {"simbolo": "NVDA", "clase": "stock", "motivo": "escáner: volumen"}
+    assert view["activo"] and view["activos"][0] == {
+        "simbolo": "NVDA",
+        "clase": "stock",
+        "motivo": "escáner: volumen",
+        "marco": "15 min",
+    }
 
 
 def test_paper_frente_a_real_con_perfil_interno_y_real_apagado(tmp_path: Path) -> None:

@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 from core.contracts import AssetClass, Instrument
 from engine.market_calendar import UsMarketCalendar
+from engine.timeframes import parse_timeframes, scanner_source_for
 
 # Activos que no ocupan línea de datos de IBKR (precio de fuentes públicas o 24/7).
 NO_LINE_CLASSES = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
@@ -61,6 +62,9 @@ class RealtimeConfig:
     enabled: bool = False
     max_lines: int = 100  # líneas de datos simultáneas de IBKR (gratis: 100)
     scanner_source: str = "ibkr:1h"  # de dónde se bajan las velas de los activos que trae el escáner
+    # Decisión #47: marcos entre los que se reparten los valores del escáner (cada símbolo, siempre el mismo).
+    # Vacío = todos con el marco de ``scanner_source``.
+    scanner_timeframes: tuple[str, ...] = ()
     record_path: Path = field(default=Path("engine_state/realtime_universe.json"))
 
     def __post_init__(self) -> None:
@@ -68,6 +72,7 @@ class RealtimeConfig:
             raise ValueError("live.realtime: max_lines debe estar entre 1 y 1000")
         if not self.scanner_source:
             raise ValueError("live.realtime: scanner_source no puede estar vacío")
+        parse_timeframes(list(self.scanner_timeframes))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> RealtimeConfig:
@@ -85,6 +90,7 @@ class RealtimeConfig:
             enabled=enabled,
             max_lines=lines,
             scanner_source=str(data.get("scanner_source") or "ibkr:1h"),
+            scanner_timeframes=parse_timeframes(data.get("scanner_timeframes")),
             record_path=Path(str(data.get("record_path") or "engine_state/realtime_universe.json")),
         )
 
@@ -122,6 +128,7 @@ def plan_lines(
     max_lines: int,
     scanner_source: str,
     ignore: frozenset[str] = frozenset(),
+    scanner_timeframes: Sequence[str] = (),
 ) -> LinePlan:
     """Reparte las líneas: posiciones abiertas, luego fijos, luego el escáner por orden. Nunca pasa de ``max_lines``.
 
@@ -130,8 +137,15 @@ def plan_lines(
 
     ``ignore`` son los símbolos ajenos al sistema (``IBKR_IGNORAR``): el escáner no los mete, porque el broker se
     niega a operar un activo que también se declara ajeno y el universo del día entero se rechazaría.
+
+    ``scanner_timeframes`` (decisión #47): cada valor del escáner (y cada posición abierta fuera del universo fijo)
+    recibe su marco fijo con :func:`engine.timeframes.scanner_source_for`.
     """
     fixed_source = {instrument: source for instrument, source in fixed}
+
+    def scanner_for(instrument: Instrument) -> str:
+        return scanner_source_for(instrument, scanner_source, scanner_timeframes)
+
     out: list[PlannedAsset] = []
     seen: set[Instrument] = set()
     used = 0
@@ -151,7 +165,7 @@ def plan_lines(
         out.append(PlannedAsset(instrument, source, why))
 
     for instrument in sorted(set(held), key=lambda i: i.symbol):
-        add(instrument, fixed_source.get(instrument, scanner_source), HELD, force=True)
+        add(instrument, fixed_source.get(instrument) or scanner_for(instrument), HELD, force=True)
     if used > max_lines:
         warnings.append(
             f"las posiciones abiertas ocupan {used} líneas y el tope es {max_lines}: no entra nada nuevo del escáner"
@@ -162,7 +176,7 @@ def plan_lines(
         if pick.instrument.symbol.upper() in ignore:
             left_out.append(f"{pick.instrument.symbol} ({SCANNER}): ajeno al sistema (IBKR_IGNORAR)")
             continue
-        add(pick.instrument, scanner_source, f"{SCANNER}: {pick.reason}" if pick.reason else SCANNER)
+        add(pick.instrument, scanner_for(pick.instrument), f"{SCANNER}: {pick.reason}" if pick.reason else SCANNER)
     return LinePlan(tuple(out), used, tuple(left_out), tuple(warnings))
 
 
@@ -211,6 +225,7 @@ class RealtimeUniverse:
             max_lines=self.config.max_lines,
             scanner_source=self.config.scanner_source,
             ignore=self.ignore,
+            scanner_timeframes=self.config.scanner_timeframes,
         )
         if warnings:
             plan = LinePlan(plan.assets, plan.lines_used, plan.left_out, plan.warnings + tuple(warnings))
@@ -227,7 +242,12 @@ class RealtimeUniverse:
             "max_lines": self.config.max_lines,
             "lines_used": plan.lines_used,
             "assets": [
-                {"symbol": a.instrument.symbol, "asset_class": a.instrument.asset_class.value, "why": a.why}
+                {
+                    "symbol": a.instrument.symbol,
+                    "asset_class": a.instrument.asset_class.value,
+                    "why": a.why,
+                    "source": a.source,
+                }
                 for a in plan.assets
             ],
             "left_out": list(plan.left_out),
