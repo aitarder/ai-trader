@@ -139,6 +139,13 @@ def test_el_escaner_no_mete_simbolos_ajenos_ibkr_ignorar(tmp_path: Path) -> None
     assert [i.symbol for i in rt.assets(datetime(2026, 3, 9, 14, tzinfo=UTC), []).instruments] == ["AAPL"]
 
 
+def test_sin_repetidos_aunque_el_escaner_traiga_la_bolsa() -> None:
+    """En la Surface salían SPY, XLE... dos veces (fijo sin bolsa y escáner con ARCA): XLE se decidía dos veces."""
+    spy_arca = Instrument("SPY", AssetClass.ETF, "USD", "ARCA")
+    plan = plan_lines(fixed=[(SPY, "yahoo:1h")], held=[], picks=[FakePick(spy_arca)], max_lines=10, scanner_source="x")
+    assert [a.why for a in plan.assets] == ["universo fijo"] and plan.lines_used == 1
+
+
 # --- universo del día
 
 

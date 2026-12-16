@@ -147,20 +147,20 @@ def plan_lines(
         return scanner_source_for(instrument, scanner_source, scanner_timeframes)
 
     out: list[PlannedAsset] = []
-    seen: set[Instrument] = set()
+    seen: set[str] = set()  # por símbolo: el escáner trae el activo con su bolsa y el fijo sin ella (no son ==)
     used = 0
     left_out: list[str] = []
     warnings: list[str] = []
 
     def add(instrument: Instrument, source: str, why: str, *, force: bool = False) -> None:
         nonlocal used
-        if instrument in seen:
+        if instrument.symbol.upper() in seen:
             return
         line = needs_line(instrument)
         if line and used >= max_lines and not force:
             left_out.append(f"{instrument.symbol} ({why}): sin líneas libres ({max_lines})")
             return
-        seen.add(instrument)
+        seen.add(instrument.symbol.upper())
         used += int(line)
         out.append(PlannedAsset(instrument, source, why))
 
