@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from engine.live import (
     LockedError,
     build_session,
     market_open,
+    pid_alive,
     process_lock,
     refresh_bars,
     stale_assets,
@@ -408,3 +410,22 @@ def test_diario_apunta_la_fuente_del_precio_solo_cuando_cambia(tmp_path: Path) -
     texts = [n.message for n in journal.notes if n.message.startswith("precio de SPY")]
     assert texts.count("precio de SPY: ibkr_vivo") == 1
     assert texts[-1] == "precio de SPY: ibkr_ultimo_cierre"
+
+
+def test_candado_huerfano_de_un_proceso_muerto_se_recupera(tmp_path: Path) -> None:
+    """16-12: al actualizar la app a mitad de un paso quedaba el candado y el motor no arrancaba (código 3)."""
+    lock = tmp_path / "live.lock"
+    lock.write_text("pid 999999999 desde 2026-12-16T15:40:00+00:00", encoding="utf-8")
+    assert not pid_alive(999999999)
+    now = datetime(2026, 12, 16, 16, tzinfo=UTC)
+    with process_lock(lock, now):
+        assert lock.read_text(encoding="utf-8").startswith(f"pid {os.getpid()} ")
+    assert not lock.exists()
+
+
+def test_candado_de_un_proceso_vivo_no_se_roba(tmp_path: Path) -> None:
+    lock = tmp_path / "live.lock"
+    lock.write_text(f"pid {os.getppid()} desde 2026-12-16T15:40:00+00:00", encoding="utf-8")
+    with pytest.raises(LockedError, match="ya hay un motor"), process_lock(lock, datetime(2026, 12, 16, tzinfo=UTC)):
+        pass
+    assert lock.exists()
