@@ -57,7 +57,9 @@ jobs:
         run: clamscan --recursive --infected --exclude-dir='^\.git$' .
 
   clamav-instaladores:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    # Antes solo con 'success': como los builds de Mac se cancelan a menudo, el run queda en 'failure' y los
+    # instaladores de Windows y Linux se publicaban sin pasar el antivirus. Ahora se analiza lo que haya.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped'
     runs-on: ubuntu-latest
     steps:
       - name: Bajar los instaladores del run
