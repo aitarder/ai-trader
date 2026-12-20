@@ -112,9 +112,9 @@ event_overlay:
 #   floor_trades; si no, sube hasta max_trades cuando el límite llega a full_edge_r (en múltiplos del riesgo asumido).
 daily_budget:
   enabled: true
-  initial_trades: 5   # decisión #48 (16 dic): antes 3
-  floor_trades: 1
-  max_trades: 8
+  initial_trades: 10  # decisión #49 (20 dic): entre 10 y 20 entradas al día (antes 5, #48)
+  floor_trades: 10    # #49: nunca menos de 10 (antes 1)
+  max_trades: 20      # #49: hasta 20 (antes 8); nunca pasa de risk/max_trades_per_day
   min_trades: 10
   lookback_trades: 30
   z: 1.0

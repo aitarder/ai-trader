@@ -20,6 +20,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import CostEstimator
+from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits
 from risk.quantity import QuantityRules
@@ -86,18 +87,23 @@ class RiskEngine:
         quantity_rules: QuantityRules | None = None,
         vol_target: PortfolioVolTarget | None = None,
         entry_limit: DailyEntryLimit | None = None,
+        entry_filters: EntryFilters | None = None,
     ) -> None:
         """``vol_target`` (S10, opcional): recorta las entradas para que la volatilidad de la cartera no pase del
         objetivo (``risk.vol_target``). Sin él, no se aplica.
 
         ``entry_limit`` (S35, opcional): techo fijo de entradas nuevas por día. Si se omite y ``limits`` trae
         ``max_trades_per_day``, se crea uno con ese número; sin ninguno de los dos, no hay techo. Los cierres (FLAT)
-        y los stops nunca cuentan ni se bloquean por él."""
+        y los stops nunca cuentan ni se bloquean por él.
+
+        ``entry_filters`` (20 dic, opcional): tendencia del activo y del mercado y tope de posiciones por sentido
+        antes de cada entrada (``risk.entry_filters``). Sin él, no se aplican."""
         self.limits = limits
         if entry_limit is None and limits.max_trades_per_day is not None:
             entry_limit = DailyEntryLimit(limits.max_trades_per_day)
         self.entry_limit = entry_limit
         self.vol_target = vol_target
+        self.entry_filters = entry_filters
         self.costs = costs
         self.kill_switch = kill_switch if kill_switch is not None else KillSwitch()
         self.quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
@@ -164,6 +170,10 @@ class RiskEngine:
             full = self.entry_limit.reached(now)
             if full is not None:
                 reasons.append(full)
+        if not reasons and self.entry_filters is not None:
+            filtered = self.entry_filters.check(state, proposal.instrument, proposal.direction, now)
+            if filtered is not None:
+                reasons.append(filtered)
         if reasons:
             return self._block(proposal, reasons, checks)
 
