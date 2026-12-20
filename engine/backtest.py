@@ -190,6 +190,8 @@ def run_backtest(
         pending_order_timeout=base_cfg.pending_order_timeout,
         state_path=output_dir / "engine_state.json" if output_dir else None,
         reentry_cooldown_hours=base_cfg.reentry_cooldown_hours,
+        direction_pause_stops=base_cfg.direction_pause_stops,
+        earnings_blackout_days=base_cfg.earnings_blackout_days,
     )
 
     raw = PreloadedReader(base_reader, universe, end)

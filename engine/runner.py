@@ -41,10 +41,11 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
 
 from core.config import load_config
 from core.contracts import (
@@ -61,6 +62,7 @@ from core.contracts import (
     RiskDecision,
     RiskVerdict,
     Signal,
+    StopKind,
     TradeProposal,
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
@@ -68,8 +70,9 @@ from data.corporate_actions import ActionKind, CorporateActionSource, newly_appl
 from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
 from engine.delisting import DelistingSource, describe, is_known, settlement_price
+from engine.earnings_dates import EarningsDates, near_release
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
-from engine.partial_exits import PartialState, SupportsPartialExit, quantity_step
+from engine.partial_exits import PartialState, SupportsPartialExit, SupportsTrailAfterPartial, quantity_step
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
 from portfolio.trade_plan import TradePlan
@@ -138,6 +141,7 @@ class KillSwitchLike(Protocol):
     def to_dict(self) -> dict[str, Any]: ...
 
 
+_NY = ZoneInfo("America/New_York")  # día de bolsa de la pausa por sentido y de los resultados (#50)
 _SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # mercados con sesión diaria
 
 
@@ -154,6 +158,12 @@ class EngineConfig:
     # Pausa tras un stop CON PÉRDIDA: durante estas horas no se vuelve a entrar en el MISMO activo y lado (el
     # contrario sí). Un trader no recompra al día siguiente lo que le acaba de sacar el stop. 0 = sin pausa.
     reentry_cooldown_hours: float = 0.0
+    # Pausa por sentido (decisión #50): con tantos stops CON PÉRDIDA en el mismo sentido (largo o corto) el mismo día
+    # de Nueva York, no se abre nada más en ese sentido hasta el día siguiente. 0 = sin pausa.
+    direction_pause_stops: int = 0
+    # Días de resultados (decisión #50): sin entradas nuevas en una acción desde N días de bolsa antes hasta N días
+    # después de su presentación de resultados (calendario de ``engine.calendar``). 0 = sin esta regla.
+    earnings_blackout_days: int = 0
 
     def __post_init__(self) -> None:
         if self.lookback_bars < 1:
@@ -162,6 +172,10 @@ class EngineConfig:
             raise ValueError("pending_order_timeout debe ser positivo")
         if not (math.isfinite(self.reentry_cooldown_hours) and self.reentry_cooldown_hours >= 0):
             raise ValueError("reentry_cooldown_hours debe ser un número >= 0")
+        if self.direction_pause_stops < 0:
+            raise ValueError("direction_pause_stops debe ser un entero >= 0")
+        if self.earnings_blackout_days < 0:
+            raise ValueError("earnings_blackout_days debe ser un entero >= 0")
         if self.allocated_capital is not None and not (
             math.isfinite(self.allocated_capital) and self.allocated_capital > 0
         ):
@@ -186,6 +200,11 @@ class EngineConfig:
         cooldown = data.get("reentry_cooldown_hours", 0)
         if isinstance(cooldown, bool) or not isinstance(cooldown, int | float):
             raise ValueError(f"reentry_cooldown_hours debe ser un número, recibido {cooldown!r}")
+        pause = data.get("direction_pause_stops", 0)
+        blackout = data.get("earnings_blackout_days", 0)
+        for name, value in (("direction_pause_stops", pause), ("earnings_blackout_days", blackout)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} debe ser un entero, recibido {value!r}")
 
         return cls(
             lookback_bars=lookback,
@@ -195,6 +214,8 @@ class EngineConfig:
             state_path=Path(state_path) if state_path else None,
             journal_path=Path(journal_path) if journal_path else None,
             reentry_cooldown_hours=float(cooldown),
+            direction_pause_stops=pause,
+            earnings_blackout_days=blackout,
         )
 
     @classmethod
@@ -245,6 +266,7 @@ class Engine:
         corporate_actions: CorporateActionSource | None = None,
         sessions: SessionCalendar | None = None,
         calendar: EntryCalendar | None = None,
+        earnings: EarningsDates | None = None,
     ) -> None:
         """``corporate_actions`` (S17, decisión #31): con broker real (IBKR) el motor lee cada paso los splits y
         dividendos nuevos, ajusta sus órdenes pendientes y cuadra la posición con la del broker; si no cuadra, ese
@@ -252,6 +274,8 @@ class Engine:
 
         ``calendar`` (S36): antes de cada ENTRADA nueva se consulta ``entry_check`` (si bloquea, no se abre y el motivo
         queda en el diario) y ``risk_multiplier`` (baja el riesgo propuesto). Las salidas y los stops no se tocan.
+        ``earnings`` (decisión #50, solo en vivo): fechas de resultados por acción; con ``earnings_blackout_days`` > 0
+        no se abre en una acción cerca de su presentación.
         Si el director tiene ``update_outcomes`` (S35), el motor le pasa las operaciones cerradas (netas de costes) y
         guarda entre reinicios ese libro y el contador del techo diario de ``risk/``."""
         if mode not in MODES:
@@ -290,6 +314,8 @@ class Engine:
         self.corporate_actions = corporate_actions
         self.sessions = sessions
         self.calendar = calendar
+        self.earnings = earnings
+        self._earnings_noted: dict[Instrument, date] = {}
         self.ledger = TradeLedger()
         self._warned_no_stop: set[Instrument] = set()
         self._warned_no_partial: set[Instrument] = set()
@@ -341,13 +367,34 @@ class Engine:
 
     def _calendar_blocks(self, instrument: Instrument, now: datetime, positions: Mapping[Instrument, Position]) -> bool:
         """True si el calendario prohíbe ABRIR en este activo ahora (con posición abierta no se consulta)."""
-        if self.calendar is None or instrument in positions:
+        if instrument in positions:
+            return False
+        if self._earnings_blocks(instrument, now):
+            return True
+        if self.calendar is None:
             return False
         check = self.calendar.entry_check(instrument, now)
         if not bool(check.blocked):
             return False
         self.journal.record_note(
             Note(now, f"calendario: no se abre nada nuevo ({check.reason})", instrument), self.mode
+        )
+        return True
+
+    def _earnings_blocks(self, instrument: Instrument, now: datetime) -> bool:
+        """Decisión #50: True si la acción presenta resultados a ``earnings_blackout_days`` días de bolsa o menos."""
+        days = self.config.earnings_blackout_days
+        if days <= 0 or self.earnings is None or instrument.asset_class is not AssetClass.STOCK:
+            return False
+        release = near_release(self.earnings.release_dates(instrument.symbol, now), now, days)
+        if release is None:
+            return False
+        if self._earnings_noted.get(instrument) == release:
+            return True  # ya apuntado: una nota por presentación, no una por vela
+        self._earnings_noted[instrument] = release
+        self.journal.record_note(
+            Note(now, f"resultados el {release:%Y-%m-%d}: no se abre nada nuevo en días de resultados", instrument),
+            self.mode,
         )
         return True
 
@@ -984,7 +1031,10 @@ class Engine:
     def _cooling_down(
         self, instrument: Instrument, proposal: TradeProposal, held: Position | None, now: datetime
     ) -> bool:
-        """True si es una entrada en el mismo activo y lado que un stop reciente (``reentry_cooldown_hours``)."""
+        """True si es una entrada en el mismo activo y lado que un stop reciente (``reentry_cooldown_hours``) o en un
+        sentido que ya lleva ``direction_pause_stops`` stops con pérdida hoy (decisión #50)."""
+        if held is None and self._direction_paused(instrument, proposal, now):
+            return True
         stopped = self._state.stopped_out.get(instrument)
         if stopped is None:
             return False
@@ -1000,6 +1050,32 @@ class Engine:
                 now,
                 f"pausa tras el stop del {at:%Y-%m-%d %H:%M}: no se vuelve a entrar {side.value} hasta "
                 f"{at + timedelta(hours=hours):%Y-%m-%d %H:%M} ({proposal.reason})",
+                instrument,
+            ),
+            self.mode,
+        )
+        return True
+
+    def _direction_paused(self, instrument: Instrument, proposal: TradeProposal, now: datetime) -> bool:
+        """Decisión #50: ``direction_pause_stops`` stops con pérdida en el mismo sentido el mismo día de Nueva York →
+        no se abre nada más en ese sentido hasta mañana. Cuenta los stops de ``stopped_out`` (uno por activo)."""
+        limit = self.config.direction_pause_stops
+        if limit <= 0 or proposal.direction is Direction.FLAT:
+            return False
+        today = now.astimezone(_NY).date()
+        hits = sorted(
+            (at, i.symbol)
+            for i, (at, side) in self._state.stopped_out.items()
+            if side is proposal.direction and at <= now and at.astimezone(_NY).date() == today
+        )
+        if len(hits) < limit:
+            return False
+        names = ", ".join(symbol for _, symbol in hits)
+        self.journal.record_note(
+            Note(
+                now,
+                f"pausa por sentido: hoy ya saltaron {len(hits)} stops con pérdida en {proposal.direction.value} "
+                f"({names}); no se abre más en ese sentido hasta mañana ({proposal.reason})",
                 instrument,
             ),
             self.mode,
@@ -1217,7 +1293,23 @@ class Engine:
             self.journal.record_note(
                 Note(now, "stop subido a la entrada tras la primera salida parcial", instrument), self.mode
             )
+        if state.done == 0 and state.trail:
+            self._trail_after_partial(instrument, now, close, position.avg_price)
         return record
+
+    def _trail_after_partial(self, instrument: Instrument, now: datetime, close: float, avg_price: float) -> None:
+        """Decisión #50: tras la primera salida parcial, el stop del resto sigue al precio (suelo en la entrada). El
+        respaldo del motor pasa también a trailing desde este cierre."""
+        if not isinstance(self.broker, SupportsTrailAfterPartial) or not self.broker.trail_stop(instrument):
+            return
+        stop = self._state.stops.get(instrument)
+        if stop is not None and stop.kind is not StopKind.TRAILING:
+            ratio = close / avg_price if avg_price > 0 else None
+            self._state.stops[instrument] = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
+        self.journal.record_note(
+            Note(now, "tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)", instrument),
+            self.mode,
+        )
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float

@@ -140,6 +140,7 @@ vol_sizing:
 partial_exits:
   enabled: true    # 14 dic: encendido (S38 ya está en main). En IBKR se aplica cuando entre el PR 130; hasta entonces el motor avisa y no la hace
   move_stop_to_breakeven: true
+  trail_after_first: true   # decisión #50: tras el primer parcial el stop del resto sigue al precio (TRAIL en IBKR), nunca peor que la entrada
   levels:
     - {at_r: 1.0, close_fraction: 0.5}
 
@@ -148,7 +149,7 @@ partial_exits:
 # diarias no actúa (ahí el coste de la apertura ya va en el slippage de risk_limits).
 avoid_open:
   enabled: true
-  minutes: 30
+  minutes: 30      # cubre los primeros 15 min de la decisión #50 (ya estaba en 30)
 
 # --- Contexto de mercado (bloque S36). Ambas opciones APAGADAS: sin ellas el director es el de siempre. ---
 

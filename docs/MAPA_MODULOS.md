@@ -39,7 +39,9 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
-| No vuelve a entrar tras un stop (pausa) | `engine/runner.py` (`_cooling_down`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `engine/state.py` (`stopped_out`) |
+| No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
+| No abre en días de resultados | `engine/runner.py` (`_earnings_blocks`), `engine/earnings_dates.py` | `config/engine.example.yaml` → `earnings_blackout_days` |
+| Stop que sigue al precio tras el parcial | `engine/runner.py` (`_trail_after_partial`) | `execution/ibkr_broker.py` (`trail_stop`), `backtest_and_sim/sim_broker.py`, `config/portfolio.example.yaml` → `partial_exits.trail_after_first` |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
 | El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |

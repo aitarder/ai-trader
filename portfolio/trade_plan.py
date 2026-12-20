@@ -115,6 +115,9 @@ class PartialExitConfig:
     enabled: bool = False
     levels: tuple[PartialLevel, ...] = (PartialLevel(1.0, 0.5),)
     move_stop_to_breakeven: bool = True
+    # Decisión #50: tras la primera salida parcial, el stop del resto pasa a seguir al precio (trailing, misma
+    # distancia) sin bajar nunca de la entrada. Así lo ganado no se devuelve entero.
+    trail_after_first: bool = False
 
     def __post_init__(self) -> None:
         if any(lv.at_r <= 0 or not 0 < lv.close_fraction < 1 for lv in self.levels):
@@ -141,6 +144,7 @@ class PartialExitConfig:
             _as_bool(data, "enabled", w, d.enabled),
             levels,
             _as_bool(data, "move_stop_to_breakeven", w, d.move_stop_to_breakeven),
+            _as_bool(data, "trail_after_first", w, d.trail_after_first),
         )
 
 
@@ -223,6 +227,7 @@ class TradePlan:
     reward_risk: float  # (objetivo − costes) / (stop + costes)
     partials: tuple[PartialExit, ...] = ()
     move_stop_to_breakeven: bool = False
+    trail_after_partial: bool = False  # decisión #50: tras el primer parcial, stop trailing con suelo en la entrada
 
     def summary(self) -> str:
         text = (
@@ -232,8 +237,10 @@ class TradePlan:
         )
         if self.partials:
             parts = ", ".join(f"{p.close_fraction:.0%} a +{p.at_r:g}R ({p.at_price:.4g})" for p in self.partials)
-            text += f"; parciales: {parts}" + (
-                "; stop a entrada tras el primero" if self.move_stop_to_breakeven else ""
+            text += (
+                f"; parciales: {parts}"
+                + ("; stop a entrada tras el primero" if self.move_stop_to_breakeven else "")
+                + ("; luego el stop sigue al precio" if self.trail_after_partial else "")
             )
         return text
 
@@ -277,6 +284,7 @@ def build_plan(
         reward_risk=reward_risk,
         partials=partials,
         move_stop_to_breakeven=bool(partials) and partial_cfg.move_stop_to_breakeven,
+        trail_after_partial=bool(partials) and partial_cfg.trail_after_first,
     )
 
 
