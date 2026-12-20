@@ -1,0 +1,200 @@
+"""Decisión #50: pausa por sentido tras 2 stops, stop que sigue al precio tras el parcial y días de resultados."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from core.contracts import Direction, StopKind, TradeProposal
+from engine.earnings_dates import CachedEarningsDates, business_days_between, near_release
+from engine.partial_exits import PartialState
+from engine.runner import EngineConfig
+from portfolio.trade_plan import PartialExit, PartialExitConfig, TradePlan, build_plan
+from tests.helpers_engine import T0, make_bars, stock
+from tests.test_engine_review import avail, sim_world
+
+AAA, BBB, CCC = stock("AAA"), stock("BBB"), stock("CCC")
+
+
+def _proposal(instrument: Any, direction: Direction, now: datetime) -> TradeProposal:
+    return TradeProposal(
+        instrument=instrument,
+        created_at=now,
+        direction=direction,
+        probability=0.6,
+        proposed_fraction=0.005,
+        stop_distance=0.05,
+        contributing_signals=(),
+        reason="prueba",
+    )
+
+
+# ------------------------------------------------------------------ 1. pausa por sentido
+
+
+def _engine(**config: Any) -> Any:
+    bars = make_bars(AAA, [100.0] * 30)
+    engine, _, journal = sim_world(bars, {}, [AAA])
+    engine.config = replace(engine.config, **config)
+    return engine, journal
+
+
+def test_two_losing_stops_same_side_same_day_pause_that_side() -> None:
+    engine, journal = _engine(direction_pause_stops=2)
+    now = datetime(2026, 12, 17, 18, 0, tzinfo=UTC)  # 13:00 en Nueva York
+    engine._state.stopped_out[BBB] = (now - timedelta(hours=3), Direction.SHORT)
+    assert not engine._cooling_down(AAA, _proposal(AAA, Direction.SHORT, now), None, now)  # con 1 aún no
+    engine._state.stopped_out[CCC] = (now - timedelta(hours=1), Direction.SHORT)
+    assert engine._cooling_down(AAA, _proposal(AAA, Direction.SHORT, now), None, now)
+    assert any("pausa por sentido" in n.message and "BBB, CCC" in n.message for n in journal.notes)
+    assert not engine._cooling_down(AAA, _proposal(AAA, Direction.LONG, now), None, now)  # el otro sentido sí
+    tomorrow = now + timedelta(days=1)
+    assert not engine._cooling_down(AAA, _proposal(AAA, Direction.SHORT, tomorrow), None, tomorrow)
+
+
+def test_direction_pause_off_and_validation() -> None:
+    engine, _ = _engine(direction_pause_stops=0)
+    now = datetime(2026, 12, 17, 18, 0, tzinfo=UTC)
+    engine._state.stopped_out[BBB] = (now, Direction.SHORT)
+    engine._state.stopped_out[CCC] = (now, Direction.SHORT)
+    assert not engine._cooling_down(AAA, _proposal(AAA, Direction.SHORT, now), None, now)
+    with pytest.raises(ValueError):
+        EngineConfig(direction_pause_stops=-1)
+    with pytest.raises(ValueError):
+        EngineConfig.from_dict({"earnings_blackout_days": 1.5})
+    cfg = EngineConfig.from_dict({"direction_pause_stops": 2, "earnings_blackout_days": 1})
+    assert (cfg.direction_pause_stops, cfg.earnings_blackout_days) == (2, 1)
+
+
+# ------------------------------------------------------------------ 2. stop que sigue al precio tras el parcial
+
+
+def _plan(trail: bool) -> TradePlan:
+    return TradePlan(
+        instrument=AAA,
+        created_at=T0,
+        direction=Direction.LONG,
+        entry=100.0,
+        stop=95.0,
+        target=130.0,
+        stop_distance=0.05,
+        target_distance=0.30,
+        cost_fraction=0.001,
+        reward_risk=5.0,
+        partials=(PartialExit(at_price=105.0, at_r=1.0, close_fraction=0.5),),
+        move_stop_to_breakeven=True,
+        trail_after_partial=trail,
+    )
+
+
+def _run(trail: bool, steps: int | None = None) -> Any:
+    # Entra a 100, +1R a 106 (vende la mitad), sube a 114 y cae a 107: con trailing sale cerca de 108,3.
+    closes = [100.0] * 5 + [106.0, 110.0, 114.0, 114.0, 107.0, 107.0]
+    engine, broker, journal = sim_world(
+        make_bars(AAA, closes), {T0 + timedelta(days=3): Direction.LONG}, [AAA], broker_stops=True
+    )
+    engine.director.plans = {AAA: _plan(trail)}  # type: ignore[attr-defined]
+    for i in range(len(closes) if steps is None else steps):
+        engine.step(avail(i))
+    return engine, broker, journal
+
+
+def test_after_first_partial_the_stop_trails_the_price() -> None:
+    engine, broker, journal = _run(True)
+    entry, partial, stop = journal.fills
+    assert stop.quantity == -(entry.quantity + partial.quantity)
+    assert stop.price > 105.0  # asegura ganancia: sin trailing seguiría en la entrada
+    assert any("sigue al precio" in n.message for n in journal.notes)
+
+
+def test_without_trail_the_rest_keeps_the_breakeven_stop() -> None:
+    engine, broker, journal = _run(False)
+    assert len(journal.fills) == 2  # 107 no toca el stop en la entrada
+    assert not any("sigue al precio" in n.message for n in journal.notes)
+
+
+def test_plan_and_state_carry_the_trail_flag() -> None:
+    cfg = PartialExitConfig.from_dict({"enabled": True, "trail_after_first": True})
+    plan = build_plan(AAA, T0, Direction.LONG, 100.0, 0.05, 0.3, 0.001, cfg)
+    assert plan.trail_after_partial and "sigue al precio" in plan.summary()
+    state = PartialState.from_plan(plan, 10.0)
+    assert state is not None and state.trail
+    assert PartialState.from_dict(state.to_dict()) == state
+    assert not PartialState.from_dict({**state.to_dict(), "trail": False}).trail
+    old = state.to_dict()
+    del old["trail"]
+    assert not PartialState.from_dict(old).trail  # estado guardado por una versión anterior
+
+
+def test_engine_backup_stop_becomes_trailing() -> None:
+    engine, _, _ = _run(True, steps=8)
+    stop = engine.stops[AAA]
+    assert stop.kind is StopKind.TRAILING and stop.level(100.0) > 100.0  # el respaldo del motor también sube
+
+
+# ------------------------------------------------------------------ 3. días de resultados
+
+
+class _FakeEarnings:
+    def __init__(self, dates: list[date]) -> None:
+        self.dates = dates
+        self.calls = 0
+
+    def release_dates(self, symbol: str, now: datetime) -> list[date]:
+        self.calls += 1
+        return self.dates if symbol == "AAA" else []
+
+
+def test_no_entry_near_earnings() -> None:
+    closes = [100.0] * 10
+    engine, _, journal = sim_world(make_bars(AAA, closes), {T0 + timedelta(days=3): Direction.LONG}, [AAA])
+    engine.config = replace(engine.config, earnings_blackout_days=1)
+    release = (avail(3)).astimezone(UTC).date()  # 2024-01-04 (jueves): las velas salen a las 22:00 UTC
+    engine.earnings = _FakeEarnings([release])
+    for i in range(len(closes)):
+        engine.step(avail(i))
+    assert journal.fills == []
+    notes = [n.message for n in journal.notes if "resultados" in n.message]
+    assert len(notes) == 1 and "2024-01-04" in notes[0]  # una nota por presentación, no una por vela
+
+
+def test_earnings_far_away_does_not_block() -> None:
+    closes = [100.0] * 10
+    engine, _, journal = sim_world(make_bars(AAA, closes), {T0 + timedelta(days=3): Direction.LONG}, [AAA])
+    engine.config = replace(engine.config, earnings_blackout_days=1)
+    engine.earnings = _FakeEarnings([date(2024, 2, 15)])
+    for i in range(len(closes)):
+        engine.step(avail(i))
+    assert len(journal.fills) == 1
+
+
+def test_business_days_and_near_release() -> None:
+    assert business_days_between(date(2026, 12, 18), date(2026, 12, 21)) == 1  # viernes → lunes
+    assert business_days_between(date(2026, 12, 21), date(2026, 12, 18)) == -1
+    now = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # lunes
+    assert near_release([date(2026, 12, 18)], now, 1) == date(2026, 12, 18)
+    assert near_release([date(2026, 12, 23)], now, 1) is None
+    assert near_release([date(2026, 12, 22)], now, 1) == date(2026, 12, 22)
+
+
+def test_cached_dates_once_per_day_and_failures_are_neutral() -> None:
+    calls: list[str] = []
+
+    def fetch(symbol: str) -> list[date]:
+        calls.append(symbol)
+        if symbol == "BAD":
+            raise OSError("sin red")
+        return [date(2026, 12, 22)] if len(calls) == 1 else [date(2027, 3, 1)]
+
+    cache = CachedEarningsDates(fetch)
+    now = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
+    assert cache.release_dates("AAA", now) == [date(2026, 12, 22)]
+    assert cache.release_dates("AAA", now + timedelta(hours=2)) == [date(2026, 12, 22)]
+    assert calls == ["AAA"]
+    # Al día siguiente Yahoo ya da la próxima: la vista se recuerda (día después de resultados).
+    assert cache.release_dates("AAA", now + timedelta(days=1)) == [date(2026, 12, 22), date(2027, 3, 1)]
+    assert cache.release_dates("BAD", now) == []
+    assert cache.release_dates("BAD", now) == [] and calls.count("BAD") == 1

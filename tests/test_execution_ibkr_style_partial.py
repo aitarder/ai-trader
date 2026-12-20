@@ -264,3 +264,21 @@ def test_ibkr_broker_counts_as_a_partial_exit_broker() -> None:
 
     broker, _ = world()
     assert isinstance(broker, SupportsPartialExit)
+
+
+def test_trail_stop_sends_a_trail_with_its_floor_at_the_entry() -> None:
+    """Decisión #50: tras el primer parcial el stop del resto es un TRAIL que arranca en la entrada."""
+    broker, client = world(stops=True)
+    enter(broker, client)
+    broker.submit_partial(partial_verdict(4), T2)
+    assert broker.move_stop_to_breakeven(SPY)
+    assert broker.trail_stop(SPY)
+    sent = len(client.placed)
+    broker.fills(T2 + timedelta(minutes=1))
+    _, stop = client.placed[sent:]
+    assert (stop.order_type, stop.quantity, stop.trailing_percent, stop.trail_stop_price) == ("TRAIL", 6, 5.0, 100.0)
+
+
+def test_trail_stop_without_a_position_does_nothing() -> None:
+    broker, _ = world(stops=True)
+    assert not broker.trail_stop(SPY)
