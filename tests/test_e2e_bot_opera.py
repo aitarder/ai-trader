@@ -116,7 +116,7 @@ def test_riesgo_por_operacion_entre_1_y_2_por_ciento_salvo_recortes(alcista: Sim
                 assert risked >= 0.0095 - v.estimated_costs / CAPITAL
 
 
-def test_nunca_mas_de_8_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
+def test_nunca_mas_de_20_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
     def greedy(session: Any) -> None:  # sin presupuesto del director ni pausa: que quiera entrar todo lo posible
         d = session.engine.director
         d.params = replace(
@@ -129,11 +129,11 @@ def test_nunca_mas_de_8_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
 
     sim = Simulacro(days=6, scenario="alcista", seed=7, config_hook=greedy).run()
     risk: Any = sim.session.engine.risk
-    assert risk.entry_limit.max_entries == 8
+    assert risk.entry_limit.max_entries == 20  # #49
     per_day: dict[Any, int] = {}
     for r in sim.entries():
         per_day[r.decided_at.date()] = per_day.get(r.decided_at.date(), 0) + 1
-    assert per_day and max(per_day.values()) <= 8
+    assert per_day and max(per_day.values()) <= 20
 
     def tight(session: Any) -> None:
         greedy(session)
