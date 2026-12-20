@@ -52,8 +52,9 @@ def _signature(sim: Simulacro, until: datetime | None = None) -> list[tuple[str,
 def test_abre_varias_entradas_en_un_mercado_con_tendencias(alcista: Simulacro) -> None:
     assert not alcista.step_errors
     longs = [r for r in alcista.entries() if r.verdict.proposal.direction is Direction.LONG]
-    assert len(alcista.entries()) >= 5
-    assert len(longs) >= 5
+    # #49: como mucho 2 posiciones abiertas en el mismo sentido, así que en un mercado alcista entran menos a la vez
+    assert len(alcista.entries()) >= 3
+    assert len(longs) >= 3
     # y las abre de verdad en el broker: cada entrada aprobada tiene su orden de mercado y su ejecución
     opened = [e for e in alcista.client.log if e.order_type == "MKT"]
     assert len(opened) >= len(alcista.entries())
