@@ -37,7 +37,9 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   nuevo por el resto (cantidad de la posición − lo que falta de la parcial), así la suma nunca pasa de la
   posición y no puede abrir una contraria. Si la parcial se cancela, el stop vuelve a cubrir toda la posición.
   ``move_stop_to_breakeven``: el siguiente stop que se envíe (el redimensionado) no queda peor que el precio medio
-  (fijo y cripto; un ``TRAIL`` de IBKR no admite suelo y sigue igual, con aviso). Un FLAT anula la parcial.
+  (fijo y cripto; en un ``TRAIL`` como nivel inicial, ``trailStopPrice``). Un FLAT anula la parcial.
+  ``trail_stop`` (decisión #50): ese stop redimensionado es un ``TRAIL`` con la misma distancia y nivel inicial en
+  el precio medio, así sigue al precio y lo ganado no se devuelve entero (en cripto sigue fijo, con suelo).
 
 Seguridad: rechaza puertos y cuentas de dinero real; reconcilia posiciones al arrancar (descuadre → no arranca,
 salvo ``on_startup_mismatch: adopt``) y tras cada reconexión; nunca reenvía una orden por su cuenta; las
@@ -332,9 +334,20 @@ class IbkrBroker:
         position = self._ledger.positions.get(contract.key)
         if spec is None or position is None or abs(position.quantity) <= self._settings.quantity_tolerance:
             return False
-        if spec.trailing and contract.sec_type is not SecType.CRYPTO:
-            log.warning("%s: un TRAIL de IBKR no admite suelo; el stop sigue siendo trailing", instrument.symbol)
         self._ledger.stop_specs[contract.key] = replace(spec, breakeven=True)
+        self._save()
+        return True
+
+    def trail_stop(self, instrument: Instrument) -> bool:
+        """Decisión #50: el próximo stop del broker de esta posición (el redimensionado tras la salida parcial) es un
+        ``TRAIL`` con la misma distancia y nivel inicial en el precio medio. En cripto sigue fijo (con suelo).
+        ``False`` si la posición no tiene stop del broker."""
+        contract = self._contract(instrument)
+        spec = self._ledger.stop_specs.get(contract.key)
+        position = self._ledger.positions.get(contract.key)
+        if spec is None or position is None or abs(position.quantity) <= self._settings.quantity_tolerance:
+            return False
+        self._ledger.stop_specs[contract.key] = replace(spec, trailing=True, breakeven=True)
         self._save()
         return True
 
@@ -1014,6 +1027,8 @@ class IbkrBroker:
                 "TRAIL",
                 _PROTECTIVE_TIF,
                 trailing_percent=round(spec.distance * 100, 6),
+                # S38/#50: con suelo, el TRAIL arranca como mínimo en la entrada (``level`` ya lo lleva)
+                trail_stop_price=level if spec.breakeven else None,
             )
         else:
             request = OrderRequest(

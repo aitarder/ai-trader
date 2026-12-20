@@ -72,6 +72,7 @@ class OrderRequest:
     limit_price: float | None = None
     stop_price: float | None = None  # precio de disparo de "STP" y "STP LMT" (``auxPrice`` en IBKR)
     trailing_percent: float | None = None  # "TRAIL": distancia al mejor precio en % (p. ej. 5.0 = 5 %)
+    trail_stop_price: float | None = None  # "TRAIL": nivel inicial del stop (``trailStopPrice``), p. ej. la entrada
 
     def __post_init__(self) -> None:
         if not self.quantity > 0:
@@ -82,6 +83,8 @@ class OrderRequest:
             raise ValueError(f"una orden {self.order_type} necesita precio de stop positivo")
         if self.order_type == "TRAIL" and (self.trailing_percent is None or not 0 < self.trailing_percent < 100):
             raise ValueError("una orden TRAIL necesita un porcentaje entre 0 y 100")
+        if self.trail_stop_price is not None and not self.trail_stop_price > 0:
+            raise ValueError("trail_stop_price debe ser positivo")
 
 
 class OrderStatus(StrEnum):

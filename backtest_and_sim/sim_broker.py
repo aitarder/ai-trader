@@ -276,6 +276,18 @@ class SimBroker:
         stop.breakeven = True
         return True
 
+    def trail_stop(self, instrument: Instrument) -> bool:
+        """Decisión #50: el stop vivo pasa a trailing (misma distancia) desde el último precio, sin bajar (largo) de la
+        entrada. ``False`` si no hay stop."""
+        stop = self._stops.get(instrument)
+        holding = self._holdings.get(instrument)
+        if stop is None or holding is None:
+            return False
+        stop.trailing = True
+        stop.breakeven = True
+        stop.extreme = holding.last_price  # como IBKR: sigue al precio desde ahora, no desde el mejor de antes
+        return True
+
     def take_execution_records(self) -> list[ExecutionRecord]:
         """Registros de ahorro de ejecución (S31) desde la última llamada; el motor los pasa al diario."""
         out, self._exec_records = self._exec_records, []

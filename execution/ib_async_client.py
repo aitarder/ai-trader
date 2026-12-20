@@ -129,6 +129,8 @@ class IbAsyncClient:
             order.auxPrice = request.stop_price  # precio de disparo de STP y STP LMT
         if request.trailing_percent is not None:
             order.trailingPercent = request.trailing_percent
+        if request.trail_stop_price is not None:
+            order.trailStopPrice = request.trail_stop_price  # nivel inicial del TRAIL (decisión #50: la entrada)
         trade = self._ib.placeOrder(contract, order)
         self._ib.sleep(0)
         return int(trade.order.orderId)

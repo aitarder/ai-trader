@@ -32,6 +32,13 @@ class SupportsPartialExit(Protocol):
     def move_stop_to_breakeven(self, instrument: Instrument) -> bool: ...
 
 
+@runtime_checkable
+class SupportsTrailAfterPartial(Protocol):
+    """Broker que sabe convertir el stop del resto en trailing con suelo en la entrada (decisión #50)."""
+
+    def trail_stop(self, instrument: Instrument) -> bool: ...
+
+
 def quantity_step(instrument: Instrument) -> float:
     """Paso de cantidad: unidades enteras en acciones, ETF e índices (IBKR no acepta fracciones por API)."""
     if instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX):
@@ -48,6 +55,7 @@ class PartialState:
     levels: tuple[tuple[float, float], ...]  # (precio, fracción de la cantidad inicial)
     done: int = 0
     breakeven: bool = False  # subir el stop a la entrada tras el primero
+    trail: bool = False  # decisión #50: tras el primero, el stop del resto sigue al precio (suelo en la entrada)
 
     @classmethod
     def from_plan(cls, plan: TradePlan, quantity: float) -> PartialState | None:
@@ -55,7 +63,7 @@ class PartialState:
         if not plan.partials or quantity <= 0 or plan.direction is Direction.FLAT:
             return None
         levels = tuple((p.at_price, p.close_fraction) for p in plan.partials)
-        return cls(plan.direction, abs(quantity), levels, 0, plan.move_stop_to_breakeven)
+        return cls(plan.direction, abs(quantity), levels, 0, plan.move_stop_to_breakeven, plan.trail_after_partial)
 
     def next_exit(self, close: float, position_quantity: float, step: float) -> tuple[float, float] | None:
         """``(cantidad, nivel)`` a cerrar si el cierre cruza el siguiente nivel; ``None`` si no toca.
@@ -86,6 +94,7 @@ class PartialState:
             "levels": [list(level) for level in self.levels],
             "done": self.done,
             "breakeven": self.breakeven,
+            "trail": self.trail,
         }
 
     @classmethod
@@ -96,7 +105,8 @@ class PartialState:
             tuple((float(a), float(b)) for a, b in data["levels"]),
             int(data.get("done", 0)),
             bool(data.get("breakeven", False)),
+            bool(data.get("trail", False)),
         )
 
 
-__all__ = ["PartialState", "SupportsPartialExit", "quantity_step"]
+__all__ = ["PartialState", "SupportsPartialExit", "SupportsTrailAfterPartial", "quantity_step"]
