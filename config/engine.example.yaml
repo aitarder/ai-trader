@@ -16,6 +16,10 @@ enforce_stops: true
 # teniendo). Mientras está pendiente, el activo no recibe órdenes nuevas (evita duplicados).
 pending_order_timeout_hours: 120
 reentry_cooldown_hours: 72         # pausa tras un stop con pérdida: 3 días sin volver a entrar en el mismo activo y lado (14 dic; 0 = sin pausa)
+direction_pause_stops: 2           # decisión #50: con 2 stops con pérdida en el mismo sentido (largo o corto) el mismo día de bolsa,
+                                   # no se abre nada más en ese sentido hasta el día siguiente (0 = sin pausa)
+earnings_blackout_days: 1          # decisión #50: sin entradas nuevas en una acción desde 1 día de bolsa antes hasta 1 después de sus
+                                   # resultados (fechas de Yahoo; solo en vivo, en backtest no hay fechas point-in-time). 0 = apagado
 
 # Estado del motor (kill-switch, stops, órdenes pendientes) y diario en modo paper/live. Ignorado por git.
 state_path: engine_state/engine_state.json

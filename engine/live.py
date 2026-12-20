@@ -60,6 +60,7 @@ from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
+from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
@@ -615,6 +616,8 @@ def build_session(
         event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
+        # Decisión #50: fechas de resultados de Yahoo para no abrir en días de resultados (solo en vivo).
+        earnings=CachedEarningsDates() if engine_config.earnings_blackout_days > 0 else None,
     )
     state_dir = engine_config.state_path.parent if engine_config.state_path is not None else None
     return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
