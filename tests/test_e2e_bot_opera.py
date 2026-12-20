@@ -52,8 +52,9 @@ def _signature(sim: Simulacro, until: datetime | None = None) -> list[tuple[str,
 def test_abre_varias_entradas_en_un_mercado_con_tendencias(alcista: Simulacro) -> None:
     assert not alcista.step_errors
     longs = [r for r in alcista.entries() if r.verdict.proposal.direction is Direction.LONG]
-    assert len(alcista.entries()) >= 5
-    assert len(longs) >= 5
+    # #49: como mucho 2 posiciones abiertas en el mismo sentido, así que en un mercado alcista entran menos a la vez
+    assert len(alcista.entries()) >= 3
+    assert len(longs) >= 3
     # y las abre de verdad en el broker: cada entrada aprobada tiene su orden de mercado y su ejecución
     opened = [e for e in alcista.client.log if e.order_type == "MKT"]
     assert len(opened) >= len(alcista.entries())
@@ -115,7 +116,7 @@ def test_riesgo_por_operacion_entre_1_y_2_por_ciento_salvo_recortes(alcista: Sim
                 assert risked >= 0.0095 - v.estimated_costs / CAPITAL
 
 
-def test_nunca_mas_de_8_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
+def test_nunca_mas_de_20_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
     def greedy(session: Any) -> None:  # sin presupuesto del director ni pausa: que quiera entrar todo lo posible
         d = session.engine.director
         d.params = replace(
@@ -128,11 +129,11 @@ def test_nunca_mas_de_8_entradas_al_dia_y_el_techo_de_risk_manda() -> None:
 
     sim = Simulacro(days=6, scenario="alcista", seed=7, config_hook=greedy).run()
     risk: Any = sim.session.engine.risk
-    assert risk.entry_limit.max_entries == 8
+    assert risk.entry_limit.max_entries == 20  # #49
     per_day: dict[Any, int] = {}
     for r in sim.entries():
         per_day[r.decided_at.date()] = per_day.get(r.decided_at.date(), 0) + 1
-    assert per_day and max(per_day.values()) <= 8
+    assert per_day and max(per_day.values()) <= 20
 
     def tight(session: Any) -> None:
         greedy(session)

@@ -87,9 +87,9 @@ def test_day_is_utc() -> None:
 def test_example_config_has_the_ceiling_and_two_percent_risk() -> None:
     cfg = load_config("risk_limits")
     assert cfg["risk_per_trade"] == 0.02  # decisión #35
-    assert cfg["max_trades_per_day"] == 8  # decisión #34
+    assert cfg["max_trades_per_day"] == 20  # decisión #34, 20 desde #49
     loaded = load_risk_limits()
-    assert loaded.max_trades_per_day == 8 and loaded.risk_per_trade == 0.02
+    assert loaded.max_trades_per_day == 20 and loaded.risk_per_trade == 0.02
 
 
 def test_config_without_the_key_has_no_ceiling() -> None:

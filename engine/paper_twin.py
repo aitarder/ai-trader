@@ -42,6 +42,7 @@ from portfolio.director import VotingDirector
 from portfolio.ml_weights import apply_weights
 from portfolio.params import load_params
 from risk.costs import CostModel
+from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
@@ -166,7 +167,13 @@ def build_twin(
         universe=list(universe),
         strategies=default_strategies(reader, list(universe)),
         director=VotingDirector(reader, costs, params, allow_short=limits.allow_short),
-        risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
+        risk=RiskEngine(
+            limits,
+            costs,
+            kill_switch,
+            vol_target=PortfolioVolTarget(reader),
+            entry_filters=EntryFilters(reader, list(universe)),
+        ),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,

@@ -78,6 +78,7 @@ from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
 from portfolio.params import load_params
 from risk.costs import CostModel
+from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
@@ -598,7 +599,13 @@ def build_session(
             if strategy_ids is None or s.strategy_id in strategy_ids
         ],
         director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
-        risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
+        risk=RiskEngine(
+            limits,
+            costs,
+            kill_switch,
+            vol_target=PortfolioVolTarget(reader),
+            entry_filters=EntryFilters(reader, config.universe),
+        ),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,

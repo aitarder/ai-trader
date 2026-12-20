@@ -47,6 +47,7 @@ from execution.order_style import OrderStyle
 from portfolio.director import VotingDirector
 from portfolio.params import PortfolioParams
 from risk.costs import CostModel
+from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
@@ -226,7 +227,13 @@ def run_backtest(
         universe=universe,
         strategies=chosen,
         director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
-        risk=RiskEngine(limits, costs, kill_switch, vol_target=PortfolioVolTarget(reader)),
+        risk=RiskEngine(
+            limits,
+            costs,
+            kill_switch,
+            vol_target=PortfolioVolTarget(reader),
+            entry_filters=EntryFilters(reader, universe),
+        ),
         broker=broker,
         journal=journal,
         kill_switch=kill_switch,

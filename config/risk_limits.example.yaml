@@ -10,7 +10,7 @@ max_total_drawdown: 0.10        # drawdown que activa el kill-switch (10 %); con
                                 # seguidas. SIN CAMBIAR: la pérdida máxima total es decisión pendiente de Carlos y Sebastián
 kill_switch_auto: false         # decisión #39 (Sebastián, 14 dic): el kill-switch SOLO se activa a mano (app/API). Llegar a
                                 # max_total_drawdown ya no lo activa: queda como aviso. true = comportamiento antiguo (#28)
-max_trades_per_day: 8           # TECHO FIJO de entradas nuevas por día (decisión #34, S35); el director decide cuántas
+max_trades_per_day: 20          # TECHO FIJO de entradas nuevas por día (#34; 20 desde el 20 dic, #49); el director decide cuántas
                                 # hace falta (presupuesto diario) pero nunca pasa de aquí. Cierres y stops no cuentan
 max_exposure_per_asset: 0.20    # valor de una posición / capital asignado. Con 2 % de riesgo este tope manda cuando el stop es < 10 %:
                                 # el riesgo real es entonces 20 % × stop (p. ej. stop 4 % → 0,8 %). Ajustarlo es decisión de Carlos
@@ -33,6 +33,16 @@ vol_target:
   target_vol: 0.10              # 10 % anual
   window: 20                    # retornos diarios
   min_returns: 10               # con menos historia del activo nuevo no se limita
+
+# Controles antes de cada entrada (decisión #49, 20 dic: tras 7 cortos seguidos con el mercado al alza). Solo frenan
+# entradas; cerrar siempre se puede. Ver risk/entry_filters.py. PROVISIONAL hasta revisarlo con Carlos.
+entry_filters:
+  enabled: true
+  sma_days: 50                  # media de cierres diarios que marca la tendencia
+  min_days: 30                  # con menos cierres, ese control no se aplica
+  breadth_block: 0.6            # si el 60 % o más del universo cierra sobre su media, no se abren cortos; con el 40 % o menos, no se abren largos
+  min_breadth_assets: 5
+  max_same_direction: 2         # como mucho 2 posiciones abiertas en el mismo sentido
 
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.
