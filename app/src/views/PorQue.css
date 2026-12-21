@@ -285,9 +285,15 @@
   gap: 12px;
 }
 .pq-hold {
-  border-top: 3px solid transparent;
-  border-image: linear-gradient(90deg, var(--pq-a), var(--pq-c)) 1;
-  border-image-slice: 1 0 0 0;
+  position: relative;
+  overflow: hidden;
+}
+.pq-hold::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--pq-a), var(--pq-b), var(--pq-c));
 }
 
 /* línea de tiempo */
