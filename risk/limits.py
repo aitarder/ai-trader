@@ -14,18 +14,20 @@ from typing import Any
 from core.config import load_config
 
 CONFIG_NAME = "risk_limits"
+# Tope absoluto de ``max_gross_exposure``: el margen Reg T de IBKR deja como mucho 2 × la equity de un día para otro.
+MAX_GROSS_LEVERAGE = 2.0
 
 
-def _fraction(data: Mapping[str, Any], key: str, *, allow_zero: bool = False) -> float:
-    """Lee ``key`` como fracción en (0, 1] (o [0, 1] con ``allow_zero``)."""
+def _fraction(data: Mapping[str, Any], key: str, *, allow_zero: bool = False, upper: float = 1.0) -> float:
+    """Lee ``key`` como fracción en (0, upper] (o [0, upper] con ``allow_zero``)."""
     if key not in data:
         raise ValueError(f"falta '{key}' en la configuración de riesgo")
     value = data[key]
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"'{key}' debe ser un número, recibido {value!r}")
     low_ok = value >= 0 if allow_zero else value > 0
-    if not (low_ok and value <= 1):
-        raise ValueError(f"'{key}' debe estar entre 0 y 1, recibido {value}")
+    if not (low_ok and value <= upper):
+        raise ValueError(f"'{key}' debe estar entre 0 y {upper:g}, recibido {value}")
     return float(value)
 
 
@@ -38,7 +40,9 @@ class RiskLimits:
     max_daily_loss: float  # pérdida diaria que bloquea nuevas entradas
     max_total_drawdown: float  # drawdown que activa el kill-switch
     max_exposure_per_asset: float  # valor de una posición / capital asignado
-    max_gross_exposure: float  # suma de |posiciones| / capital asignado (<= 1: sin apalancamiento)
+    # Suma de |posiciones| / capital asignado. <= 1: sin apalancamiento; hasta 2 (``MAX_GROSS_LEVERAGE``) usa el margen
+    # de la cuenta, y entonces Σ|posiciones| + la nueva + costes nunca pasa de ``max_gross_exposure`` × equity.
+    max_gross_exposure: float
     allow_short: bool
     # Techo fijo de entradas nuevas por día (decisión #34, S35). ``None`` = sin techo (compatible).
     # El director decide cuántas hace falta (presupuesto adaptativo) pero NUNCA puede pasar de este número.
@@ -53,6 +57,11 @@ class RiskLimits:
     # Bajar el riesgo en las rachas malas sin cerrar nada: ``((0.05, 0.5), (0.075, 0.25))`` = con un drawdown >= 5 %
     # las entradas nuevas arriesgan la mitad y con >= 7,5 % un cuarto. Vacío = no se aplica.
     drawdown_scaling: tuple[tuple[float, float], ...] = ()
+
+    @property
+    def leverage(self) -> float:
+        """Veces la equity que pueden sumar las posiciones (1 = sin margen)."""
+        return max(1.0, self.max_gross_exposure)
 
     def exposure_cap(self, asset_class: str) -> float:
         """Tope de exposición de una posición de esa clase (fracción del capital asignado)."""
@@ -107,7 +116,7 @@ class RiskLimits:
             max_daily_loss=_fraction(data, "max_daily_loss"),
             max_total_drawdown=_fraction(data, "max_total_drawdown"),
             max_exposure_per_asset=_fraction(data, "max_exposure_per_asset"),
-            max_gross_exposure=_fraction(data, "max_gross_exposure"),
+            max_gross_exposure=_fraction(data, "max_gross_exposure", upper=MAX_GROSS_LEVERAGE),
             allow_short=allow_short,
             max_trades_per_day=max_trades,
             kill_switch_auto=auto,

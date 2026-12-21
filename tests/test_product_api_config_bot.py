@@ -125,7 +125,7 @@ def test_tipos_y_rangos() -> None:
         ("scanner.enabled", 1),
         ("risk_limits.risk_per_trade", float("nan")),
         ("risk_limits.risk_per_trade", "0.02"),
-        ("risk_limits.max_gross_exposure", 2.0),
+        ("risk_limits.max_gross_exposure", 2.5),
     ):
         with pytest.raises(ConfigBotError):
             coerce(POR_ID[campo], bad)

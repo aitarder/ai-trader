@@ -20,7 +20,7 @@ def test_limits_from_config_file() -> None:
     loaded = load_risk_limits()
     assert loaded.allow_short is True
     assert 0 < loaded.risk_per_trade <= 1
-    assert loaded.max_gross_exposure <= 1
+    assert loaded.max_gross_exposure <= 2
 
 
 @pytest.mark.parametrize(
@@ -29,7 +29,7 @@ def test_limits_from_config_file() -> None:
         ("risk_per_trade", 0),
         ("risk_per_trade", -0.1),
         ("max_daily_loss", 1.5),
-        ("max_gross_exposure", 1.2),  # sin apalancamiento
+        ("max_gross_exposure", 2.5),  # más que el margen Reg T
         ("max_exposure_per_asset", "0.2"),
         ("max_total_drawdown", True),
         ("allocated_capital", 0),
