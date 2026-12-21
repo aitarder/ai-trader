@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Card, Empty, ErrorState, Switch, useToast, Dialog } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 
@@ -51,7 +51,8 @@ export function ConfigBot() {
   const [error, setError] = useState<string | null>(null);
   const [valores, setValores] = useState<Record<string, string>>({});
 
-  useEffect(() => setEdit({}), [res.data]);
+  // Los cambios sin guardar NO se borran al recargar los datos (guardar una clave, una estrategia o un aviso
+  // recarga la pantalla): antes eso apagaba solos los interruptores que aún no se habían guardado.
   if (res.error && !res.data) return <Card><ErrorState error={res.error} onRetry={res.refresh} /></Card>;
   if (!res.data) return <Card><Empty title="Cargando…" /></Card>;
   const d = res.data;
@@ -64,6 +65,7 @@ export function ConfigBot() {
       setAvisos(r.avisos);
       toast(r.mensaje);
       setConfirmar(null);
+      setEdit({});
       res.refresh();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
