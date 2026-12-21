@@ -45,6 +45,8 @@ MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se mand
 WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
 DEFAULT_NAME = "Jordan Belfort"
 DAILY_REPORT_PREFIX = "informe diario: "  # = engine.daily_report.NOTE_PREFIX (la API no importa el motor)
+REPORT_KEY = "informe:"  # el resumen del día va siempre suelto (nunca dentro de «avisos acumulados»)
+REPORT_MAX_CHARS = 3500  # ntfy admite 4 KB por aviso
 RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
 
 
@@ -142,8 +144,10 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
         elif kind == "note":
             text = str(e.get("mensaje") or "")
             if text.startswith(DAILY_REPORT_PREFIX):  # informe diario tras el cierre (engine.daily_report)
-                body = text.removeprefix(DAILY_REPORT_PREFIX)
-                out.append(Message(f"informe:{at}", "Informe diario", body[:400], "default", "bar_chart"))
+                # 1.ª línea: titular; resto (si lo hay): resumen para el móvil con el porqué de cada operación.
+                headline, _, phone = text.removeprefix(DAILY_REPORT_PREFIX).partition("\n")
+                body = (phone.strip() or headline)[:REPORT_MAX_CHARS]
+                out.append(Message(f"{REPORT_KEY}{at}", "Resumen del día", body, "default", "bar_chart"))
             elif text.startswith("descarte del director: "):
                 continue  # descartes normales: van al informe diario, no al móvil uno a uno
             elif any(word in text.lower() for word in ERROR_WORDS):
@@ -335,6 +339,8 @@ class Notifier:
             ok = None if self.allowed is None else set(self.allowed())
             wanted = [m for m in journal if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             urgent = [m for m in alerts if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
+            urgent += [m for m in wanted if m.key.startswith(REPORT_KEY)]
+            wanted = [m for m in wanted if not m.key.startswith(REPORT_KEY)]
             held = self._held()
             if self.config.is_quiet(self.clock()):  # horas de clase: se guarda todo y se manda al terminar
                 seen.update(m.key for m in all_new)
@@ -345,7 +351,7 @@ class Notifier:
             if held:
                 self.send(self.config, held_summary(held))
                 sent += 1
-            for m in urgent:  # la salud va siempre suelta: nunca se esconde en un resumen
+            for m in urgent:  # la salud y el resumen del día van siempre sueltos: nunca se esconden en un resumen
                 self.send(self.config, m)
             if len(wanted) > MAX_PER_ROUND:
                 summary = Message(

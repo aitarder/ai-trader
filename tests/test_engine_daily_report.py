@@ -178,7 +178,8 @@ def test_runner_una_vez_por_dia_y_nota_para_el_movil(tmp_path: Path) -> None:
     assert len(journal.notes) == 1 and journal.notes[0].message.startswith("informe diario: 18-12;")
     api_entry = {"tipo": "note", "at": after_close.isoformat(), "mensaje": journal.notes[0].message}
     messages = messages_from_entries([api_entry])
-    assert [m.title for m in messages] == ["Informe diario"]
+    assert [m.title for m in messages] == ["Resumen del día"]
+    assert messages[0].body.startswith("18-12: ganado +100 $ (+1,0 %), cuenta 10.100 $.")
     skip = {"tipo": "note", "at": after_close.isoformat(), "mensaje": "descarte del director: error raro"}
     assert messages_from_entries([skip]) == []
 
@@ -242,3 +243,69 @@ def test_el_motor_apunta_los_descartes_del_director() -> None:
     skips = [n for n in journal.notes if n.message.startswith("descarte del director: ")]
     assert skips and skips[0].instrument == aaa
     assert classify(skips[0].message.removeprefix("descarte del director: ")) == "Cupo diario de entradas"
+
+
+def _exits_journal() -> list[dict[str, Any]]:
+    return [
+        _equity("2026-12-17T20:55:00+00:00", 10_000.0),
+        _decision("2026-12-17T14:55:00+00:00", "MSFT", "short", "approve", []),
+        _fill("2026-12-17T15:00:00+00:00", "MSFT", -4, 420.0),  # corto del jueves
+        _decision("2026-12-18T15:00:00+00:00", "AAPL", "long", "approve", []),
+        _fill("2026-12-18T15:05:00+00:00", "AAPL", 10, 100.0),
+        _fill("2026-12-18T16:00:00+00:00", "AAPL", -10, 97.0),  # sin cierre aprobado: el stop del broker
+        _decision("2026-12-18T18:55:00+00:00", "MSFT", "flat", "approve", []),
+        _fill("2026-12-18T19:00:00+00:00", "MSFT", 4, 410.0),
+        _decision("2026-12-18T19:30:00+00:00", "XOM", "long", "approve", []),
+        _fill("2026-12-18T19:35:00+00:00", "XOM", 10, 100.0),  # abierta hoy, sigue abierta
+        _equity("2026-12-18T21:00:00+00:00", 9_990.0),
+    ]
+
+
+def test_resumen_movil_con_el_porque_de_cada_operacion() -> None:
+    report = build_report(_exits_journal(), DAY)
+    by_symbol = {t.symbol: t for t in report.closed}
+    assert by_symbol["AAPL"].side == "largo" and by_symbol["AAPL"].closed_because == "saltó el stop"
+    assert by_symbol["AAPL"].opened_because == "trend v2 a favor"
+    assert by_symbol["MSFT"].side == "corto" and by_symbol["MSFT"].closed_because.startswith("lo cerró el motor")
+    text = report.phone_text()
+    lines = text.splitlines()
+    assert lines[0] == "18-12: perdido −10 $ (−0,1 %), cuenta 9.990 $."
+    assert lines[1].startswith("Cerradas 2 (1 ganan, 1 pierden)")
+    assert "• AAPL largo −32 $. Entró: trend v2 a favor. Salió: saltó el stop." in lines
+    assert any(line.startswith("• MSFT corto +38 $") for line in lines)
+    assert "Abiertas hoy (2):" in lines and "Abiertas al cierre: XOM." in lines
+    assert len(report.phone_text(limit=150)) <= 150
+
+
+def test_salida_parcial_y_luego_stop() -> None:
+    journal = [
+        _decision("2026-12-18T15:00:00+00:00", "AAPL", "long", "approve", []),
+        _fill("2026-12-18T15:05:00+00:00", "AAPL", 10, 100.0),
+        _decision("2026-12-18T16:00:00+00:00", "AAPL", "flat", "approve", []),
+        _fill("2026-12-18T16:05:00+00:00", "AAPL", -5, 103.0),
+        _fill("2026-12-18T17:00:00+00:00", "AAPL", -5, 100.0),
+    ]
+    journal[2]["verdict"]["proposal"]["reason"] = "salida parcial 1/2: cierre 103 cruza 103"
+    (trade,) = build_report(journal, DAY).closed
+    assert trade.closed_because == "salida parcial con beneficio; luego saltó el stop"
+
+
+def test_el_resumen_del_dia_nunca_se_esconde_entre_avisos_acumulados(tmp_path: Path) -> None:
+    from product_api.notificaciones import MAX_PER_ROUND, Notifier, NtfyConfig
+
+    at = "2026-12-18T21:30:00+00:00"
+    fills = [
+        {"tipo": "fill", "at": f"2026-12-18T20:{i:02d}:00+00:00", "simbolo": "AAPL", "quantity": 1, "price": 1}
+        for i in range(MAX_PER_ROUND + 1)
+    ]
+    rows: list[Any] = []
+    sent: list[Any] = []
+    notifier = Notifier(
+        NtfyConfig("tema-de-prueba-123"), lambda: rows, tmp_path / "n.json", lambda c, m: sent.append(m)
+    )
+    notifier.prime()
+    rows += [*fills, {"tipo": "note", "at": at, "mensaje": "informe diario: 18-12; x (f.md)\nlínea 1\nlínea 2"}]
+    notifier.run_once()
+    titles = [m.title for m in sent]
+    assert "Resumen del día" in titles and "AI Trader: avisos acumulados" in titles
+    assert next(m for m in sent if m.title == "Resumen del día").body == "línea 1\nlínea 2"
