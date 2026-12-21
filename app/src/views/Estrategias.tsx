@@ -6,6 +6,7 @@ import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
 import { num, strategyName } from "../lib/format";
 import type { Strategy } from "../lib/types";
+import { PanelEstrategias } from "./PanelEstrategias";
 
 // Peso del ML (S20): entre 0,25 y 3; 1 = voto normal. Se dibuja de 0 a 3 con una marca en el 1.
 const W_MIN = 0;
@@ -30,6 +31,7 @@ export function Estrategias() {
 
   return (
     <>
+      <PanelEstrategias />
       <Card
         title="Votos y pesos"
         subtitle={

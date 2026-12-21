@@ -1,5 +1,6 @@
 """Rutas de S7e (``/salud``, ``/exportar``, ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal``,
-``/validacion``). La lógica está en ``funcional.py`` y ``validacion.py`` (se prueba sin FastAPI); aquí, el cableado."""
+``/estrategias/semanal``, ``/validacion``). La lógica está en ``funcional.py``, ``panel_estrategias.py`` y
+``validacion.py`` (se prueba sin FastAPI); aquí, el cableado."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from product_api.funcional import (
     trades_csv,
     weekly_report,
 )
+from product_api.panel_estrategias import PanelInputs, default_until, weekly_panel
 from product_api.stats import agent_stats
 from product_api.validacion import ValidationProblem
 
@@ -53,6 +55,7 @@ def add_routes(
     explain: Callable[[str, dict[str, Any]], dict[str, Any]],
     inputs: Callable[[], HealthInputs | None] | None = None,
     log: Callable[[Request, str, dict[str, Any]], None] | None = None,
+    panel_inputs: Callable[[], PanelInputs] | None = None,
 ) -> None:
     """Registra las rutas de S7e. ``entries`` da las entradas del diario; ``explain`` pregunta al agente."""
     guard = list(deps)
@@ -127,6 +130,11 @@ def add_routes(
     @app.get("/informe-semanal", dependencies=guard)
     def informe_semanal(hasta: date | None = None) -> dict[str, Any]:
         return weekly_report(settings.journal_path, hasta or datetime.now(UTC).date(), settings.model_path)
+
+    @app.get("/estrategias/semanal", dependencies=guard)
+    def panel_semanal(hasta: date | None = None) -> dict[str, Any]:
+        inputs = panel_inputs() if panel_inputs else PanelInputs.from_config()
+        return weekly_panel(settings.journal_path, hasta or default_until(), inputs)
 
     @app.post("/informe-semanal/explicar", dependencies=guard)
     def explicar(body: ExplainIn, request: Request) -> dict[str, Any]:

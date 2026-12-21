@@ -27,7 +27,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |
 | Apartado «Noticias» de la app (fuentes, duplicados, tipo/tono, «Explícamelo») | `product_api/noticias.py` | `app/src/views/Noticias.tsx`, `tests/test_product_api_noticias.py`; noticias del motor en `events/news/store.py` |
 | Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
-| Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py` |
+| Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py`, `tools/estudio_costes.py` (cuánto se comen por marco) |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
 | Volatilidad objetivo | `risk/vol_target.py` | — |
@@ -39,6 +39,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
 | El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
+| Panel semanal por estrategia (dinero mal repartido, estado o validación raros) | `product_api/panel_estrategias.py` | `app/src/views/PanelEstrategias.tsx`, `engine/strategy_roster.py` (`validation_results.json`), `tests/test_product_api_panel_estrategias.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
 | No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
@@ -86,7 +87,7 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 | `MonteCarlo` | `/montecarlo`, `/montecarlo/activo` | `charts.py` |
 | `Backtests`, `Comparar` | `/backtests`, `/backtests/comparar` | `app.py`, `funcional_routes.py` |
 | `Validacion` | `/validacion` | `validacion.py` → `tools/validar_todo.py` |
-| `Estrategias` | `/estrategias` | `app.py` |
+| `Estrategias` | `/estrategias`, `/estrategias/semanal` | `app.py`, `panel_estrategias.py` |
 | `Aprendizaje` | `/aprendizaje*` | `aprendizaje.py` |
 | `Chat` | `/chat` | `chat.py` |
 | `Salud`, `InformeSemanal`, `DecisionExtra` | `/salud`, `/informe-semanal`, `/diario/decision` | `funcional.py`, `funcional_routes.py` |

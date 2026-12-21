@@ -157,6 +157,7 @@ def run_backtest(
     sessions: SessionCalendar | None = None,
     delistings: DelistingSource | None = None,
     strategies: StrategiesArg | None = None,
+    order_style: OrderStyle | None = None,
 ) -> BacktestResult:
     """Ejecuta un backtest y devuelve el resultado. Sin ``output_dir`` no escribe nada en disco.
 
@@ -176,6 +177,7 @@ def run_backtest(
     ``strategies``: estrategias a usar. ``None`` = las ★ de siempre (``default_strategies``). Puede ser una lista ya
     construida o una función ``(reader, universe) -> estrategias``; esta última recibe el lector del motor (con
     guarda y ajuste point-in-time), que es lo correcto cuando la estrategia lee precios por su cuenta.
+    ``order_style``: estilo de las órdenes (S31); por defecto, el de ``config/execution``.
     """
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("start y end deben llevar zona horaria")
@@ -222,7 +224,7 @@ def run_backtest(
         initial_cash=capital,
         actions=actions,
         broker_stops=broker_stops,
-        order_style=OrderStyle.from_config(),  # S31: apagado por defecto
+        order_style=order_style or OrderStyle.from_config(),  # S31: apagado por defecto
     )
     engine = Engine(
         reader=reader,

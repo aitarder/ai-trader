@@ -27,7 +27,7 @@ import {
   demoStartValidation,
   demoValidation,
   demoValidations,
-  demoWeekly,
+  demoPanel, demoWeekly,
 } from "./demoFuncional";
 import { demoEquipoRequest } from "./demoEquipo";
 import { demoPantallasRequest } from "./demoPantallas";
@@ -497,6 +497,8 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
       return demoCompare((url.searchParams.get("runs") ?? "").split(",").filter(Boolean), now) as T;
     case "GET /informe-semanal":
       return demoWeekly(url.searchParams.get("hasta") ?? new Date(now).toISOString().slice(0, 10)) as T;
+    case "GET /estrategias/semanal":
+      return demoPanel(url.searchParams.get("hasta") ?? new Date(now).toISOString().slice(0, 10)) as T;
     case "POST /informe-semanal/explicar": {
       await sleep(900);
       const reply: ChatReply = {
