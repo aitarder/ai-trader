@@ -57,16 +57,22 @@ export function Icon({ name, size = 16, title }: { name: IconName; size?: number
 export function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--ink)" />
+      <defs>
+        <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--accent)" />
+          <stop offset="1" stopColor="var(--accent-2)" />
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="9" fill="url(#brand-grad)" />
       <path
         d="M7 21.5l5.5-6 4 3.5L25 10"
         fill="none"
-        stroke="var(--page)"
+        stroke="#fff"
         strokeWidth="2.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="25" cy="10" r="2.4" fill="var(--accent)" />
+      <circle cx="25" cy="10" r="2.4" fill="#fff" />
     </svg>
   );
 }

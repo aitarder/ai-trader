@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ApiError } from "../lib/api";
 import { Icon, type IconName } from "./Icon";
@@ -144,13 +145,15 @@ export function Dialog({
       prev?.focus();
     };
   }, [onClose]);
-  return (
+  // Al body con un portal: la barra superior y las tarjetas usan desenfoque/transform, que encerrarían el fondo fijo.
+  return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <h2>{title}</h2>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -180,4 +183,56 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 export function useToast() {
   return useContext(ToastContext);
+}
+
+// --- números que se animan -----------------------------------------------------------------------------------
+
+/** Número que pasa suavemente del valor anterior al nuevo (y parpadea en verde o rojo según suba o baje).
+ *  Con «reducir movimiento» del sistema salta directo al valor. Solo cambia la vista, nunca el dato. */
+export function AnimatedNumber({
+  value,
+  format,
+  className = "",
+  duration = 700,
+}: {
+  value: number;
+  format: (v: number) => string;
+  className?: string;
+  duration?: number;
+}) {
+  const [shown, setShown] = useState(value);
+  const [flash, setFlash] = useState<"" | "flash-up" | "flash-down">("");
+  const from = useRef(value);
+  useEffect(() => {
+    const start = from.current;
+    if (start === value) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    setFlash(value > start ? "flash-up" : "flash-down");
+    const clear = window.setTimeout(() => setFlash(""), 900);
+    if (reduce) {
+      from.current = value;
+      setShown(value);
+      return () => window.clearTimeout(clear);
+    }
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - k, 3);
+      const v = start + (value - start) * eased;
+      from.current = v;
+      setShown(v);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(clear);
+    };
+  }, [value, duration]);
+  return (
+    <span className={`${className} ${flash}`.trim()} aria-label={format(value)}>
+      {format(shown)}
+    </span>
+  );
 }
