@@ -18,8 +18,23 @@ errores con resultados **netos de costes**. Diseño (todo determinista y reprodu
    ``VotingDirector`` (mismo código, misma correlación entre estrategias, mismo Monte Carlo). Sin modelo aprobado,
    no cambia nada.
 
-Solo se reentrena en cada ciclo (``retrain_every_days``) y con un mínimo de operaciones (``min_trades``): aprender tras
-pocas operaciones es aprender ruido (ARQUITECTURA, "Aprender demasiado rápido").
+Solo se reentrena en cada ciclo (``retrain_every_days``, o antes si llegan ``retrain_every_trades`` operaciones nuevas)
+y con un mínimo de operaciones reales (``min_trades``): aprender tras pocas operaciones es aprender ruido
+(ARQUITECTURA, "Aprender demasiado rápido").
+
+Aprender antes sin decidir peor (propuesta del 21 dic, pendiente de Carlos):
+
+- **Operaciones sombra** (``shadow_samples``): cada propuesta de entrada que NO llegó a operarse (bloqueada por
+  ``risk/``, sin cupo, orden rechazada) se etiqueta con la triple barrera de C27 sobre las velas POSTERIORES que ya se
+  conocen (point-in-time: entra en la apertura de la primera vela que empieza después de decidir, stop = el de la
+  propuesta, objetivo = ``shadow_target_r`` × stop, tope ``shadow_max_bars`` velas, costes ``shadow_cost_fraction``).
+  Cuentan con peso ``shadow_weight`` (< 1: valen menos que una operación real) y, para no contar 20 veces la misma
+  idea, solo una sombra a la vez por activo. Nunca sustituyen a las reales en ``min_trades`` ni en el registro de
+  pruebas (Sharpe deflactado), que solo ve dinero real.
+- **Encogimiento** (``shrink_trades``): con n operaciones reales, β se multiplica por n / (n + ``shrink_trades``):
+  con 20 operaciones los pesos se quedan a mitad de camino de 1, con 100 casi enteros. Un modelo joven no puede
+  mover mucho los votos aunque haya acertado por suerte en el holdout.
+- La aprobación sigue igual: walk-forward con purga y embargo, y solo si mejora a la tasa de acierto fuera de muestra.
 """
 
 from __future__ import annotations
@@ -33,7 +48,8 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
-from core.contracts import DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.interfaces import BarReader
 from portfolio.params import PortfolioParams
 from portfolio.voting import signal_vote
 
@@ -58,6 +74,14 @@ class MLConfig:
     weight_min: float = 0.25
     weight_max: float = 3.0
     min_improvement: float = 0.0
+    retrain_every_trades: int = 0  # 0 = solo por días; n = reentrena también al llegar n operaciones reales nuevas
+    shrink_trades: float = 0.0  # 0 = sin encogimiento; ver docstring del módulo
+    shadow_weight: float = 0.0  # 0 = sin operaciones sombra; peso de cada una frente a una real (1)
+    shadow_target_r: float = 2.0  # objetivo de la sombra en múltiplos del stop
+    shadow_max_bars: int = 20  # velas como mucho hasta cerrar la sombra por tiempo
+    shadow_cost_fraction: float = 0.002  # costes de ida y vuelta (fracción del precio) restados a la sombra
+    shadow_lookback_bars: int = 3000  # velas leídas por activo para etiquetar sombras
+    auto_retrain: bool = False  # el motor en vivo intenta reentrenar una vez al día con los mercados cerrados
 
     def __post_init__(self) -> None:
         if self.min_trades < 10:
@@ -70,6 +94,14 @@ class MLConfig:
             raise ValueError("ml: l2 >= 0, iterations >= 1 y learning_rate > 0")
         if not 0 < self.weight_min <= 1 <= self.weight_max <= _MAX_MULTIPLIER:
             raise ValueError(f"ml: 0 < weight_min <= 1 <= weight_max <= {_MAX_MULTIPLIER}")
+        if self.retrain_every_trades < 0 or self.shrink_trades < 0:
+            raise ValueError("ml: retrain_every_trades >= 0 y shrink_trades >= 0")
+        if not 0 <= self.shadow_weight <= 1:
+            raise ValueError("ml: shadow_weight entre 0 y 1 (una sombra nunca vale más que una operación real)")
+        if self.shadow_target_r <= 0 or self.shadow_max_bars < 1 or self.shadow_lookback_bars < 2:
+            raise ValueError("ml: shadow_target_r > 0, shadow_max_bars >= 1 y shadow_lookback_bars >= 2")
+        if not 0 <= self.shadow_cost_fraction < 0.1:
+            raise ValueError("ml: shadow_cost_fraction entre 0 y 0,1")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> MLConfig:
@@ -97,7 +129,9 @@ class TradeSample:
     closed_at: datetime
     direction: Direction
     votes: Mapping[str, float]  # strategy_id → voto × signo de la operación, en [−1, 1]
-    net_pnl: float
+    net_pnl: float  # real: dinero neto; sombra: retorno neto (fracción). Solo se usa su signo y, en reales, la suma
+    weight: float = 1.0  # peso en el ajuste y en la pérdida (sombras: ``shadow_weight``)
+    shadow: bool = False  # True = operación que no se hizo, etiquetada con las velas posteriores
 
     @property
     def won(self) -> bool:
@@ -150,6 +184,104 @@ def trades_from_journal(decisions: Sequence[DecisionRecord], fills: Sequence[Fil
     return samples
 
 
+def _real_intervals(fills: Sequence[Fill], now: datetime) -> dict[Instrument, list[tuple[datetime, datetime]]]:
+    """Tramos con posición real por activo (de 0 a 0; una posición aún abierta llega hasta ``now``)."""
+    by_instrument: dict[Instrument, list[Fill]] = {}
+    for f in fills:
+        if f.filled_at <= now:
+            by_instrument.setdefault(f.instrument, []).append(f)
+    out: dict[Instrument, list[tuple[datetime, datetime]]] = {}
+    for instrument, own in by_instrument.items():
+        own.sort(key=lambda f: f.filled_at)
+        position = 0.0
+        opened_at: datetime | None = None
+        for f in own:
+            if opened_at is None and position == 0:
+                opened_at = f.filled_at
+            position += f.quantity
+            if abs(position) < 1e-9 and opened_at is not None:
+                out.setdefault(instrument, []).append((opened_at, f.filled_at))
+                position, opened_at = 0.0, None
+        if opened_at is not None:
+            out.setdefault(instrument, []).append((opened_at, now))
+    return out
+
+
+def _bars_after(bars: Sequence[Bar], moment: datetime) -> list[Bar]:
+    """Velas que EMPIEZAN después de ``moment`` (la orden entraría en la apertura de la primera). Sin leer el futuro:
+    una vela que ya estaba en curso al decidir se salta, porque su apertura es anterior a la decisión."""
+    spacing = min(
+        (b.timestamp - a.timestamp for a, b in zip(bars, bars[1:], strict=False) if b.timestamp > a.timestamp),
+        default=timedelta(0),
+    )
+    return [b for b in bars if b.timestamp - spacing >= moment]
+
+
+def shadow_samples(
+    decisions: Sequence[DecisionRecord],
+    fills: Sequence[Fill],
+    reader: BarReader,
+    cfg: MLConfig,
+    now: datetime,
+) -> list[TradeSample]:
+    """Operaciones sombra: propuestas de entrada que no se operaron, etiquetadas con las velas posteriores.
+
+    Se descarta la propuesta si ya había (o hubo en el día siguiente) una operación real en ese activo: esa ya cuenta
+    como real. Una sola sombra abierta a la vez por activo (la misma idea repetida en cada paso cuenta una vez). Solo
+    se usan velas con ``available_at <= now`` (las da ``reader``); si aún no se sabe cómo acabaría, no se incluye.
+    """
+    if cfg.shadow_weight <= 0:
+        return []
+    from portfolio.meta_label import triple_barrier  # aquí: meta_label importa este módulo
+
+    real = _real_intervals(fills, now)
+    cache: dict[Instrument, list[Bar]] = {}
+    busy_until: dict[Instrument, datetime] = {}
+    out: list[TradeSample] = []
+    for d in sorted(decisions, key=lambda d: d.decided_at):
+        proposal = d.verdict.proposal
+        if proposal.direction not in _SIGN or d.decided_at > now or not proposal.contributing_signals:
+            continue
+        instrument = proposal.instrument
+        if d.decided_at < busy_until.get(instrument, d.decided_at):
+            continue
+        if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in real.get(instrument, [])):
+            continue
+        if instrument not in cache:
+            try:
+                cache[instrument] = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
+            except (KeyError, ValueError, LookupError):
+                cache[instrument] = []
+        after = _bars_after(cache[instrument], d.decided_at)
+        result = triple_barrier(
+            after,
+            proposal.direction,
+            proposal.stop_distance,
+            proposal.stop_distance * cfg.shadow_target_r,
+            cfg.shadow_max_bars,
+            cfg.shadow_cost_fraction,
+        )
+        if result is None or result.exit_time > now:
+            continue
+        sign = _SIGN[proposal.direction]
+        votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
+        out.append(
+            TradeSample(
+                instrument,
+                d.decided_at,
+                result.exit_time,
+                proposal.direction,
+                votes,
+                result.net_return,
+                weight=cfg.shadow_weight,
+                shadow=True,
+            )
+        )
+        busy_until[instrument] = result.exit_time
+    out.sort(key=lambda s: s.closed_at)
+    return out
+
+
 def _sigmoid(z: float) -> float:
     if z >= 0:
         return 1.0 / (1.0 + math.exp(-z))
@@ -171,18 +303,19 @@ def fit_logistic(
 ) -> LogisticFit:
     """Regresión logística con L2 (no penaliza la constante). Determinista: mismo dato → mismo resultado."""
     ids = list(strategies)
-    n = len(samples)
-    if n == 0:
+    n = sum(s.weight for s in samples)  # con todo a peso 1 es el nº de operaciones (igual que antes)
+    if n <= 0:
         return LogisticFit(0.0, dict.fromkeys(ids, 0.0))
     xs = [[s.votes.get(k, 0.0) for k in ids] for s in samples]
     ys = [1.0 if s.won else 0.0 for s in samples]
+    ws = [s.weight for s in samples]
     b0 = 0.0
     beta = [0.0] * len(ids)
     for _ in range(iterations):
         g0 = 0.0
         g = [0.0] * len(ids)
-        for x, y in zip(xs, ys, strict=True):
-            err = _sigmoid(b0 + sum(bj * xj for bj, xj in zip(beta, x, strict=True))) - y
+        for x, y, w in zip(xs, ys, ws, strict=True):
+            err = w * (_sigmoid(b0 + sum(bj * xj for bj, xj in zip(beta, x, strict=True))) - y)
             g0 += err
             for j, xj in enumerate(x):
                 g[j] += err * xj
@@ -192,16 +325,26 @@ def fit_logistic(
 
 
 def log_loss(fit: LogisticFit, samples: Sequence[TradeSample]) -> float:
+    """Pérdida logarítmica media ponderada por ``weight`` (sombras valen menos)."""
     eps = 1e-12
     total = 0.0
+    weight = 0.0
     for s in samples:
         p = min(1 - eps, max(eps, fit.probability(s.votes)))
-        total += -math.log(p) if s.won else -math.log(1 - p)
-    return total / len(samples) if samples else float("nan")
+        total += s.weight * (-math.log(p) if s.won else -math.log(1 - p))
+        weight += s.weight
+    return total / weight if weight > 0 else float("nan")
 
 
-def weights_from_fit(fit: LogisticFit, cfg: MLConfig) -> dict[str, float]:
-    return {k: min(cfg.weight_max, max(cfg.weight_min, math.exp(b))) for k, b in sorted(fit.betas.items())}
+def shrink_factor(n_real: int, cfg: MLConfig) -> float:
+    """Cuánto se fía el modelo de lo aprendido: n / (n + ``shrink_trades``) (1 sin encogimiento)."""
+    if cfg.shrink_trades <= 0:
+        return 1.0
+    return n_real / (n_real + cfg.shrink_trades) if n_real > 0 else 0.0
+
+
+def weights_from_fit(fit: LogisticFit, cfg: MLConfig, *, shrink: float = 1.0) -> dict[str, float]:
+    return {k: min(cfg.weight_max, max(cfg.weight_min, math.exp(shrink * b))) for k, b in sorted(fit.betas.items())}
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +360,7 @@ class WeightModel:
     test_log_loss: float | None = None
     base_log_loss: float | None = None
     notes: str = ""
+    n_shadow: int = 0  # operaciones sombra usadas (``n_trades`` son solo las reales)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,6 +373,7 @@ class WeightModel:
             "test_log_loss": self.test_log_loss,
             "base_log_loss": self.base_log_loss,
             "notes": self.notes,
+            "n_shadow": self.n_shadow,
         }
 
     @classmethod
@@ -243,6 +388,7 @@ class WeightModel:
             test_log_loss=None if data.get("test_log_loss") is None else float(data["test_log_loss"]),
             base_log_loss=None if data.get("base_log_loss") is None else float(data["base_log_loss"]),
             notes=str(data.get("notes", "")),
+            n_shadow=int(data.get("n_shadow", 0)),
         )
 
 
@@ -307,27 +453,32 @@ def validate_and_fit(
         return fit_logistic(rows, ids, l2=cfg.l2, iterations=cfg.iterations, learning_rate=cfg.learning_rate)
 
     data_end = max(s.closed_at for s in samples)
+    n_real = sum(1 for s in samples if not s.shadow)
+    n_shadow = len(samples) - n_real
     if len(test) < 5:
         return (
-            WeightModel(version, now, data_end, len(samples), {}, False, notes="pocas operaciones fuera de muestra"),
+            WeightModel(
+                version, now, data_end, n_real, {}, False, notes="pocas operaciones fuera de muestra", n_shadow=n_shadow
+            ),
             [],
         )
     candidate = fit(train, strategies)
     base = fit(train, [])  # solo constante: la tasa de acierto
     cand_loss, base_loss = log_loss(candidate, test), log_loss(base, test)
     approved = cand_loss <= base_loss - cfg.min_improvement
-    taken = [s.net_pnl for s in test if candidate.probability(s.votes) >= 0.5]
+    taken = [s.net_pnl for s in test if not s.shadow and candidate.probability(s.votes) >= 0.5]  # solo dinero real
     final = fit(samples, strategies) if approved else candidate
     model = WeightModel(
         version=version,
         trained_at=now,
         data_end=data_end,
-        n_trades=len(samples),
-        weights=weights_from_fit(final, cfg),
+        n_trades=n_real,
+        weights=weights_from_fit(final, cfg, shrink=shrink_factor(n_real, cfg)),
         approved=approved,
         test_log_loss=cand_loss,
         base_log_loss=base_loss,
         notes="aprobado: mejora fuera de muestra" if approved else "rechazado: no mejora a la referencia",
+        n_shadow=n_shadow,
     )
     return model, taken
 
@@ -341,18 +492,25 @@ def retrain(
     store: ModelStore | None = None,
     registry: Any | None = None,
     force: bool = False,
+    shadows: Sequence[TradeSample] = (),
 ) -> TrainResult:
-    """Un ciclo de reentreno: solo si toca (``retrain_every_days``) y hay ``min_trades``. Guarda la versión nueva
-    (aprobada o no) y la registra en ``validation.trial_registry`` si se pasa ``registry``."""
+    """Un ciclo de reentreno: solo si toca (``retrain_every_days`` o ``retrain_every_trades`` operaciones reales
+    nuevas) y hay ``min_trades`` reales. ``shadows`` = operaciones sombra (``shadow_samples``), que se añaden al
+    ajuste con su peso. Guarda la versión nueva (aprobada o no) y la registra en ``validation.trial_registry`` si se
+    pasa ``registry``."""
     store = store if store is not None else ModelStore.load(cfg.model_path)
     last = store.last
+    real = [s for s in trades_from_journal(decisions, fills) if s.closed_at <= now]
     if not force and last is not None and now < last.trained_at + timedelta(days=cfg.retrain_every_days):
-        return TrainResult(
-            None, f"no toca reentrenar hasta {(last.trained_at + timedelta(days=cfg.retrain_every_days)).date()}"
-        )
-    samples = [s for s in trades_from_journal(decisions, fills) if s.closed_at <= now]
-    if len(samples) < cfg.min_trades:
-        return TrainResult(None, f"solo {len(samples)} operaciones cerradas (mínimo {cfg.min_trades})")
+        new = len(real) - last.n_trades
+        if cfg.retrain_every_trades <= 0 or new < cfg.retrain_every_trades:
+            until = (last.trained_at + timedelta(days=cfg.retrain_every_days)).date()
+            extra = f" o hasta {cfg.retrain_every_trades - new} operaciones más" if cfg.retrain_every_trades > 0 else ""
+            return TrainResult(None, f"no toca reentrenar hasta {until}{extra}")
+    if len(real) < cfg.min_trades:
+        return TrainResult(None, f"solo {len(real)} operaciones cerradas (mínimo {cfg.min_trades})")
+    extra_shadows = [s for s in shadows if s.closed_at <= now] if cfg.shadow_weight > 0 else []
+    samples = sorted([*real, *extra_shadows], key=lambda s: s.closed_at)
     version = (last.version + 1) if last is not None else 1
     model, taken = validate_and_fit(samples, cfg, version=version, now=now)
     store.versions.append(model)
@@ -363,12 +521,13 @@ def retrain(
             {f"w_{k}": v for k, v in model.weights.items()},
             taken,
             periods_per_year=252.0,
-            data_start=samples[0].opened_at,
+            data_start=real[0].opened_at,
             data_end=model.data_end,
             notes=f"S20 v{model.version}: {model.notes}",
             now=now,
         )
-    return TrainResult(model, f"v{model.version}: {model.notes} ({model.n_trades} operaciones)")
+    sombra = f" + {model.n_shadow} sombra" if model.n_shadow else ""
+    return TrainResult(model, f"v{model.version}: {model.notes} ({model.n_trades} operaciones{sombra})")
 
 
 def apply_weights(params: PortfolioParams, model: WeightModel | None) -> PortfolioParams:
