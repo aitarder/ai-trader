@@ -156,3 +156,25 @@ sector_strength_v1:      # PROVISIONAL: fuerza relativa de cada ETF sectorial fr
   rates_band: 0.03       # los tipos "suben" si el cambio relativo en esa ventana supera el 3 %
   headwind_penalty: 0.2  # cada viento en contra (de 3) resta esto a la confianza (mínimo 0,1)
   max_staleness_days: 5  # datos de contexto más viejos que esto = sin datos (no cuentan)
+pullback_trend_v1:       # PROVISIONAL (21-12): retroceso a favor de la tendencia; vota solo si pasa la validación
+  trend_window: 200      # media larga: cierre por encima → solo largos; por debajo → solo cortos
+  rsi_period: 2          # RSI muy corto (caídas de 1-3 velas)
+  entry_rsi: 10          # disparo: RSI <= 10 (largos) o >= 90 (cortos)
+  exit_ma: 5             # salida: el cierre recupera la media de 5 velas
+  hold_bars: 5           # velas en las que vale el disparo mientras no recupere la media corta
+  stop_atr: 2.5          # stop propuesto a 2,5 ATR(14)
+  allow_short: 1         # 1 = también vende rebotes en tendencia bajista
+opening_range_v1:        # PROVISIONAL (21-12): ruptura del rango de apertura; solo velas intradía de EE. UU.
+  range_minutes: 30      # rango = velas que cierran en los primeros 30 min (al menos la primera)
+  flat_after_minutes: 330  # desde las 15:00 de Nueva York vota FLAT (operación del día)
+  volume_days: 10        # sesiones previas para comparar el volumen del rango
+  min_rel_volume: 1.2    # volumen del rango >= 1,2 x el de los rangos previos
+  min_range_pct: 0.003   # rango de al menos el 0,3 % del precio
+  max_range_pct: 0.03    # y como mucho el 3 % (si no, el stop queda demasiado lejos)
+gap_drift_v1:            # PROVISIONAL (21-12): deriva tras saltos de apertura con volumen (resultados/noticias)
+  min_gap: 0.03          # salto mínimo del 3 % frente al cierre anterior
+  gap_span: 0.07         # con un salto del 10 % strength llega a 1
+  min_rel_volume: 2.0    # volumen de la primera vela >= 2 x la media de las primeras velas previas
+  volume_days: 5         # sesiones previas para la media de volumen (cabe en 300 velas de 15 min)
+  hold_days: 3           # sesiones en las que vale el salto mientras el hueco siga abierto
+  allow_short: 1         # 1 = saltos a la baja votan SHORT

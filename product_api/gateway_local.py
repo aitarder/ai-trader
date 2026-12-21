@@ -293,6 +293,27 @@ def _default_port_open(host: str, port: int) -> bool:
     return port_open(host, port)
 
 
+STUCK_BACKOFF_SECONDS = (60.0, 300.0, 900.0, 1800.0, 3600.0)
+LOGIN_REJECTED_TEXT = "Unrecognized Username or Password"
+IBC_START_TEXT = "Starting IBC version"
+
+
+def ibc_login_rejected(log_dirs: list[Path], max_bytes: int = 300_000) -> bool:
+    """Mira el diagnóstico más reciente de IBC: ``True`` si, desde su último arranque, IBKR mostró «Unrecognized
+    Username or Password». Un «Authenticating...» que no acaba (IBKR frena los inicios de sesión) da ``False``."""
+    logs = [f for d in log_dirs if d.is_dir() for f in d.glob("IBC-*.txt") if f.is_file()]
+    if not logs:
+        return False
+    newest = max(logs, key=lambda f: f.stat().st_mtime)
+    try:
+        with newest.open("rb") as handle:
+            handle.seek(max(0, newest.stat().st_size - max_bytes))
+            text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return LOGIN_REJECTED_TEXT in text.rsplit(IBC_START_TEXT, 1)[-1]
+
+
 class GatewayManager:
     def __init__(
         self,
@@ -312,6 +333,7 @@ class GatewayManager:
         installer: Installer | None = None,
         stuck_after: float = 600.0,
         stuck_check_every: float = 60.0,
+        stuck_backoff: tuple[float, ...] = STUCK_BACKOFF_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         import os
@@ -345,6 +367,10 @@ class GatewayManager:
                 serving=lambda: self._port_open("127.0.0.1", GATEWAY_PORT_PAPER),
                 stuck_after=stuck_after,
                 stuck_check_every=stuck_check_every,
+                # 21-12: IBKR frenaba los inicios de sesión («Authenticating...»): esperas de 1, 5, 15, 30 y 60 min, sin
+                # tope. Solo una contraseña rechazada cuenta para el tope de 3 cada 24 h (puede bloquear la cuenta).
+                stuck_backoff=stuck_backoff,
+                stuck_counts=self.login_rejected,
             ),
             popen=popen,
             terminate=terminate,
@@ -379,6 +405,14 @@ class GatewayManager:
         except GatewayError as exc:
             return str(exc)
         return None
+
+    def ibc_log_dirs(self) -> list[Path]:
+        """Carpetas donde IBC deja su diagnóstico (``Logs`` dentro de cada IBC posible)."""
+        return [d / name for d in ibc_dirs(self.platform, self.env, self.home) for name in ("Logs", "logs")]
+
+    def login_rejected(self) -> bool:
+        """¿IBKR rechazó el usuario o la contraseña en el último arranque de IBC? (Solo eso cuenta para el tope.)"""
+        return ibc_login_rejected(self.ibc_log_dirs())
 
     # --- estado ---------------------------------------------------------------------------------------------------
 

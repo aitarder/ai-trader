@@ -1,0 +1,354 @@
+/* «Por qué»: estilo Cristal aurora (usa las variables de PR 179 si están; si no, cae en las del tema base). */
+
+.pq {
+  --pq-a: var(--accent);
+  --pq-b: var(--accent-2, #ec4899);
+  --pq-c: #22d3ee;
+  --pq-glass: var(--glass, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pq-intro {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 16px 18px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--pq-a) 16%, transparent), transparent 60%),
+    radial-gradient(120% 140% at 100% 100%, color-mix(in srgb, var(--pq-b) 12%, transparent), transparent 60%),
+    var(--pq-glass);
+}
+.pq-intro p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.pq-intro-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  color: #fff;
+  background: linear-gradient(135deg, var(--pq-a), var(--pq-b));
+  box-shadow: var(--glow, none);
+}
+
+.pq-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pq-h {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+/* tarjetas */
+.pq-card {
+  padding: 16px 18px;
+  background: var(--pq-glass);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.pq-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--glow, var(--shadow-pop));
+}
+.pq-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pq-symbol {
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+.pq-action {
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.pq-time {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pq-title {
+  margin: 10px 0 4px;
+  font-size: 15px;
+  line-height: 1.35;
+}
+.pq-what {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.pq-sub {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.pq-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fff;
+}
+.pq-tag-compra {
+  background: linear-gradient(135deg, var(--good), var(--pq-c));
+}
+.pq-tag-venta {
+  background: linear-gradient(135deg, var(--pq-b), var(--pq-a));
+}
+.pq-tag-no_entra {
+  background: var(--ink-3);
+}
+.pq-tag-mantener {
+  background: linear-gradient(135deg, var(--pq-a), var(--pq-c));
+}
+
+.pq-points {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.pq-points li::marker {
+  color: var(--pq-a);
+}
+.pq-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.pq-checks li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.pq-checks li > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--good);
+}
+
+/* probabilidad: 10 puntos */
+.pq-meter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.pq-meter-dots {
+  display: flex;
+  gap: 4px;
+}
+.pq-meter-dots span {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--meter-track);
+}
+.pq-meter-dots span.on {
+  background: linear-gradient(135deg, var(--pq-a), var(--pq-b));
+}
+.pq-meter-label {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* votos */
+.pq-votes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.pq-vote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.pq-vote.favor {
+  background: var(--good-wash);
+}
+.pq-vote.contra {
+  background: var(--bad-wash);
+}
+.pq-vote-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.pq-vote.favor .pq-vote-name {
+  color: var(--good-ink);
+}
+.pq-vote.contra .pq-vote-name {
+  color: var(--bad-ink);
+}
+.pq-vote-what {
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.pq-result {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+.pq-result.good {
+  background: var(--good-wash);
+  color: var(--good-ink);
+}
+.pq-result.bad {
+  background: var(--bad-wash);
+  color: var(--bad-ink);
+}
+.pq-change {
+  margin-left: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pq-change.good {
+  color: var(--good-ink);
+}
+.pq-change.bad {
+  color: var(--bad-ink);
+}
+
+.pq-more {
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+.pq-more:hover {
+  text-decoration: underline;
+}
+.pq-tech {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-2);
+}
+
+/* holdeos */
+.pq-holds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+.pq-hold {
+  position: relative;
+  overflow: hidden;
+}
+.pq-hold::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--pq-a), var(--pq-b), var(--pq-c));
+}
+
+/* línea de tiempo */
+.pq-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 26px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pq-timeline::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--pq-a), var(--pq-b), var(--pq-c));
+  opacity: 0.5;
+}
+.pq-event {
+  position: relative;
+}
+.pq-dot {
+  position: absolute;
+  left: -26px;
+  top: 16px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--page);
+}
+.pq-compra .pq-dot {
+  background: linear-gradient(135deg, var(--good), var(--pq-c));
+}
+.pq-venta .pq-dot {
+  background: linear-gradient(135deg, var(--pq-b), var(--pq-a));
+}
+.pq-no_entra .pq-dot {
+  background: var(--ink-3);
+}
+.pq-no_entra .pq-card {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pq-card,
+  .pq-card:hover {
+    transition: none;
+    transform: none;
+  }
+}

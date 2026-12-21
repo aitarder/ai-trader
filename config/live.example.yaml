@@ -80,13 +80,22 @@ live_analysis:
 #  - news: las noticias importantes de C29 (Finnhub + clasificador, clave FINNHUB_API_KEY; con ANTHROPIC_API_KEY las
 #    clasifica Claude, si no, reglas) son el disparador "noticia" de live_analysis. Solo tiene efecto con
 #    live_analysis.enabled: true. Una noticia de todo el mercado solo dispara los símbolos de market_wide_symbols.
+#  - ibkr_news: graba los titulares GRATIS de IBKR (BRFUPDN analistas, BRFG mercado, DJNL) en el almacén de noticias
+#    (config/events, news.store_path) por la misma conexión del motor, unos pocos símbolos cada pasada. Modo sombra:
+#    no clasifica ni decide nada; es para validar en 4-8 semanas si anticipan algo. Si la cuenta no los ve, no hace nada.
 #  - briefings: informe antes de la apertura y tras el cierre (Claude si hay clave; si no, texto plano), guardado en
 #    engine_state/informes/ (ultimo_apertura.txt, ultimo_cierre.txt) y apuntado en el diario. Solo explica.
 live_pro:
   calendar: true              # decisión #45 (15 dic): ENCENDIDO por defecto (S43). Las fechas macro están en config/events
   news: false
+  ibkr_news: true             # sombra: solo graba titulares de IBKR (gratis), no toca decisiones ni riesgo
   briefings: false
   market_wide_symbols: []     # p. ej. [SPY, QQQ]: activos que dispara una noticia macro/geopolítica sin tickers
+
+# Informe diario (engine.daily_report): tras el cierre de Nueva York (16:20 NY) deja en engine_state/informes/
+# informe_diario_AAAA-MM-DD.md el resultado del día, las operaciones y qué filtro frenó más entradas, y lo avisa al
+# móvil. Encendido también si falta la clave (la config local de la Surface no la trae). Solo lee y explica.
+daily_report: true
 
 # Bloque S29: motor en tiempo real multiactivo. APAGADO por defecto (apagado, el motor es el de S36).
 # Encendido: cada sesión de Nueva York el universo del día es posiciones abiertas → este universo fijo → la lista

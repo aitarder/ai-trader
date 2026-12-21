@@ -239,7 +239,7 @@ export function LineChart({
           <line className="baseline" x1={M.left} x2={M.left + geo.iw} y1={geo.y(0)} y2={geo.y(0)} />
         ) : null}
         <path d={geo.area} fill={`url(#${gradId})`} />
-        <path d={geo.line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        <path className="chart-line" pathLength={1} d={geo.line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         {/* valor final, rotulado una sola vez */}
         <circle cx={geo.x(last.t)} cy={geo.y(last.v)} r={4} fill={color} stroke="var(--surface)" strokeWidth={2} />
         <text className="end-label" x={geo.x(last.t) + 10} y={geo.y(last.v)} dy="0.32em">

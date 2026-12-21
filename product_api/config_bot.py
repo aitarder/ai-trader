@@ -306,10 +306,11 @@ CAMPOS: tuple[Campo, ...] = (
         "max_gross_exposure",
         "float",
         "riesgo",
-        "Exposición total máxima (1 = todo el capital, sin apalancar)",
-        "Suma de todas las posiciones dividida entre el capital asignado. Más de 1 sería apalancarse.",
+        "Exposición total máxima (1 = todo el capital; hasta 2 con margen)",
+        "Suma de todas las posiciones dividida entre el capital asignado. Más de 1 usa el margen de la cuenta "
+        "(nunca más de 2 veces la equity); el riesgo por operación no cambia.",
         0.1,
-        1.0,
+        2.0,
         True,
     ),
     _c(

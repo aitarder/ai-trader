@@ -220,10 +220,12 @@ class RiskVerdict:
     - Un estado con NaN o infinito (cash, equity, pico, inicio de día o una posición) bloquea toda entrada nueva
       con su motivo (sin clave propia en ``checks``); los FLAT se siguen aprobando.
     - Exposición: el activo propio se valora a ``price``; las demás posiciones a su ``last_price``.
-      ``max_gross_exposure`` no puede ser mayor que 1 (sin apalancamiento). Además una entrada nunca deja
-      Σ|posiciones| + costes por encima de la equity: valor nuevo + costes <= cash − 2 × valor de los cortos. Tras
+      ``max_gross_exposure`` va de 0 a 2: hasta 1 sin apalancamiento; por encima usa el margen de la cuenta (2 es
+      el tope Reg T de IBKR). Además una entrada nunca deja Σ|posiciones| + costes por encima de L × equity, con
+      L = max(1, ``max_gross_exposure``); con L = 1: valor nuevo + costes <= cash − 2 × valor de los cortos. Tras
       pérdidas la equity es menor que el capital asignado y los topes por sí solos dejarían operar a crédito. Ese
-      recorte marca ``gross_exposure`` (es REDUCE solo si cambia la cantidad ya redondeada, como los demás).
+      recorte marca ``gross_exposure`` (es REDUCE solo si cambia la cantidad ya redondeada, como los demás). El
+      riesgo por operación (``risk_per_trade``) y el tope por activo no cambian con el margen.
     - Claves fijas de ``checks``: kill_switch, daily_loss, drawdown, exposure_per_asset, gross_exposure,
       short_not_allowed, opposite_position, nothing_to_close.
     """

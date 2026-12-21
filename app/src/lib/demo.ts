@@ -31,6 +31,8 @@ import {
 } from "./demoFuncional";
 import { demoEquipoRequest } from "./demoEquipo";
 import { demoPantallasRequest } from "./demoPantallas";
+import { demoJustificaciones } from "./demoPorQue";
+import { demoNoticiasRequest } from "./demoNoticias";
 import { demoLearning, demoModels, demoProposals, demoTrials } from "./demoAprendizaje";
 import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
@@ -376,6 +378,11 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
     if (sec !== undefined) return sec as T;
   }
 
+  if (url.pathname.startsWith("/noticias")) {
+    const news = demoNoticiasRequest(method, url, b, now);
+    if (news !== undefined) return news as T;
+  }
+
   if (method === "GET") {
     const screen = demoPantallasRequest(url.pathname, now); // S30
     if (screen !== undefined) return screen as T;
@@ -482,6 +489,8 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
       const m = status(now).motor;
       return demoHealth(now, m?.as_of ?? new Date(now).toISOString(), state.killActive, state.killReason) as T;
     }
+    case "GET /justificaciones":
+      return demoJustificaciones(now, url.searchParams.get("tipo"), Number(url.searchParams.get("limite") ?? 40)) as T;
     case "GET /diario/decision":
       return demoDecisionDetail(buildJournal(now), url.searchParams.get("at") ?? "", url.searchParams.get("simbolo") ?? "SPY") as T;
     case "GET /backtests/comparar":

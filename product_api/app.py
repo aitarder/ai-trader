@@ -32,6 +32,8 @@ Rutas (JSON):
   navegador, sin instalar la app de escritorio.
 - S7e (``product_api/funcional.py``): ``/salud``, ``/exportar/{diario|operaciones|estadisticas}`` (CSV),
   ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal`` y ``/validacion``; ``/diario`` admite más filtros.
+- ``GET /justificaciones?tipo=compra|venta|no_entra&limite=60``: pantalla «Por qué»: cada compra, venta y
+  descarte, y cada posición que mantiene, explicados en lenguaje sencillo (``product_api/justificaciones.py``).
 - ``GET /aprendizaje`` (resumen), ``/aprendizaje/modelos``, ``/aprendizaje/pruebas``, ``/aprendizaje/propuestas``:
   cómo aprende el bot, solo lectura (``product_api/aprendizaje.py``, bloque S7d).
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
@@ -98,7 +100,9 @@ from product_api import (
     equipo_routes,
     funcional,
     funcional_routes,
+    justificaciones,
     listo_real,
+    noticias,
     notificaciones,
     pantallas,
     red,
@@ -550,6 +554,7 @@ def create_app(
     conexiones_service: conexiones.ConexionesService | None = None,
     config_bot_service: config_bot.ConfigBotService | None = None,
     bot_local_hub: bot_local_routes.BotLocalHub | None = None,
+    noticias_service: noticias.NoticiasService | None = None,
 ) -> FastAPI:
     own_settings = settings is None  # cargada aquí = la de verdad: el tema de ntfy se relee en cada vuelta
     settings = settings or ApiSettings.load()
@@ -643,6 +648,13 @@ def create_app(
         except funcional.Problem as p:
             raise HTTPException(p.status, p.detail) from p
         return {"total": len(rows), "entradas": rows[:limit]}
+
+    @app.get("/justificaciones", dependencies=deps)
+    def justificaciones_(tipo: str | None = None, limite: int = 60) -> dict[str, Any]:
+        try:
+            return justificaciones.justifications(settings.journal_path, settings.status_path, tipo, limite)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/curva", dependencies=deps)
     def curva(desde: date | None = None, puntos: int = 600, run: str | None = None) -> dict[str, Any]:
@@ -791,6 +803,27 @@ def create_app(
         return str(ask(prompt, [], context, config=_lab(), factory=chat_factory or _default_factory)["respuesta"])
 
     analisis_grafico.add_routes(app, lambda: _store(settings), deps, _explain_text, note)  # S37
+
+    def _cartera() -> list[str]:
+        return [str(p["symbol"]) for p in (read_status(settings.status_path) or {}).get("positions", [])]
+
+    def _explain_news(prompt: str, context: dict[str, Any]) -> str:
+        try:
+            return _explain_text(prompt, context)
+        except LabUnavailableError as exc:
+            raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
+
+    noticias.add_routes(  # apartado Noticias: fuentes gratis juntas (IBKR vía motor, Finnhub, Yahoo, SEC)
+        app,
+        noticias_service
+        or noticias.NoticiasService(
+            noticias.default_store_path,
+            _cartera,
+            lambda: conexiones.ConexionesService(project_root()).get_secret("FINNHUB_API_KEY"),
+        ),
+        deps,
+        _explain_news,
+    )
     equipo_routes.add_routes(app, team, deps, settings.token)
     seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)

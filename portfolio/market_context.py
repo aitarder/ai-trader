@@ -8,6 +8,9 @@ Dos opciones, AMBAS APAGADAS por defecto (sin ellas el director es exactamente e
   figuran en ningún tipo (estacionalidad, resultados...) no cambian. El reparto de estrategias por tipo va en la
   config (``strategies``; es el mismo que ``events.regime.STRATEGIES_BY_MARKET_TYPE``, un test lo vigila) para que
   ``portfolio/`` no dependa de ``events/``. Sin evento reciente (``max_age_days``) no se pondera.
+  Con ``weights`` (tabla ``tipo → estrategia → multiplicador`` APRENDIDA de cómo rinde cada estrategia en cada tipo,
+  ``portfolio/regime_weights.py`` + ``tools/estudio_regimen.py``), en los tipos que figuran en la tabla manda ella:
+  cada estrategia pesa lo que dice la tabla y las que no están, 1. Los tipos sin tabla siguen con el reparto fijo.
 - ``suggested_stop`` (C30, ``strategies/key_levels.py``): ``key_levels_v1`` pone en su ``reason`` el «stop sugerido»
   (al otro lado del nivel clave). Si esa estrategia vota en el sentido de la entrada y el stop es válido (del lado
   correcto del precio y dentro de ``min_distance``..``max_distance``), el director lo usa en lugar del stop por ATR.
@@ -41,6 +44,7 @@ class MarketTypeConfig:
     match_multiplier: float = 1.5
     mismatch_multiplier: float = 0.5
     strategies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # etiqueta → estrategias que encajan
+    weights: Mapping[str, Mapping[str, float]] = field(default_factory=dict)  # etiqueta → estrategia → mult. aprendido
 
     def __post_init__(self) -> None:
         if self.max_age_days <= 0:
@@ -49,8 +53,17 @@ class MarketTypeConfig:
             value = getattr(self, name)
             if not (math.isfinite(value) and 0 <= value <= 10):
                 raise ValueError(f"market_type.{name} debe estar entre 0 y 10")
-        if self.enabled and not self.strategies:
-            raise ValueError("market_type: activado pero sin 'strategies' (etiqueta → lista de estrategias)")
+        for label, table in self.weights.items():
+            for strategy, value in table.items():
+                if not (math.isfinite(value) and 0 <= value <= 10):
+                    raise ValueError(f"market_type.weights.{label}.{strategy} debe estar entre 0 y 10")
+        if self.enabled and not self.strategies and not self.weights:
+            raise ValueError("market_type: activado pero sin 'strategies' ni 'weights'")
+
+    @property
+    def labels(self) -> frozenset[str]:
+        """Tipos de mercado que la config sabe ponderar (con reparto fijo o con tabla aprendida)."""
+        return frozenset(self.strategies) | frozenset(self.weights)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> MarketTypeConfig:
@@ -63,6 +76,15 @@ class MarketTypeConfig:
         raw = data.get("strategies") or {}
         if not isinstance(raw, Mapping) or any(not isinstance(v, list | tuple) for v in raw.values()):
             raise ValueError("market_type.strategies debe ser un mapa etiqueta → lista de estrategias")
+        raw_weights = data.get("weights") or {}
+        if not isinstance(raw_weights, Mapping) or any(not isinstance(v, Mapping) for v in raw_weights.values()):
+            raise ValueError("market_type.weights debe ser un mapa etiqueta → {estrategia: multiplicador}")
+        weights: dict[str, dict[str, float]] = {}
+        for label, table in raw_weights.items():
+            for strategy, value in table.items():
+                if isinstance(value, bool) or not isinstance(value, int | float):
+                    raise ValueError(f"market_type.weights.{label}.{strategy} debe ser un número")
+            weights[str(label)] = {str(k): float(v) for k, v in table.items()}
 
         def num(key: str, fallback: float) -> float:
             value = data.get(key, fallback)
@@ -77,6 +99,7 @@ class MarketTypeConfig:
             match_multiplier=num("match_multiplier", default.match_multiplier),
             mismatch_multiplier=num("mismatch_multiplier", default.mismatch_multiplier),
             strategies={str(k): tuple(str(s) for s in v) for k, v in raw.items()},
+            weights=weights,
         )
 
 
@@ -111,12 +134,16 @@ def market_type_label(events: Sequence[MarketEvent], now: datetime, config: Mark
         return None
     parts = latest.event_id.split(":")
     label = parts[2] if len(parts) >= 4 else ""
-    return label if label in config.strategies else None
+    return label if label in config.labels else None
 
 
 def market_type_multipliers(label: str | None, config: MarketTypeConfig) -> dict[str, float]:
     """Multiplicador de peso por estrategia para el tipo ``label`` (vacío si no hay tipo o está apagado)."""
-    if not config.enabled or label is None or label not in config.strategies:
+    if not config.enabled or label is None:
+        return {}
+    if label in config.weights:  # tabla aprendida: manda sobre el reparto fijo en este tipo de mercado
+        return dict(config.weights[label])
+    if label not in config.strategies:
         return {}
     fits = set(config.strategies[label])
     out: dict[str, float] = {}

@@ -22,7 +22,12 @@ max_exposure_by_class:          # PROPUESTA (14 dic, pendiente de Carlos): tope 
 drawdown_scaling:               # PROPUESTA (14 dic, pendiente de Carlos): bajar el riesgo en rachas malas (no cierra nada)
   - {at: 0.05, scale: 0.5}      # drawdown >= 5 %: las entradas nuevas arriesgan la mitad
   - {at: 0.075, scale: 0.25}    # drawdown >= 7,5 %: un cuarto. El kill-switch sigue siendo solo manual (#39)
-max_gross_exposure: 1.0         # suma de |posiciones| / capital asignado (máximo 1: sin apalancamiento)
+max_gross_exposure: 1.5         # PROPUESTA (21 dic, pendiente de Carlos y Sebastián): suma de |posiciones| / capital asignado.
+                                # 1 = sin apalancamiento; hasta 2 usa el margen de la cuenta (Reg T de IBKR: 2 × equity como mucho).
+                                # Con 5 posiciones por sentido (hasta 10) a ~15 % cada una hacían falta ~150 %. 1,5 deja colchón
+                                # frente al margen de mantenimiento (sin margin call con caídas normales). NO cambia el riesgo por
+                                # operación ni el tope por activo; sí que más posiciones a la vez = más riesgo total si caen juntas
+                                # (lo vigila vol_target). Además Σ|posiciones| nunca pasa de 1,5 × la equity real
 allow_short: true               # decisión #37 (14 dic): se permiten cortos
 
 # Volatilidad objetivo de la cartera (S10, ficha 10 de I4): una entrada nueva se recorta para que la volatilidad
@@ -42,7 +47,7 @@ entry_filters:
   min_days: 30                  # con menos cierres, ese control no se aplica
   breadth_block: 0.6            # si el 60 % o más del universo cierra sobre su media, no se abren cortos; con el 40 % o menos, no se abren largos
   min_breadth_assets: 5
-  max_same_direction: 2         # como mucho 2 posiciones abiertas en el mismo sentido
+  max_same_direction: 5         # como mucho 5 posiciones abiertas en el mismo sentido (#51)
 
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.

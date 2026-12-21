@@ -9,6 +9,11 @@ Piezas (todas opcionales y APAGADAS por defecto: ``live_pro`` en ``config/live.y
   no pedir cien decisiones a la vez).
 - ``EventCalendar`` de C29 (macro a mano + resultados de Finnhub si hay clave): lo usa el motor (``Engine(calendar=)``)
   para no abrir cerca de un evento y bajar el riesgo ese día. No toca las salidas.
+- ``NewsRecorder`` (``ibkr_news``): graba en el ``NewsStore`` los titulares GRATIS de IBKR (BRFUPDN, BRFG, DJNL) por
+  la conexión que ya tiene el motor, cada ``every`` y unos pocos símbolos por pasada. Modo sombra: solo graba, no
+  clasifica ni decide nada; sirve para tener 4-8 semanas de datos y validar si las noticias anticipan algo
+  (``docs/propuestas/noticias_ibkr.md``). Con ``news: true`` y el análisis en directo, IBKR es además un proveedor
+  más junto a Finnhub. Nunca lanza.
 - ``BriefingRunner``: informe antes de la apertura y tras el cierre (``events.live.briefing``). Con clave de Claude lo
   explica Claude; sin clave, o si falla, texto plano. Solo explica. Se guarda en ``<estado>/informes/`` (un ``.txt``
   por día y tipo, ``ultimo_apertura.txt`` / ``ultimo_cierre.txt`` y ``informes.json`` con lo ya enviado) y se apunta en
@@ -36,8 +41,9 @@ from events.live.important import important_news
 from events.live.rules import FallbackClassifier, RuleClassifier
 from events.live.settings import LiveSettings, load_live_settings
 from events.news.classifier import HaikuClassifier, LLMClient, NewsClassifier, classify_pending, make_anthropic_llm
-from events.news.client import NewsClient, record_news
+from events.news.client import IbkrHeadline, IbkrNewsClient, NewsClient, record_news
 from events.news.store import NewsStore
+from execution.ibkr_client import instrument_to_contract
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,18 +53,19 @@ class LiveProConfig:
     calendar: bool = False
     news: bool = False  # solo tiene efecto con ``live_analysis.enabled: true``
     briefings: bool = False
+    ibkr_news: bool = False  # grabar titulares gratis de IBKR (sombra: no deciden nada)
     market_wide_symbols: tuple[str, ...] = ()  # activos que dispara una noticia de todo el mercado (p. ej. SPY)
 
     @property
     def any(self) -> bool:
-        return self.calendar or self.news or self.briefings
+        return self.calendar or self.news or self.briefings or self.ibkr_news
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> LiveProConfig:
         if not data:
             return cls()
         flags: dict[str, bool] = {}
-        for name in ("calendar", "news", "briefings"):
+        for name in ("calendar", "news", "briefings", "ibkr_news"):
             value = data.get(name, False)
             if not isinstance(value, bool):
                 raise ValueError(f"live_pro: {name} debe ser true o false, recibido {value!r}")
@@ -150,6 +157,80 @@ def news_refresher(
     return refresh
 
 
+class NewsRecorder:
+    """Graba noticias en el almacén cada ``every`` (sin clasificar). ``tick`` nunca lanza; los fallos se apuntan."""
+
+    def __init__(
+        self,
+        store: NewsStore,
+        clients: Sequence[NewsClient],
+        *,
+        every: timedelta = timedelta(minutes=5),
+        journal: EngineJournal | None = None,
+        mode: str = "",
+    ) -> None:
+        self._store = store
+        self._clients = tuple(clients)
+        self._every = every
+        self._journal = journal
+        self._mode = mode
+        self._last: datetime | None = None
+        self.recorded = 0
+        self.errors: list[str] = []
+
+    def tick(self, now: datetime) -> int | None:
+        """Si toca, pide a cada proveedor y graba lo nuevo. Devuelve cuántas eran nuevas, o ``None`` si no tocaba."""
+        if self._last is not None and now - self._last < self._every:
+            return None
+        self._last = now
+        new = 0
+        for client in self._clients:
+            try:
+                new += record_news(client, self._store, now=now)
+            except Exception as exc:  # noqa: BLE001 - un proveedor caído no para el motor
+                self._fail(now, f"{getattr(client, 'provider', type(client).__name__)}: {type(exc).__name__}: {exc}")
+        self.recorded += new
+        return new
+
+    def _fail(self, now: datetime, text: str) -> None:
+        first = not self.errors or self.errors[-1] != text
+        self.errors.append(text)
+        del self.errors[:-20]
+        if first and self._journal is not None:  # un mismo error seguido se apunta una vez
+            self._journal.record_note(Note(now, f"noticias: {text}"), self._mode)
+
+
+class ClientNewsApi:
+    """``events.news.client.IbkrNewsApi`` sobre el cliente IBKR del motor (``news_providers``, ``historical_news``)."""
+
+    def __init__(self, client: Any, instruments: Mapping[str, Instrument]) -> None:
+        self._client = client
+        self._instruments = dict(instruments)
+
+    @staticmethod
+    def supported(client: Any) -> bool:
+        return all(hasattr(client, name) for name in ("news_providers", "historical_news"))
+
+    def providers(self) -> Sequence[str]:
+        return [str(code) for code in self._client.news_providers()]
+
+    def headlines(self, symbol: str, provider_codes: Sequence[str], count: int) -> Sequence[IbkrHeadline]:
+        instrument = self._instruments[symbol]  # solo acciones: la divisa del contrato es la del activo
+        contract = instrument_to_contract(instrument, base_currency=instrument.currency.upper(), crypto_exchange="")
+        rows = self._client.historical_news(contract, provider_codes, count)
+        return [IbkrHeadline(time, provider, article_id, text) for time, provider, article_id, text in rows]
+
+
+def ibkr_news_client(client: Any, instruments: Mapping[str, Instrument]) -> IbkrNewsClient | None:
+    """Lector de noticias de IBKR sobre la conexión del motor; ``None`` si el cliente no sabe pedir noticias."""
+    if client is None or not ClientNewsApi.supported(client):
+        return None
+    symbols = [s for s, i in instruments.items() if i.asset_class is AssetClass.STOCK]
+    if not symbols:
+        return None
+    return IbkrNewsClient(ClientNewsApi(client, instruments), symbols)
+
+
 # ---------------------------------------------------------------------------------------------------- informes
 
 
@@ -238,6 +319,7 @@ class ProParts:
     calendar: EventCalendar | None = None
     news: StoreNewsSource | None = None
     briefing: BriefingRunner | None = None
+    recorder: NewsRecorder | None = None
 
 
 def build_pro(
@@ -254,8 +336,11 @@ def build_pro(
     classifier: NewsClassifier | None = None,
     earnings: Callable[..., Sequence[ScheduledEvent]] | None = None,
     llm: LLMClient | None = None,
+    ibkr_client: Any | None = None,
 ) -> ProParts:
-    """Monta las piezas pedidas en ``config``. Los parámetros opcionales son para tests (objetos falsos, sin red)."""
+    """Monta las piezas pedidas en ``config``. Los parámetros opcionales son para tests (objetos falsos, sin red).
+
+    ``ibkr_client``: el cliente IBKR del motor; con ``ibkr_news`` se leen sus noticias por esa misma conexión."""
     parts = ProParts()
     if not config.any:
         return parts
@@ -268,11 +353,16 @@ def build_pro(
             earnings=earnings if earnings is not None else _finnhub_earnings(universe),
         )
     wants_news = config.news and analysis_enabled
-    if wants_news or config.briefings:
+    ibkr = ibkr_news_client(ibkr_client, instruments) if config.ibkr_news else None
+    if wants_news or config.briefings or ibkr is not None:
         store = store if store is not None else _open_store()
+    if ibkr is not None and store is not None and not wants_news:
+        parts.recorder = NewsRecorder(store, [ibkr], every=settings.poll, journal=journal, mode=mode)
     if wants_news and store is not None:
         refresh = None
-        clients = news_clients if news_clients is not None else _finnhub_clients(instruments)
+        clients = list(news_clients if news_clients is not None else _finnhub_clients(instruments))
+        if ibkr is not None:
+            clients.append(ibkr)
         if clients:
             refresh = news_refresher(store, clients, classifier or _classifier(settings, llm))
         parts.news = StoreNewsSource(

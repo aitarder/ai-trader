@@ -282,16 +282,34 @@ def test_optional_parts_do_not_fail(tmp_path: Path) -> None:
             assert c.passed
 
 
-def test_report_requires_registered_trials_with_same_frequency(tmp_path: Path) -> None:
+def test_report_requires_registered_trials(tmp_path: Path) -> None:
     common: dict[str, Any] = {"strategy_id": "trend_v1", "thresholds": thresholds(), "settings": settings()}
     with pytest.raises(ValueError, match="registra"):
         build_advanced_report(
             walk_forward(), registry=TrialRegistry(tmp_path / "x.jsonl"), periods_per_year=252, **common
         )
-    with pytest.raises(ValueError, match="periodos/año"):
-        build_advanced_report(
-            walk_forward(), registry=registry_with(tmp_path, 2, ppy=365), periods_per_year=252, **common
+
+
+def test_report_counts_trials_of_another_frequency(tmp_path: Path) -> None:
+    """Caso real del 21-12: trend_v1 tenía pruebas a 365 (universo con cripto) y se validó solo con acciones (252).
+
+    Antes daba «mezclan frecuencias» y la estrategia no se podía validar. Ahora cuentan todas las pruebas.
+    """
+    common: dict[str, Any] = {"strategy_id": "trend_v1", "thresholds": thresholds(), "settings": settings()}
+    reg = registry_with(tmp_path, 3, ppy=365)
+    for i in range(2):
+        rng = random.Random(100 + i)
+        reg.record(
+            "trend_v1",
+            {"fast_ma": 50.0 + i},
+            [rng.gauss(0.0005, 0.01) for _ in range(300)],
+            periods_per_year=252,
+            data_start=T0,
+            data_end=T0 + 401 * DAY,
+            store_returns=True,
         )
+    report = build_advanced_report(walk_forward(), registry=reg, periods_per_year=252, **common)
+    assert report.n_trials == 5
 
 
 def test_all_strategies_scope_counts_everything(tmp_path: Path) -> None:

@@ -33,6 +33,7 @@ import re
 import sys
 import time as time_module
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -60,13 +61,15 @@ from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
+from engine.daily_report import DailyReportRunner
 from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
-from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
+from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
 from engine.market_calendar import UsMarketCalendar
 from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
+from engine.strategy_bench_job import backtest_simulator, run_weekly_bench
 from engine.timeframes import TimeframeRoutedBackend, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
@@ -76,8 +79,9 @@ from execution.order_style import DAILY_SPACING, OrderStyle
 from execution.real_mode import Gate, RealMode, RealModeConfig, periods_from_equity
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
-from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights, retrain, shadow_samples
 from portfolio.params import load_params
+from portfolio.strategy_bench import BenchConfig
 from risk.costs import CostModel
 from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
@@ -115,6 +119,7 @@ class LiveConfig:
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
     pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
     realtime: RealtimeConfig = field(default_factory=RealtimeConfig)  # S29: escáner + calendario real (apagado)
+    daily_report: bool = True  # informe diario tras el cierre (engine.daily_report); encendido si no se dice
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -165,11 +170,18 @@ class LiveConfig:
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
             pro=LiveProConfig.from_dict(data.get("live_pro")),
             realtime=RealtimeConfig.from_dict(data.get("realtime")),
+            daily_report=_flag(data.get("daily_report", True), "daily_report"),
         )
 
     @classmethod
     def from_config(cls) -> LiveConfig:
         return cls.from_dict(load_config("live"))
+
+
+def _flag(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"live: {name} debe ser true o false, recibido {value!r}")
+    return value
 
 
 def source_timeframe(spec: str) -> timedelta | None:
@@ -326,6 +338,32 @@ def process_lock(path: Path, now: datetime) -> Iterator[None]:
         path.unlink(missing_ok=True)
 
 
+# Descargas de Yahoo a la vez en cada paso. Pocas: Yahoo corta a quien pide demasiado y la Surface va justa de RAM.
+YAHOO_WORKERS = 4
+# Tras cada múltiplo de ``interval_minutes`` (reloj de pared) el paso espera esto: las velas de 15/30/60 min cierran en
+# esos múltiplos y se pueden leer a partir de su cierre + ``intraday_margin``; así se recogen en cuanto salen.
+STEP_OFFSET = timedelta(seconds=20)
+
+
+def bar_due(last_close: datetime | None, spacing: timedelta | None, now: datetime) -> bool:
+    """¿Puede haber una vela nueva? Sin velas o sin marco conocido, sí; si no, solo desde ``último cierre + marco``.
+
+    La vela siguiente a una que cierra a las 15:00 en 15 min cierra como pronto a las 15:15: pedirla antes es una
+    descarga perdida (con 99 valores, la mayor parte del paso). En velas de 1 h se mira cada 30 min: la última vela
+    de la sesión de EE. UU. (15:30-16:00) y la de los días de cierre temprano duran media hora. Si faltan velas (motor
+    parado, hueco), la última guardada es vieja y se descarga como siempre."""
+    if last_close is None or spacing is None:
+        return True
+    if spacing < DAILY_SPACING:
+        spacing = min(spacing, timedelta(minutes=30))
+    return now >= last_close + spacing
+
+
+def _parallel_kind(spec: str) -> bool:
+    """Fuentes que se pueden descargar a la vez (cada hilo con su propia fuente). IBKR no: una conexión por paso."""
+    return spec.partition(":")[0] == "yahoo"
+
+
 def refresh_bars(
     assets: Sequence[LiveAsset],
     store: BarStore,
@@ -336,8 +374,12 @@ def refresh_bars(
     history_start: datetime,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     reported_conflicts: dict[str, int] | None = None,
+    workers: int = YAHOO_WORKERS,
 ) -> list[str]:
     """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
+
+    Solo se descargan los activos que pueden tener una vela nueva (:func:`bar_due`), y los de Yahoo de ``workers``
+    en ``workers`` a la vez; los demás (IBKR, cripto, csv), uno tras otro como siempre.
 
     Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
     no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
@@ -347,29 +389,70 @@ def refresh_bars(
     notes: list[str] = []
     conflicts: dict[str, int] = {}
     known = set(store.instruments())
+    due: list[tuple[LiveAsset, datetime]] = []
+    for asset in assets:
+        if asset.instrument in known:
+            if not bar_due(store.last_timestamp(asset.instrument), source_timeframe(asset.source), now):
+                continue
+            due.append((asset, now - timedelta(days=refresh_days)))
+        else:
+            due.append((asset, history_start))
+
+    # Resultado de cada activo (aviso de fallo o velas retocadas), en el orden del universo aunque vayan en paralelo.
+    failed: dict[Instrument, str] = {}
+    retouched: dict[Instrument, int] = {}
+
+    def one(source: DataSource, asset: LiveAsset, start: datetime) -> None:
+        try:
+            report = ingest(source, asset.instrument, start, now, store, data_config, retrieved_at=now)
+        except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
+            failed[asset.instrument] = (
+                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
+            )
+            return
+        if report.write.conflicts:
+            retouched[asset.instrument] = report.write.conflicts
+
+    def parallel(asset: LiveAsset, start: datetime) -> None:
+        try:
+            source = source_factory(asset.source, data_config)  # propia: la fuente guarda estado de la descarga
+        except Exception as exc:
+            failed[asset.instrument] = (
+                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
+            )
+            return
+        one(source, asset, start)
+
+    pooled = [(a, st) for a, st in due if _parallel_kind(a.source)] if workers > 1 else []
+    serial = [(a, st) for a, st in due if not (workers > 1 and _parallel_kind(a.source))]
+    if pooled:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="velas") as pool:
+            list(pool.map(lambda item: parallel(*item), pooled))
     # Una fuente por tipo (``ibkr:1h``...) para todo el paso y cerrada al final: cada fuente de IBKR abre su conexión
     # con el MISMO clientId de datos, así que una por activo daba «Error 326: client id is already in use».
     sources: dict[str, DataSource] = {}
     try:
-        for asset in assets:
-            start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
+        for asset, start in serial:
             try:
                 if asset.source not in sources:
                     sources[asset.source] = source_factory(asset.source, data_config)
-                report = ingest(
-                    sources[asset.source], asset.instrument, start, now, store, data_config, retrieved_at=now
+            except Exception as exc:
+                failed[asset.instrument] = (
+                    f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
                 )
-            except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
-                notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
                 continue
-            if report.write.conflicts:
-                conflicts[asset.instrument.symbol] = report.write.conflicts
+            one(sources[asset.source], asset, start)
     finally:
         for source in sources.values():
             close = getattr(source, "close", None)
             if callable(close):
                 with contextlib.suppress(Exception):  # cerrar nunca debe tumbar el paso
                     close()
+    for asset in assets:
+        if asset.instrument in failed:
+            notes.append(failed[asset.instrument])
+        if asset.instrument in retouched:
+            conflicts[asset.instrument.symbol] = retouched[asset.instrument]
     seen = {} if reported_conflicts is None else reported_conflicts
     if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
         detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
@@ -379,6 +462,16 @@ def refresh_bars(
         )
     seen.update(conflicts)
     return notes
+
+
+def next_step_pause(now: datetime, interval: timedelta, offset: timedelta = STEP_OFFSET) -> timedelta:
+    """Pausa hasta el siguiente paso: el próximo múltiplo de ``interval`` del reloj + ``offset`` (nunca más de un
+    ``interval``, como mínimo 5 s). Antes se esperaba ``interval`` DESPUÉS de cada paso, así que la vuelta duraba
+    paso + 5 min y caía en cualquier minuto; ahora los pasos van a ritmo fijo justo cuando salen las velas."""
+    span = interval.total_seconds()
+    phase = (now.timestamp() - offset.total_seconds()) % span
+    wait = span - phase
+    return timedelta(seconds=min(span, max(5.0, wait)))
 
 
 def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetime, max_age: timedelta) -> list[str]:
@@ -454,6 +547,8 @@ class LiveSession:
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
+    daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
+    news_recorder: NewsRecorder | None = None  # noticias gratis de IBKR grabadas en sombra (None = apagado)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -516,6 +611,8 @@ class LiveSession:
     def report(self, now: datetime) -> str | None:
         """S36: lanza el informe de apertura o de cierre si toca (ver ``engine.live_pro.BriefingRunner``). No lanza."""
         require_utc("now", now)
+        if self.daily_report is not None and self.daily_report.tick(now) is not None:
+            return "diario"
         return self.briefing.tick(now) if self.briefing is not None else None
 
     def _run_trigger(self, trigger: Trigger, now: datetime) -> None:
@@ -599,7 +696,13 @@ def build_session(
             for s in default_strategies(reader, config.universe)
             if strategy_ids is None or s.strategy_id in strategy_ids
         ],
-        director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
+        director=VotingDirector(
+            reader,
+            costs,
+            director_params,
+            allow_short=limits.allow_short,
+            bench_path=_bench_path(),  # banquillo: estrategias en mala racha en real no votan
+        ),
         risk=RiskEngine(
             limits,
             costs,
@@ -613,7 +716,7 @@ def build_session(
         allocated_capital=allocated,
         mode=mode,
         config=engine_config,
-        event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
+        event_sources=tuple(event_sources) + _market_type_sources(director_params, data_config, source_factory),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
         # Decisión #50: fechas de resultados de Yahoo para no abrir en días de resultados (solo en vivo).
@@ -623,13 +726,21 @@ def build_session(
     return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
 
 
-def _market_type_sources(params: Any, reader: BarReader) -> tuple[EventSource, ...]:
-    """S36: con ``market_type.enabled`` (config/portfolio), el tipo de mercado de C30 llega al director."""
+def _market_type_sources(
+    params: Any, data_config: DataConfig, source_factory: Callable[[str, DataConfig], DataSource]
+) -> tuple[EventSource, ...]:
+    """S36: con ``market_type.enabled`` (config/portfolio), el tipo de mercado de C30 llega al director.
+
+    Se mide con velas DIARIAS de SPY y del VIX, que el almacén del motor (1 h, sin VIX) no tiene: van en su propia
+    carpeta y se ponen al día solas (``engine.market_type_feed``)."""
     if not params.market_type.enabled:
         return ()
-    from events.regime import MarketTypeEventSource
+    from engine.market_type_feed import SUBFOLDER, DailyContextReader
+    from events.fear import VIX
+    from events.regime import SPY, MarketTypeEventSource
 
-    return (MarketTypeEventSource(reader),)
+    feed = DailyContextReader(data_config.store_path / SUBFOLDER, (SPY, VIX), data_config, source_factory)
+    return (MarketTypeEventSource(feed),)
 
 
 def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
@@ -729,7 +840,42 @@ def _safe_analyze(session: LiveSession, now: datetime) -> None:
         print(f"Error en el análisis en directo: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _bench_path() -> Path | None:
+    """Archivo del banquillo si está encendido (``config/strategy_bench``); config rota → sin banquillo."""
+    try:
+        cfg = BenchConfig.from_config()
+    except (ValueError, OSError) as exc:
+        print(f"Banquillo apagado: config/strategy_bench no vale ({exc})", file=sys.stderr)
+        return None
+    return cfg.state_path if cfg.enabled else None
+
+
+def _safe_bench(session: LiveSession, journal_path: Path, now: datetime, beat: Callable[[], None]) -> None:
+    """Revisión semanal del banquillo (solo paper, con los mercados cerrados). Nunca para el motor."""
+    try:
+        engine = session.engine
+        simulate = backtest_simulator(
+            session.raw_reader,
+            session.config.universe,
+            engine.allocated_capital,
+            sessions=session.data_config.sessions,
+            beat=beat,
+        )
+        for text in run_weekly_bench(
+            journal_path=journal_path,
+            voting=[s.strategy_id for s in engine.strategies],
+            simulate=simulate,
+            now=now,
+            journal=session.journal,
+            mode=MODE,
+        ):
+            print(f"{now.isoformat(timespec='minutes')}: {text}", flush=True)
+    except Exception as exc:  # el banquillo nunca debe parar el motor
+        print(f"Error en el banquillo: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def _safe_report(session: LiveSession, now: datetime) -> None:
+    _safe_record_news(session, now)
     report = getattr(session, "report", None)
     if report is None:
         return
@@ -741,12 +887,57 @@ def _safe_report(session: LiveSession, now: datetime) -> None:
         print(f"Error en el informe: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _safe_record_news(session: LiveSession, now: datetime) -> None:
+    """Graba los titulares de IBKR si toca (``live_pro.ibkr_news``). Nunca para el motor."""
+    recorder = getattr(session, "news_recorder", None)
+    if recorder is None:
+        return
+    try:
+        new = recorder.tick(now)
+        if new:
+            print(f"{now.isoformat(timespec='minutes')}: noticias de IBKR: {new} nuevas", flush=True)
+    except Exception as exc:  # noqa: BLE001 - por si acaso: el grabador ya no lanza
+        print(f"Error al grabar noticias: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def _load_ml_model() -> WeightModel | None:
     cfg = MLConfig.from_config()
     model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
     if model is not None:
         print(f"Director con ML: modelo v{model.version} ({model.n_trades} operaciones)", file=sys.stderr)
     return model
+
+
+def auto_retrain(journal_path: Path, reader: BarReader, now: datetime, cfg: MLConfig | None = None) -> str | None:
+    """Reentreno automático del director (S20): con los mercados cerrados, una vez al día.
+
+    Usa las operaciones reales del diario y, si ``shadow_weight`` > 0, las sombras (con velas point-in-time de
+    ``reader``). ``retrain`` decide si toca (días u operaciones nuevas) y valida fuera de muestra; el modelo nuevo
+    solo se usa si se aprueba, al abrir la siguiente sesión (cambio de universo del día o reinicio). Nunca para el
+    motor: cualquier error se devuelve como texto. ``None`` = el ML o el reentreno automático están apagados.
+    """
+    try:
+        cfg = cfg or MLConfig.from_config()
+        if not cfg.enabled or not cfg.auto_retrain:
+            return None
+        from engine.journal import read_journal
+        from validation.trial_registry import TrialRegistry
+
+        data = read_journal(journal_path)
+        shadows = shadow_samples(data.decisions, data.fills, reader, cfg, now)
+        cfg.registry_path.parent.mkdir(parents=True, exist_ok=True)
+        result = retrain(
+            data.decisions,
+            data.fills,
+            cfg,
+            now,
+            store=ModelStore.load(cfg.model_path),
+            registry=TrialRegistry(cfg.registry_path),
+            shadows=shadows,
+        )
+        return f"ML: {result.message}"
+    except Exception as exc:  # aprender nunca debe parar el motor
+        return f"ML: reentreno fallido ({type(exc).__name__}: {exc})"
 
 
 def _open_session(
@@ -776,6 +967,9 @@ def _open_session(
         mode=mode,
         strategy_ids=strategy_ids,
     )
+    path = getattr(journal, "path", None)
+    if config.daily_report and isinstance(path, Path):  # informe diario: resultado, operaciones y qué filtro frena
+        session.daily_report = DailyReportRunner(path, path.parent / "informes", journal, mode)
     news: ImportantNewsSource | None = None
     if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
         parts = build_pro(
@@ -785,10 +979,12 @@ def _open_session(
             mode=MODE,
             state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
             analysis_enabled=config.analysis.enabled,
+            ibkr_client=client,
         )
         if parts.calendar is not None and config.pro.calendar:
             session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
         session.briefing = parts.briefing
+        session.news_recorder = parts.recorder
         news = parts.news
     if config.analysis.enabled:
         session.analysis = _build_analysis(client, config, settings, session.journal, news)
@@ -1004,6 +1200,7 @@ def main(
         steps = 0
         interval = timedelta(minutes=config.interval_minutes)
         idle_logged = False
+        retrained_on: date | None = None
         if args.bucle:
             # Si un paso se cuelga (p. ej. una descarga tras suspender el equipo), sale y el lanzador lo relanza.
             watchdog = Watchdog(watchdog_timeout(interval))
@@ -1039,6 +1236,16 @@ def main(
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
+                reader = getattr(session, "raw_reader", None)
+                if real is None and reader is not None and retrained_on != now.date():  # el real no toca el modelo
+                    retrained_on = now.date()
+                    beat()
+                    message = auto_retrain(journal_path, reader, now)
+                    beat()
+                    if message is not None:
+                        print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)
+                if real is None:  # banquillo: una vez por semana, con el diario de paper
+                    _safe_bench(session, journal_path, now, beat)
                 _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
@@ -1073,7 +1280,7 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, interval, sleep, beat, *_analysis_tick(session, config, clock))
+            _wait(session, next_step_pause(clock(), interval), sleep, beat, *_analysis_tick(session, config, clock))
     finally:
         if watchdog is not None:
             watchdog.stop()

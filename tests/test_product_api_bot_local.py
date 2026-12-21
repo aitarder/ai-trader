@@ -259,12 +259,49 @@ def test_vivo_sin_servicio_se_relanza_hasta_un_tope(tmp_path: Path) -> None:
     sup.start()
     assert wait_until(lambda: sup.status()["estado"] == NEEDS_HUMAN, 5.0)
     assert len(popen.procs) == 3 and all(p.terminated for p in popen.procs)
-    assert "no se relanza más" in sup.status()["detalle"]
+    assert "Se reintenta solo a las" in sup.status()["detalle"] and sup.running  # sigue esperando, no se rinde
     log = (tmp_path / "g.log").read_text(encoding="utf-8")
     assert "reintento 1 de 2 en 24 h" in log and "reintento 2 de 2 en 24 h" in log
-    sup.start()  # una persona pulsa Arrancar: vuelve a lanzarlo
+    assert sup.start()  # una persona pulsa Arrancar: vuelve a lanzarlo ya
     assert wait_until(lambda: len(popen.procs) == 4)
     sup.stop()
+
+
+def test_lo_que_no_cuenta_no_agota_el_tope(tmp_path: Path) -> None:
+    # 21-12: IBKR frenaba los inicios de sesión («Authenticating...»); eso no bloquea la cuenta, así que no hay tope.
+    popen = FakePopen([None] * 6)
+    spec = _gateway_spec(
+        tmp_path, lambda: False, max_stuck_restarts=1, stuck_backoff=(0.0,), stuck_counts=lambda: False
+    )
+    sup = Supervisor(spec, popen=popen, clock=_auto_clock())
+    sup.start()
+    assert wait_until(lambda: len(popen.procs) >= 5)
+    assert sup.status()["estado"] != NEEDS_HUMAN
+    assert "reintento seguido n.º 4 (no cuenta para el tope)" in (tmp_path / "g.log").read_text(encoding="utf-8")
+    sup.stop()
+
+
+def test_espera_creciente_entre_relanzamientos_sin_servicio(tmp_path: Path) -> None:
+    sup = Supervisor(_gateway_spec(tmp_path, lambda: False, stuck_backoff=(60.0, 300.0, 900.0)))
+    waits = []
+    for streak in range(1, 6):
+        sup._stuck_streak = streak
+        waits.append(sup._stuck_wait())
+    assert waits == [60.0, 300.0, 900.0, 900.0, 900.0]
+    plain = Supervisor(_gateway_spec(tmp_path, lambda: False))
+    plain._stuck_streak = 3
+    assert plain._stuck_wait() == 0.0  # sin escalera: ``relaunch_after``
+
+
+def test_tope_agotado_espera_a_que_se_libere_un_hueco(tmp_path: Path) -> None:
+    from product_api.bot_local import STUCK_WINDOW_SECONDS
+
+    now = [10_000.0]
+    sup = Supervisor(_gateway_spec(tmp_path, lambda: False), clock=lambda: now[0])
+    sup._stuck_restarts = [9_000.0, 9_500.0]
+    assert sup._until_free_slot() == 9_000.0 + STUCK_WINDOW_SECONDS - now[0]
+    now[0] = 9_000.0 + STUCK_WINDOW_SECONDS + 5
+    assert sup._until_free_slot() == 0.0  # ya libre: al menos ``relaunch_after`` (0 en el test)
 
 
 def test_con_servicio_no_se_relanza(tmp_path: Path) -> None:

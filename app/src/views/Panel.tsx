@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { LineChart, type Point } from "../components/LineChart";
-import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
+import { AnimatedNumber, Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource, type Resource } from "../lib/api";
 import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
 import { useSettings } from "../lib/settings";
@@ -69,7 +69,7 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
       <section className="card hero">
         <div>
           <div className="hero-label">Valor de la cuenta</div>
-          <div className="hero-value">{money(motor.equity)}</div>
+          <AnimatedNumber className="hero-value" value={motor.equity} format={(v) => money(v)} />
           <div className="hero-sub">
             <span>
               <Delta value={motor.daily_pnl}>
@@ -82,6 +82,13 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
             </span>
           </div>
         </div>
+        <span className="live-tag" role="status">
+          <span className={`dot ${settings.demo ? "warn" : status.error ? "bad" : "ok"}`} />
+          <span>
+            {settings.demo ? "Demostración" : status.error ? "Sin conexión" : "En directo"}
+            <Since at={motor.as_of} />
+          </span>
+        </span>
       </section>
 
       <div className="grid-tiles">
@@ -275,4 +282,18 @@ function Welcome({ onDemo, onSettings }: { onDemo: () => void; onSettings: () =>
       </div>
     </Card>
   );
+}
+
+/** «Actualizado hace N s»: cuenta en vivo desde el último paso del motor (se repinta cada segundo). */
+function Since({ at }: { at: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const t = new Date(at).getTime();
+  if (!Number.isFinite(t)) return null;
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  const txt = s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h`;
+  return <small className="since">Actualizado hace {txt}</small>;
 }

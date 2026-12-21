@@ -103,12 +103,22 @@ def test_trial_without_sharpe_counts_but_not_in_variance(tmp_path: Path) -> None
     assert math.isnan(reg.deflated_sharpe(flat))
 
 
-def test_mixed_frequencies_are_rejected(tmp_path: Path) -> None:
+def test_mixed_frequencies_need_a_target_frequency(tmp_path: Path) -> None:
     reg = TrialRegistry(tmp_path / "t.jsonl")
-    record(reg, "trend_v1", {"a": 1.0}, noise(1))
-    reg.record("trend_v1", {"a": 2.0}, noise(2), periods_per_year=365, data_start=START, data_end=END)
+    daily = record(reg, "trend_v1", {"a": 1.0}, noise(1, drift=0.001))
+    crypto = reg.record("trend_v1", {"a": 2.0}, noise(2), periods_per_year=365, data_start=START, data_end=END)
+    record(reg, "trend_v1", {"a": 3.0}, noise(3))
     with pytest.raises(ValueError, match="frecuencias"):
         reg.stats("trend_v1")
+    stats = reg.stats("trend_v1", periods_per_year=252)
+    assert stats.n_trials == 3 and stats.periods_per_year == 252  # todas cuentan: no se descarta ninguna
+    assert crypto.sharpe is not None and daily.sharpe is not None
+    others = [t.sharpe for t in reg.unique_trials("trend_v1") if t.periods_per_year == 252 and t.sharpe is not None]
+    converted = crypto.sharpe * math.sqrt(365 / 252)  # mismo Sharpe anualizado
+    assert stats.sharpe_variance == pytest.approx(variance([*others, converted]))
+    assert math.isfinite(reg.deflated_sharpe(daily))
+    with pytest.raises(ValueError, match="positivo"):
+        reg.stats("trend_v1", periods_per_year=0)
 
 
 def test_deflated_sharpe_uses_registry_counts(tmp_path: Path) -> None:

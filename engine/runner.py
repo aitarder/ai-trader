@@ -1006,6 +1006,7 @@ class Engine:
             relevant = [e for e in events if not e.instruments or instrument in e.instruments]
             proposal = self.director.propose(instrument, signals, relevant, projected, now)
             if proposal is None:
+                self._note_director_skip(instrument, now)
                 return None
             if self._cooling_down(instrument, proposal, held, now):
                 self._release_entry(proposal, now)
@@ -1018,6 +1019,13 @@ class Engine:
         self._check_proposal(instrument, proposal, now)
 
         return self._evaluate_and_submit(instrument, proposal, last.close, projected, positions, now)
+
+    def _note_director_skip(self, instrument: Instrument, now: datetime) -> None:
+        """Si el director descartó una ENTRADA con motivo (cupo, beneficio/riesgo, apertura, meta-filtro), lo apunta
+        en el diario para el informe diario (``engine.daily_report``). Sin motivo = no había señal: no se apunta."""
+        reason = getattr(self.director, "last_skip_reason", None)
+        if isinstance(reason, str) and reason:
+            self.journal.record_note(Note(now, f"descarte del director: {reason}", instrument), self.mode)
 
     def _release_entry(self, proposal: TradeProposal, now: datetime) -> None:
         """Una ENTRADA que el director propuso (y contó en su presupuesto diario) no llegó al broker: se le devuelve
@@ -1241,7 +1249,7 @@ class Engine:
             del self._state.partials[instrument]
             return None
         state = PartialState.from_dict(raw)
-        found = state.next_exit(close, position.quantity, quantity_step(instrument))
+        found = state.next_exit(close, position.quantity, quantity_step(instrument), position.avg_price)
         if found is None:
             return None
         if not isinstance(self.broker, SupportsPartialExit):

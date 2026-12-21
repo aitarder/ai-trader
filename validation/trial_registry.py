@@ -8,7 +8,11 @@ Reglas:
 - Archivo JSON Lines (una prueba por línea) que **solo crece**: nada se borra ni se reescribe. Una línea corrupta es
   un error, nunca se salta (saltarla contaría menos pruebas).
 - Sharpe, asimetría y curtosis se guardan **por periodo, sin anualizar** (curtosis no en exceso: normal = 3), que es
-  como los usa el Sharpe deflactado. No se mezclan pruebas con distinta frecuencia (``periods_per_year``).
+  como los usa el Sharpe deflactado. Pruebas con distinta frecuencia (``periods_per_year``, p. ej. 365 con un
+  universo con cripto y 252 solo con acciones) no se comparan tal cual: ``stats(..., periods_per_year=x)`` pasa cada
+  Sharpe por periodo a la frecuencia ``x`` (mismo Sharpe anualizado: ``SR · sqrt(ppy / x)``) y **cuentan todas** en
+  el nº de pruebas (no se descarta ninguna: eso haría el Sharpe deflactado menos exigente). Sin ``periods_per_year``
+  y con frecuencias mezcladas, ``stats`` da error.
 - Huella (``fingerprint``) = estrategia + parámetros + ventana de datos + frecuencia. Repetir exactamente la misma
   prueba queda anotado, pero cuenta una sola vez: si no, las copias inflarían el nº de pruebas y, peor, encogerían la
   varianza de Sharpes (lo que haría el Sharpe deflactado **menos** exigente). Cuenta la primera aparición.
@@ -179,16 +183,28 @@ class TrialRegistry:
     def n_trials(self, scope: str | None = None) -> int:
         return len(self.unique_trials(scope))
 
-    def stats(self, scope: str | None = None) -> TrialStats:
-        """Nº de pruebas y varianza de Sharpes para el Sharpe deflactado. Error si no hay pruebas o mezclan
-        frecuencias."""
+    def stats(self, scope: str | None = None, *, periods_per_year: float | None = None) -> TrialStats:
+        """Nº de pruebas y varianza de Sharpes para el Sharpe deflactado.
+
+        ``periods_per_year`` = frecuencia de la prueba que se va a deflactar: los Sharpes de pruebas hechas con otra
+        frecuencia se pasan a esta (mismo Sharpe anualizado) y todas cuentan. Sin ella, error si mezclan frecuencias.
+        Error también si no hay pruebas.
+        """
         unique = self.unique_trials(scope)
         if not unique:
             raise ValueError(f"no hay pruebas registradas{f' de {scope}' if scope else ''}")
         frequencies = {t.periods_per_year for t in unique}
-        if len(frequencies) > 1:
-            raise ValueError(f"las pruebas mezclan frecuencias {sorted(frequencies)}: sus Sharpes no son comparables")
-        sharpes = [t.sharpe for t in unique if t.sharpe is not None]
+        if periods_per_year is None:
+            if len(frequencies) > 1:
+                raise ValueError(
+                    f"las pruebas mezclan frecuencias {sorted(frequencies)}: indica periods_per_year para compararlas"
+                )
+            target = frequencies.pop()
+        else:
+            if not periods_per_year > 0 or not math.isfinite(periods_per_year):
+                raise ValueError("periods_per_year debe ser un número positivo")
+            target = float(periods_per_year)
+        sharpes = [t.sharpe * math.sqrt(t.periods_per_year / target) for t in unique if t.sharpe is not None]
         if len(unique) > 1 and len(sharpes) < 2:
             raise ValueError(
                 f"{len(unique)} pruebas pero solo {len(sharpes)} con Sharpe definido: no se puede estimar la varianza "
@@ -198,7 +214,7 @@ class TrialRegistry:
             n_trials=len(unique),
             n_with_sharpe=len(sharpes),
             sharpe_variance=variance(sharpes) if len(sharpes) >= 2 else 0.0,
-            periods_per_year=frequencies.pop(),
+            periods_per_year=target,
         )
 
     def deflated_sharpe(self, trial: Trial, *, all_strategies: bool = False) -> float:
@@ -212,9 +228,7 @@ class TrialRegistry:
         scope = None if all_strategies else trial.strategy_id
         if trial.sharpe is None or trial.skew is None or trial.kurtosis is None:
             return math.nan
-        stats = self.stats(scope)
-        if stats.periods_per_year != trial.periods_per_year:
-            raise ValueError("la prueba no tiene la misma frecuencia que el resto")
+        stats = self.stats(scope, periods_per_year=trial.periods_per_year)
         return deflated_sharpe_ratio(
             trial.sharpe, stats.n_trials, stats.sharpe_variance, trial.n_obs, trial.skew, trial.kurtosis
         )

@@ -187,11 +187,29 @@ class ScannerConfig:
             ibkr_instruments=tuple(str(c) for c in ib.get("instruments", _DEF_KINDS)),
             ibkr_location=str(ib.get("location", _DEF_LOCATION)),
             ibkr_rows=int(_num(ib, "rows_per_scan", 50, "scanner.ibkr", minimum=1)),
-            stocks=tuple(str(s).strip().upper() for s in fb.get("stocks", []) or []),
-            etfs=tuple(str(s).strip().upper() for s in fb.get("etfs", []) or []),
+            stocks=_symbols(fb.get("stocks"), "scanner.fallback.stocks"),
+            etfs=_symbols(fb.get("etfs"), "scanner.fallback.etfs"),
             state_path=Path(str(raw.get("state_path", "engine_state/scanner.json"))),
             log_path=Path(str(raw.get("log_path", "engine_state/scanner_log.jsonl"))),
         )
+
+
+def _symbols(raw: Any, where: str) -> tuple[str, ...]:
+    """Lista de símbolos en mayúsculas, sin repetidos y en su orden.
+
+    YAML lee ``ON``, ``NO``, ``YES``... sin comillas como verdadero/falso: un ``True`` aquí es un ticker mal escrito
+    (p. ej. ON Semiconductor) y se avisa en vez de buscar en Yahoo el símbolo «TRUE».
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw or []:
+        if isinstance(item, bool) or not isinstance(item, str | int | float):
+            raise ScannerError(f'{where}: {item!r} no es un símbolo (pon entre comillas tickers como "ON")')
+        symbol = str(item).strip().upper()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            out.append(symbol)
+    return tuple(out)
 
 
 def load_scanner_config() -> ScannerConfig:

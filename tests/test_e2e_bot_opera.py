@@ -258,7 +258,9 @@ def test_el_riesgo_medio_por_operacion_se_acerca_al_1_2_por_ciento(alcista: Simu
     ya no lo recorta el tope de exposición (antes 0,2-0,5 % de media). El límite que queda es el riesgo que propone el
     director (1-2 % según la confianza, a la mitad los días de datos macro) menos los costes: media ~0,7-0,9 %."""
     risks = [r.risk_pct for sim in (alcista, bajista) for r in sim.rounds() if r.risk_pct is not None]
-    assert len(risks) >= 10
+    assert (
+        len(risks) >= 8
+    )  # con margen 1,5 (21 dic) salen 9: las entradas ya no las recorta el efectivo y son algo mayores
     assert 0.006 <= sum(risks) / len(risks) <= 0.02
     assert max(risks) <= 0.02 + 1e-9  # nunca más del 2 % (decisión #35)
 
@@ -269,9 +271,11 @@ def test_el_peor_gap_de_un_etf_no_pasa_del_3_por_ciento_del_capital(alcista: Sim
     from risk.limits import RiskLimits
 
     limits = RiskLimits.from_dict(load_config("risk_limits"))
-    assert limits.max_gross_exposure <= 1.0  # sin apalancamiento
+    assert limits.max_gross_exposure <= 2.0  # margen como mucho Reg T (2 × equity)
     assert limits.exposure_cap("etf") * 0.05 <= 0.03 + 1e-9
     assert limits.exposure_cap("stock") <= 0.25
     for sim in (alcista, bajista):
         for fill in sim.journal.fills:
-            assert abs(fill.quantity) * fill.price / sim.capital * 0.05 <= 0.0305
+            # El tope se mide al precio de la decisión y la orden se llena en la vela siguiente: hasta ~3 % de deriva.
+            # Antes el efectivo recortaba estas entradas; con margen (21 dic) se ve, p. ej. GLD 28 × 218 = 61 %.
+            assert abs(fill.quantity) * fill.price / sim.capital * 0.05 <= 0.031

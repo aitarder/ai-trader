@@ -21,9 +21,11 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | — |
 | Una estrategia no vota o vota raro | `strategies/<nombre>.py` | `strategies/params.py` + `config/strategies.example.yaml`, `strategies/indicators.py`, `strategies/base_strategy.py` |
 | El director decide raro, pesos, probabilidad | `portfolio/director.py`, `portfolio/voting.py` | `portfolio/ml_weights.py`, `portfolio/params.py` + `config/portfolio.example.yaml` |
+| Una estrategia no vota / «banquillo» / mala racha | `portfolio/strategy_bench.py` (`engine_state/strategy_bench.json`) | `engine/strategy_bench_job.py`, `config/strategy_bench.example.yaml`; ver estado: `python -m engine.strategy_bench_job` |
 | Monte Carlo (cálculo) | `portfolio/monte_carlo.py` | `product_api/charts.py` (gráfico) |
 | Stop, objetivo, plan por operación, beneficio ≥ 2× riesgo | `portfolio/stops.py`, `portfolio/trade_plan.py` | `portfolio/market_context.py`, `strategies/key_levels.py` |
 | Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |
+| Apartado «Noticias» de la app (fuentes, duplicados, tipo/tono, «Explícamelo») | `product_api/noticias.py` | `app/src/views/Noticias.tsx`, `tests/test_product_api_noticias.py`; noticias del motor en `events/news/store.py` |
 | Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py` |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
@@ -42,12 +44,14 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
 | No abre en días de resultados | `engine/runner.py` (`_earnings_blocks`), `engine/earnings_dates.py` | `config/engine.example.yaml` → `earnings_blackout_days` |
 | Stop que sigue al precio tras el parcial | `engine/runner.py` (`_trail_after_partial`) | `execution/ibkr_broker.py` (`trail_stop`), `backtest_and_sim/sim_broker.py`, `config/portfolio.example.yaml` → `partial_exits.trail_after_first` |
+| Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
 | El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
+| Tipo de mercado (tendencia/lateral/pánico) no pondera, pesos por tipo | `portfolio/market_context.py`, `portfolio/regime_weights.py`, `engine/market_type_feed.py` (SPY y VIX diarios en `<almacén>/contexto_1d`) | `tools/estudio_regimen.py`, `config/portfolio` → `market_type` |
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
 | Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |

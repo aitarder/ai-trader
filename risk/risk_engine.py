@@ -262,16 +262,21 @@ class RiskEngine:
             quantity = max(0.0, gross_room / price)
             limited_by.append(f"exposición total limitada a {self.limits.max_gross_exposure:.0%}")
 
-        # Sin apalancamiento de verdad: los topes se miden sobre el capital asignado y, tras pérdidas, la equity
-        # queda por debajo y dejarían operar con dinero que no hay. Condición: Σ|posiciones| + la nueva + sus costes
-        # <= equity, o sea, valor nuevo <= cash − 2 × valor de los cortos (el cobro de un corto no es dinero libre).
-        # Se usa el estado proyectado, que ya descuenta las órdenes pendientes y sus costes.
-        free = self._free_cash(state)
+        # Poder de compra: los topes se miden sobre el capital asignado y, tras pérdidas, la equity queda por debajo
+        # y dejarían operar con dinero que no hay. Condición: Σ|posiciones| + la nueva + sus costes <= L × equity,
+        # con L = ``limits.leverage`` (1 sin margen). Con L = 1 es valor nuevo <= cash − 2 × valor de los cortos (el
+        # cobro de un corto no es dinero libre). Se usa el estado proyectado (ya descuenta órdenes pendientes y costes).
+        free = self._free_cash(state, self.limits.leverage)
         cash_room = self._cash_room(proposal.instrument, free, price)
         if quantity > cash_room + EPS:
             checks["gross_exposure"] = True
             quantity = cash_room
-            limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
+            if self.limits.leverage > 1.0:
+                limited_by.append(
+                    f"poder de compra {max(0.0, free):,.2f} ({self.limits.leverage:g} × equity con margen)"
+                )
+            else:
+                limited_by.append(f"efectivo libre {max(0.0, free):,.2f}: no se opera a crédito")
 
         # Volatilidad objetivo de la cartera (S10): sin clave propia en ``checks`` (son fijas en core/); va en motivos.
         if self.vol_target is not None and quantity > 0:
@@ -370,10 +375,19 @@ class RiskEngine:
         return reason
 
     @staticmethod
-    def _free_cash(state: PortfolioState) -> float:
-        """Cash que se puede gastar sin apalancarse: el cobro de los cortos está comprometido para recomprarlos."""
+    def _free_cash(state: PortfolioState, leverage: float = 1.0) -> float:
+        """Poder de compra: ``leverage`` × equity − Σ|posiciones|.
+
+        Con ``leverage`` = 1 es el cash que se puede gastar sin apalancarse (cash − 2 × cortos: el cobro de los
+        cortos está comprometido para recomprarlos). La equity se calcula aquí (cash + Σ cantidad × último precio)
+        para que cuadre con las mismas posiciones.
+        """
         shorts = sum(-p.quantity * p.last_price for p in state.positions if p.quantity < 0)
-        return state.cash - 2 * shorts
+        free = state.cash - 2 * shorts
+        if leverage > 1.0:
+            equity = state.cash + sum(p.quantity * p.last_price for p in state.positions)
+            free += (leverage - 1.0) * max(0.0, equity)
+        return free
 
     def _cash_room(self, instrument: Instrument, cash: float, price: float) -> float:
         """Unidades que se pueden pagar con ``cash`` incluyendo costes (estimados por lo alto)."""

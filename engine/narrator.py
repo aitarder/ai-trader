@@ -64,6 +64,11 @@ def _why(reason: str) -> str:
     return "; ".join(out) if out else reason
 
 
+def short_why(reason: str) -> str:
+    """Porqué corto de una entrada a partir del motivo técnico del director (quién vota y Monte Carlo)."""
+    return _why(reason)
+
+
 def explain(entry: Mapping[str, Any]) -> str | None:
     """Frase en lenguaje llano para una línea del diario, o ``None`` si no merece aviso (curva, ejecuciones)."""
     kind = entry.get("type")

@@ -29,6 +29,7 @@ const PATHS = {
   equipo:
     "M5.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM1.5 13c0-2.2 1.8-4 4-4s4 1.8 4 4M11 7a1.7 1.7 0 1 0 0-3.4M11.5 9.2c1.8.3 3 1.8 3 3.8",
   nota: "M3 2.5h10v8l-3 3H3zM10 13.5v-3h3M5.5 6h5M5.5 8.5h3",
+  noticias: "M2.5 3.5h9v9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1zM11.5 6h2v6.5a1 1 0 0 1-2 0M4.5 6h5M4.5 8.5h5M4.5 11h3",
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -57,16 +58,22 @@ export function Icon({ name, size = 16, title }: { name: IconName; size?: number
 export function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--ink)" />
+      <defs>
+        <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--accent)" />
+          <stop offset="1" stopColor="var(--accent-2)" />
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="9" fill="url(#brand-grad)" />
       <path
         d="M7 21.5l5.5-6 4 3.5L25 10"
         fill="none"
-        stroke="var(--page)"
+        stroke="#fff"
         strokeWidth="2.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="25" cy="10" r="2.4" fill="var(--accent)" />
+      <circle cx="25" cy="10" r="2.4" fill="#fff" />
     </svg>
   );
 }

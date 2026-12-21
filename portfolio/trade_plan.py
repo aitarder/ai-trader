@@ -236,13 +236,17 @@ class TradePlan:
             f"neto de costes {self.cost_fraction:.2%}"
         )
         if self.partials:
-            parts = ", ".join(f"{p.close_fraction:.0%} a +{p.at_r:g}R ({p.at_price:.4g})" for p in self.partials)
-            text += (
-                f"; parciales: {parts}"
-                + ("; stop a entrada tras el primero" if self.move_stop_to_breakeven else "")
-                + ("; luego el stop sigue al precio" if self.trail_after_partial else "")
-            )
+            text += f"; {self.partials_summary()}"
         return text
+
+    def partials_summary(self) -> str:
+        """Solo las salidas parciales (cuando el plan no tiene objetivo: ``trade_plan`` apagado)."""
+        parts = ", ".join(f"{p.close_fraction:.0%} a +{p.at_r:g}R ({p.at_price:.4g})" for p in self.partials)
+        return (
+            f"parciales: {parts}"
+            + ("; stop a entrada tras el primero" if self.move_stop_to_breakeven else "")
+            + ("; luego el stop sigue al precio" if self.trail_after_partial else "")
+        )
 
 
 def target_distance(returns: Sequence[float], horizon_bars: int, cfg: PlanConfig) -> float:

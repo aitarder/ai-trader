@@ -26,10 +26,12 @@ import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
 import { Mercado } from "./views/Mercado";
+import { Noticias } from "./views/Noticias";
 import { MonteCarlo } from "./views/MonteCarlo";
 import { Panel } from "./views/Panel";
 import { PaperReal } from "./views/PaperReal";
 import { Posiciones } from "./views/Posiciones";
+import { PorQue } from "./views/PorQue";
 import { Riesgo } from "./views/Riesgo";
 
 // Los gráficos de velas cargan su librería solo al abrirlos.
@@ -39,11 +41,13 @@ type Section =
   | "panel"
   | "posiciones"
   | "mercado"
+  | "noticias"
   | "escaner"
   | "riesgo"
   | "paperreal"
   | "estadisticas"
   | "diario"
+  | "porque"
   | "graficos"
   | "montecarlo"
   | "estrategias"
@@ -63,7 +67,9 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "paperreal", group: "Cuenta", label: "Paper y real", icon: "table", title: "Paper frente a real", subtitle: "Los resultados de cada cuenta uno al lado del otro, y «Probar» en el pasado" },
   { id: "estadisticas", group: "Cuenta", label: "Estadísticas", icon: "estadisticas", title: "Estadísticas", subtitle: "Aciertos, ganancias y pérdidas del agente, netos de costes" },
   { id: "diario", group: "Cuenta", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
+  { id: "porque", group: "Cuenta", label: "Por qué", icon: "info", title: "Por qué compra, vende o mantiene", subtitle: "Cada decisión del bot explicada con palabras sencillas" },
   { id: "mercado", group: "Análisis", label: "Mercado en vivo", icon: "chart", title: "Mercado en vivo", subtitle: "Precio, voto de cada estrategia, decisión y motivo" },
+  { id: "noticias", group: "Análisis", label: "Noticias", icon: "noticias", title: "Noticias", subtitle: "Todas las fuentes gratis juntas, sin duplicados y explicadas en sencillo" },
   { id: "escaner", group: "Análisis", label: "Escáner", icon: "refresh", title: "Escáner", subtitle: "Los activos que sigue hoy el motor y por qué" },
   { id: "graficos", group: "Análisis", label: "Gráficos", icon: "velas", title: "Gráficos", subtitle: "Velas con entradas, salidas, stops e indicadores de cada estrategia" },
   { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
@@ -162,7 +168,7 @@ export function App() {
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
-          AI Trader
+          <span className="brand-name">AI Trader</span>
         </div>
         <nav aria-label="Secciones">
           {SECTIONS.map((x, i) => (
@@ -182,7 +188,7 @@ export function App() {
       <TrayBridge goTo={(s) => setSection(s as Section)} />
       <main className="main">
         <header className="topbar">
-          <div>
+          <div className="topbar-title" key={section}>
             <h1>{current.title}</h1>
             <p>{current.subtitle}</p>
           </div>
@@ -234,7 +240,7 @@ export function App() {
         ) : null}
 
         <div className="content">
-          <div className="content-inner">
+          <div className="content-inner" key={asistente ? "asistente" : section}>
             {asistente ? (
               <Asistente onClose={() => { setAsistente(false); conexiones.refresh(); status.refresh(); }} />
             ) : (
@@ -244,9 +250,11 @@ export function App() {
             {section === "riesgo" && <Riesgo />}
             {section === "paperreal" && <PaperReal />}
             {section === "mercado" && <Mercado />}
+            {section === "noticias" && <Noticias />}
             {section === "escaner" && <Escaner />}
             {section === "estadisticas" && <Estadisticas />}
             {section === "diario" && <Diario />}
+            {section === "porque" && <PorQue />}
             {section === "graficos" && (
               <Suspense fallback={null}>
                 <Graficos />
