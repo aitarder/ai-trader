@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -81,3 +83,129 @@ class FinnhubNewsClient:
                     )
                 )
         return out
+
+
+# ---------------------------------------------------------------------------------------------------- IBKR
+
+
+IBKR_FREE_PROVIDERS: tuple[str, ...] = ("BRFUPDN", "BRFG", "DJNL")
+"""Proveedores gratis por la API de IBKR: subidas/bajadas de analistas, columnas de mercado y Dow Jones."""
+
+_IBKR_META = re.compile(r"^\s*\{([^}]*)\}\s*")
+
+
+@dataclass(frozen=True, slots=True)
+class IbkrHeadline:
+    """Un titular tal como lo da ``reqHistoricalNews`` (``time`` en UTC)."""
+
+    time: datetime
+    provider: str
+    article_id: str
+    text: str
+
+
+class IbkrNewsApi(Protocol):
+    """Lo mínimo que se pide a IBKR (el motor lo da con su propia conexión). Los tests usan uno falso."""
+
+    def providers(self) -> Sequence[str]: ...
+
+    def headlines(self, symbol: str, provider_codes: Sequence[str], count: int) -> Sequence[IbkrHeadline]: ...
+
+
+def split_ibkr_headline(text: str) -> tuple[str, str]:
+    """Separa la cabecera técnica de IBKR (``{A:800015:L:en:K:-0.97:C:0.97}``) del titular. Devuelve (titular, meta).
+
+    ``K`` es la puntuación de sentimiento que añade IBKR: se guarda tal cual en el resumen para estudiarla después.
+    """
+    match = _IBKR_META.match(text)
+    if match is None:
+        return text.strip(), ""
+    return text[match.end() :].strip(), match.group(1)
+
+
+class IbkrNewsClient:
+    """Titulares gratis de IBKR (BRFUPDN, BRFG, DJNL) por la conexión que ya tiene el motor. Sin claves.
+
+    - Cada ``fetch`` pide como mucho ``symbols_per_fetch`` símbolos, por turnos, para no frenar el bucle ni chocar con
+      los límites de IBKR: con 100 símbolos, 10 por pasada y una pasada cada 5 min, cada símbolo se mira cada ~50 min.
+    - Solo usa los proveedores de ``providers`` que la cuenta ve de verdad (se pregunta una vez). Si no ve ninguno,
+      devuelve ``[]`` y vuelve a preguntar en la siguiente pasada.
+    - Un símbolo que falla se salta; si fallan todos, la excepción sube (quien llama lo apunta y sigue).
+    - Point-in-time: ``published_at`` es la hora de IBKR; la que cuenta es ``received_at``, que pone el almacén.
+      El histórico de IBKR es corto (una caché de titulares recientes): no sirve para backtest, hay que grabar en vivo.
+    """
+
+    provider = "ibkr"
+
+    def __init__(
+        self,
+        api: IbkrNewsApi,
+        symbols: Sequence[str],
+        *,
+        providers: Sequence[str] = IBKR_FREE_PROVIDERS,
+        symbols_per_fetch: int = 10,
+        headlines_per_symbol: int = 10,
+    ) -> None:
+        if symbols_per_fetch < 1 or not 1 <= headlines_per_symbol <= 300:
+            raise ValueError("symbols_per_fetch >= 1 y headlines_per_symbol entre 1 y 300")
+        self._api = api
+        self._symbols = tuple(dict.fromkeys(symbols))
+        self._wanted = tuple(providers)
+        self._per_fetch = symbols_per_fetch
+        self._count = headlines_per_symbol
+        self._cursor = 0
+        self._codes: tuple[str, ...] | None = None
+
+    @property
+    def provider_codes(self) -> tuple[str, ...]:
+        """Proveedores en uso (vacío hasta la primera pasada o si la cuenta no ve ninguno)."""
+        return self._codes or ()
+
+    def _batch(self) -> tuple[str, ...]:
+        n = len(self._symbols)
+        if n <= self._per_fetch:
+            return self._symbols
+        batch = tuple(self._symbols[(self._cursor + i) % n] for i in range(self._per_fetch))
+        self._cursor = (self._cursor + self._per_fetch) % n
+        return batch
+
+    def fetch(self, *, since: datetime) -> list[NewsItem]:
+        if not self._symbols:
+            return []
+        if not self._codes:
+            available = set(self._api.providers())
+            self._codes = tuple(c for c in self._wanted if c in available)
+            if not self._codes:
+                return []
+        by_id: dict[str, NewsItem] = {}
+        batch = self._batch()
+        failures: list[str] = []
+        for symbol in batch:
+            try:
+                rows = self._api.headlines(symbol, self._codes, self._count)
+            except Exception as exc:  # noqa: BLE001 - un símbolo que falla no tapa a los demás
+                failures.append(f"{symbol}: {type(exc).__name__}: {exc}")
+                continue
+            for row in rows:
+                if row.time < since:
+                    continue
+                headline, meta = split_ibkr_headline(row.text)
+                if not headline or not row.article_id:
+                    continue
+                news_id = f"{row.provider}:{row.article_id}"
+                previous = by_id.get(news_id)
+                if previous is not None:  # el mismo artículo para varios símbolos: se juntan
+                    if symbol not in previous.symbols:
+                        by_id[news_id] = replace(previous, symbols=(*previous.symbols, symbol))
+                    continue
+                by_id[news_id] = NewsItem(
+                    news_id=news_id,
+                    provider=self.provider,
+                    published_at=row.time,
+                    headline=headline,
+                    summary=f"[{row.provider}] {meta}".strip() if meta else f"[{row.provider}]",
+                    symbols=(symbol,),
+                )
+        if failures and len(failures) == len(batch):
+            raise RuntimeError("IBKR no dio noticias de ningún símbolo: " + "; ".join(failures[:3]))
+        return list(by_id.values())

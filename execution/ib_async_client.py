@@ -14,6 +14,7 @@ Uso:
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import math
 from collections.abc import Sequence
@@ -39,6 +40,7 @@ from execution.public_prices import PublicCryptoPrices
 _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
 _HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
+_NEWS_TIMEOUT_S = 10.0  # noticias (solo lectura): tampoco deben bloquear el paso
 
 # Fuente del último precio de cada contrato (se apunta en el diario). ``Ticker.marketDataType`` de IBKR:
 # 1 en vivo, 2 congelado (último en vivo con el mercado cerrado), 3 diferido, 4 diferido congelado.
@@ -64,6 +66,13 @@ def _utc(value: object) -> datetime:
     if isinstance(value, datetime):
         return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
     raise BrokerError(f"hora de ejecución inválida: {value!r}")
+
+
+def _news_time(value: object) -> datetime:
+    """Hora de un titular de IBKR (llega en UTC, con o sin zona)."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return datetime.strptime(str(value)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
 
 
 class IbAsyncClient:
@@ -309,6 +318,24 @@ class IbAsyncClient:
                 raise BrokerError(f"tick mínimo inválido para {contract.key}")
             self._min_ticks[contract.key] = tick
         return self._min_ticks[contract.key]
+
+    # --- Noticias gratis (solo lectura, misma conexión: sin clientId nuevo ni «Error 326») -------------------
+
+    def news_providers(self) -> list[str]:
+        """Códigos de los proveedores de noticias que ve la cuenta (p. ej. ``BRFUPDN``, ``BRFG``, ``DJNL``)."""
+        rows = self._lib.util.run(asyncio.wait_for(self._ib.reqNewsProvidersAsync(), _NEWS_TIMEOUT_S))
+        return [str(p.code) for p in rows or []]
+
+    def historical_news(
+        self, contract: ContractSpec, provider_codes: Sequence[str], count: int
+    ) -> list[tuple[datetime, str, str, str]]:
+        """Últimos titulares de un activo: ``(hora UTC, proveedor, id del artículo, titular)``."""
+        con_id = getattr(self._qualified(contract), "conId", 0)
+        if not con_id:
+            raise BrokerError(f"IBKR no da conId para {contract.key}")
+        request = self._ib.reqHistoricalNewsAsync(con_id, "+".join(provider_codes), "", "", count)
+        rows = self._lib.util.run(asyncio.wait_for(request, _NEWS_TIMEOUT_S))
+        return [(_news_time(r.time), str(r.providerCode), str(r.articleId), str(r.headline)) for r in rows or []]
 
     # --- Contratos ----------------------------------------------------------------------------------------
 
