@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,6 +25,10 @@ from typing import Any, Protocol
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
 from data.corporate_actions import ADJUSTABLE_CLASSES, CorporateActionSource, adjust_bars, applicable_actions
+
+# Tope de velas en memoria de ``ParquetBackend`` (~300 bytes cada una → ~120 MB como mucho). Cabe de sobra el universo
+# del motor en vivo (100 valores x ~3.500 velas de 1 h); una investigación con miles de valores va rotando (LRU).
+DEFAULT_CACHE_BARS = 400_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,16 +88,63 @@ class ParquetBackend:
 
     _COLUMNS = ("timestamp", "available_at", "open", "high", "low", "close", "volume")
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cache_bars: int = DEFAULT_CACHE_BARS) -> None:
         self._root = root
+        # Velas ya leídas, por archivo, con la firma del archivo (mtime + tamaño) para notar si otro proceso lo cambia.
+        # Sin esto el motor releía y decodificaba el mismo Parquet miles de veces por paso (momentum mira a todos los
+        # demás valores): con 99 valores, minutos por paso. Tope ``cache_bars`` (LRU) para cuidar la RAM; 0 = sin caché.
+        self._cache_bars = cache_bars
+        self._cache: OrderedDict[Path, tuple[tuple[int, int], tuple[Bar, ...]]] = OrderedDict()
+        self._cached = 0
+        self._lock = threading.Lock()  # las descargas en paralelo escriben archivos distintos a la vez
+
+    @staticmethod
+    def _signature(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _remember(self, path: Path, signature: tuple[int, int], bars: tuple[Bar, ...]) -> None:
+        if self._cache_bars <= 0:
+            return
+        with self._lock:
+            old = self._cache.pop(path, None)
+            if old is not None:
+                self._cached -= len(old[1])
+            if len(bars) > self._cache_bars:
+                return
+            self._cache[path] = (signature, bars)
+            self._cached += len(bars)
+            while self._cached > self._cache_bars and self._cache:
+                _, (_, dropped) = self._cache.popitem(last=False)
+                self._cached -= len(dropped)
+
+    def _recall(self, path: Path, signature: tuple[int, int]) -> tuple[Bar, ...] | None:
+        with self._lock:
+            hit = self._cache.get(path)
+            if hit is None or hit[0] != signature:
+                return None
+            self._cache.move_to_end(path)
+            return hit[1]
 
     def _path(self, instrument: Instrument) -> Path:
         return self._root / instrument.asset_class.value / f"{instrument_file_stem(instrument)}.parquet"
 
     def load(self, instrument: Instrument) -> list[Bar]:
         path = self._path(instrument)
-        if not path.exists():
+        signature = self._signature(path)
+        if signature is None:
             return []
+        cached = self._recall(path, signature)
+        if cached is not None:
+            return list(cached)
+        bars = self._read(path, instrument)
+        self._remember(path, signature, tuple(bars))
+        return bars
+
+    def _read(self, path: Path, instrument: Instrument) -> list[Bar]:
         import pyarrow.parquet as pq
 
         rows: list[dict[str, Any]] = pq.read_table(path, columns=list(self._COLUMNS)).to_pylist()
@@ -135,6 +188,9 @@ class ParquetBackend:
         tmp = path.with_suffix(".parquet.tmp")
         pq.write_table(table, tmp)
         os.replace(tmp, path)
+        signature = self._signature(path)
+        if signature is not None:
+            self._remember(path, signature, tuple(bars))
 
     def instruments(self) -> list[Instrument]:
         if not self._root.exists():
@@ -164,6 +220,12 @@ class BarStore:
 
     def __init__(self, backend: StorageBackend) -> None:
         self._backend = backend
+        self._generation = 0  # sube con cada escritura: el lector sabe que sus velas recordadas ya no valen
+
+    @property
+    def generation(self) -> int:
+        """Contador de escrituras de este almacén (para cachés de lectura)."""
+        return self._generation
 
     def write(self, bars: Sequence[Bar]) -> WriteResult:
         """Añade velas nuevas; nunca sobrescribe las ya guardadas."""
@@ -187,10 +249,16 @@ class BarStore:
                     conflicts += 1
             if changed:
                 self._backend.save(instrument, sorted(existing.values(), key=lambda b: b.timestamp))
+                self._generation += 1
         return WriteResult(added=added, unchanged=unchanged, conflicts=conflicts)
 
     def instruments(self) -> list[Instrument]:
         return self._backend.instruments()
+
+    def last_timestamp(self, instrument: Instrument) -> datetime | None:
+        """Cierre de la última vela guardada (sin filtro temporal: para decidir si hay que descargar), o ``None``."""
+        bars = self._backend.load(instrument)
+        return bars[-1].timestamp if bars else None
 
     def _all_bars(self, instrument: Instrument) -> list[Bar]:
         """Acceso sin filtro temporal. Solo para ``PointInTimeReader`` y tareas de mantenimiento."""
@@ -218,6 +286,9 @@ class PointInTimeReader:
         self._store = store
         self._adjusted = adjusted
         self._actions = actions
+        # Último resultado de ``_known`` por activo: en un paso se pide el mismo activo con el mismo ``as_of`` muchas
+        # veces (momentum compara cada valor con todos los demás). Vale mientras no cambien ``as_of`` ni el almacén.
+        self._memo: dict[Instrument, tuple[datetime, int, list[Bar]]] = {}
 
     @property
     def adjusted(self) -> bool:
@@ -225,11 +296,19 @@ class PointInTimeReader:
         return self._adjusted
 
     def _known(self, instrument: Instrument, as_of: datetime) -> list[Bar]:
-        """Velas conocidas en ``as_of`` (ordenadas por cierre), ajustadas si toca."""
+        """Velas conocidas en ``as_of`` (ordenadas por cierre), ajustadas si toca. No modificar la lista devuelta."""
+        if self._actions is not None:  # con ajustes no se recuerda: las acciones corporativas pueden llegar en el paso
+            known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
+            if instrument.asset_class not in ADJUSTABLE_CLASSES:
+                return known
+            return adjust_bars(known, applicable_actions(self._actions, instrument, as_of=as_of))
+        generation = self._store.generation
+        memo = self._memo.get(instrument)
+        if memo is not None and memo[0] == as_of and memo[1] == generation:
+            return memo[2]
         known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
-        if self._actions is None or instrument.asset_class not in ADJUSTABLE_CLASSES:
-            return known
-        return adjust_bars(known, applicable_actions(self._actions, instrument, as_of=as_of))
+        self._memo[instrument] = (as_of, generation, known)
+        return known
 
     def bars(self, instrument: Instrument, start: datetime, end: datetime, *, as_of: datetime) -> list[Bar]:
         """Velas con cierre en ``[start, end]`` y ``available_at <= as_of``, ordenadas por cierre.
