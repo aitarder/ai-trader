@@ -60,6 +60,7 @@ from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import CommandInbox, apply_commands, write_status
+from engine.daily_report import DailyReportRunner
 from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
@@ -115,6 +116,7 @@ class LiveConfig:
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
     pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
     realtime: RealtimeConfig = field(default_factory=RealtimeConfig)  # S29: escáner + calendario real (apagado)
+    daily_report: bool = True  # informe diario tras el cierre (engine.daily_report); encendido si no se dice
 
     def __post_init__(self) -> None:
         if not self.assets:
@@ -165,11 +167,18 @@ class LiveConfig:
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
             pro=LiveProConfig.from_dict(data.get("live_pro")),
             realtime=RealtimeConfig.from_dict(data.get("realtime")),
+            daily_report=_flag(data.get("daily_report", True), "daily_report"),
         )
 
     @classmethod
     def from_config(cls) -> LiveConfig:
         return cls.from_dict(load_config("live"))
+
+
+def _flag(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"live: {name} debe ser true o false, recibido {value!r}")
+    return value
 
 
 def source_timeframe(spec: str) -> timedelta | None:
@@ -454,6 +463,7 @@ class LiveSession:
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
+    daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -516,6 +526,8 @@ class LiveSession:
     def report(self, now: datetime) -> str | None:
         """S36: lanza el informe de apertura o de cierre si toca (ver ``engine.live_pro.BriefingRunner``). No lanza."""
         require_utc("now", now)
+        if self.daily_report is not None and self.daily_report.tick(now) is not None:
+            return "diario"
         return self.briefing.tick(now) if self.briefing is not None else None
 
     def _run_trigger(self, trigger: Trigger, now: datetime) -> None:
@@ -776,6 +788,9 @@ def _open_session(
         mode=mode,
         strategy_ids=strategy_ids,
     )
+    path = getattr(journal, "path", None)
+    if config.daily_report and isinstance(path, Path):  # informe diario: resultado, operaciones y qué filtro frena
+        session.daily_report = DailyReportRunner(path, path.parent / "informes", journal, mode)
     news: ImportantNewsSource | None = None
     if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
         parts = build_pro(
