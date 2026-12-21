@@ -38,13 +38,50 @@ ibkr:
   rows_per_scan: 50
 
 # Lista amplia de respaldo (se suma a lo que devuelva IBKR). Puedes ampliarla a miles en config/scanner.yaml.
+# ~450 acciones grandes y líquidas de EE. UU. por sector (S&P 500, Nasdaq 100 y las más negociadas). El escáner las
+# baja de Yahoo una vez al día (lotes de 100) y se queda con las max_picks que más se mueven: cuantas más mira,
+# mejores candidatas tiene el motor (antes eran ~100 para 90 puestos y apenas elegía).
 # PROVISIONAL: grandes y líquidas de hoy (sesgo de supervivencia: sirve para operar HOY, no para backtests).
+# Ojo YAML: "ON" va entre comillas (sin ellas se lee como «verdadero»).
 fallback:
-  stocks: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, AVGO, AMD, NFLX, ORCL, ADBE, CRM, INTC, QCOM, MU, CSCO, IBM, TXN, AMAT,
-           LRCX, PANW, SNOW, PLTR, SHOP, UBER, ABNB, COIN, SQ, PYPL, JPM, BAC, WFC, C, GS, MS, SCHW, V, MA, AXP, BLK,
-           XOM, CVX, COP, OXY, SLB, UNH, JNJ, LLY, PFE, MRK, ABBV, TMO, ABT, MRNA, BMY, GILD, AMGN, VRTX, REGN,
-           WMT, COST, HD, LOW, TGT, MCD, SBUX, NKE, DIS, KO, PEP, PG, PM, CMG, BA, CAT, DE, GE, HON, LMT, RTX,
-           UPS, FDX, F, GM, RIVN, LCID, T, VZ, TMUS, CMCSA, AAL, DAL, UAL, CCL, MRVL, ARM, SMCI, DELL, HPQ, ROKU, SOFI]
+  stocks: [
+    # Tecnología y semiconductores
+    AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA, AVGO, AMD, NFLX, ORCL, ADBE, CRM, INTC, QCOM, MU, CSCO, IBM,
+    TXN, AMAT, LRCX, KLAC, ADI, MCHP, NXPI, "ON", MPWR, TER, ENTG, SWKS, QRVO, MRVL, ARM, SMCI, DELL, HPQ, HPE,
+    NTAP, WDC, STX, ANET, PANW, CRWD, ZS, FTNT, NET, DDOG, SNOW, MDB, PLTR, NOW, INTU, WDAY, ADSK, CDNS,
+    SNPS, TEAM, HUBS, OKTA, TWLO, DOCU, ZM, GLW, APH, TEL, JBL, FLEX, CIEN, COHR, LITE, GDDY, AKAM, FFIV,
+    TSM, ASML,
+    # Internet, software y nuevas
+    SHOP, UBER, LYFT, ABNB, DASH, COIN, HOOD, SOFI, PYPL, XYZ, AFRM, UPST, ROKU, SPOT, PINS, SNAP, RBLX, U,
+    APP, TTD, RDDT, DUOL, MSTR, IONQ, RGTI, QBTS, SOUN, AI, PATH, S, GTLB, ESTC, CRWV, ALAB, CRDO, NBIS,
+    ASTS, RKLB, OKLO, SMR, ACHR, JOBY, HIMS, CVNA, MELI, NU, SE, BABA, PDD, JD, BIDU, NIO, XPEV, LI, MARA,
+    RIOT, CLSK,
+    # Finanzas
+    JPM, BAC, WFC, C, GS, MS, SCHW, V, MA, AXP, BLK, USB, PNC, TFC, COF, BK, STT, SPGI, MCO, ICE, CME, NDAQ,
+    CB, PGR, TRV, ALL, AIG, MET, PRU, AFL, MMC, AON, AJG, KKR, BX, APO, ARES, CG, FITB, KEY, RF, HBAN, CFG,
+    MTB, ALLY, SYF, IBKR, RJF, LPLA, TROW, BEN, IVZ, FIS, GPN, TOST,
+    # Salud
+    UNH, JNJ, LLY, PFE, MRK, ABBV, TMO, ABT, MRNA, BMY, GILD, AMGN, VRTX, REGN, CVS, CI, ELV, HUM, CNC, MOH,
+    HCA, ISRG, SYK, BSX, MDT, EW, ZBH, DXCM, BDX, BAX, DHR, A, IQV, ILMN, BIIB, ZTS, HOLX, ALGN, IDXX, RMD,
+    PODD, MCK, COR, CAH, GEHC, NVO, BNTX, TEVA, VTRS,
+    # Consumo
+    WMT, COST, HD, LOW, TGT, MCD, SBUX, NKE, DIS, KO, PEP, PG, PM, MO, CMG, YUM, DPZ, DRI, LULU, ROST, TJX,
+    BBY, DG, DLTR, KR, EL, CL, KMB, GIS, KHC, MDLZ, HSY, STZ, TAP, KDP, MNST, CELH, TSN, HRL, SJM, CAG, BKNG,
+    MAR, HLT, RCL, CCL, NCLH, EXPE, LVS, WYNN, MGM, DKNG, CZR, F, GM, STLA, TM, HMC, APTV, BWA, ORLY, AZO,
+    GPC, ETSY, EBAY, W, CHWY, ULTA, DECK, CROX, ONON, TPR, RL, GAP, ANF, AEO, CMCSA, CHTR, WBD, FOXA, TTWO,
+    GME, AMC,
+    # Industria y transporte
+    BA, CAT, DE, GE, HON, LMT, RTX, NOC, GD, UPS, FDX, UNP, CSX, NSC, MMM, EMR, ETN, PH, ITW, ROK, CMI, PCAR,
+    WM, RSG, URI, JCI, CARR, OTIS, TT, GWW, FAST, DAL, UAL, AAL, LUV, ALK, ODFL, CHRW, EXPD, XPO, GEV, VRT,
+    PWR, HWM, TDG, AXON, LHX, HII, TXT, LDOS, ADP, PAYX, CTAS,
+    # Energía y materiales
+    XOM, CVX, COP, OXY, SLB, EOG, PSX, MPC, VLO, HAL, BKR, DVN, FANG, APA, CTRA, EQT, KMI, WMB, OKE, TRGP,
+    LNG, AR, RRC, ENPH, FSLR, SEDG, RUN, PLUG, LIN, APD, SHW, ECL, DD, DOW, LYB, NUE, STLD, CLF, FCX, NEM,
+    AA, MP, ALB, CF, MOS, IP, PKG, BALL, VMC, MLM,
+    # Servicios públicos, inmobiliarias y telecos
+    NEE, DUK, SO, D, AEP, EXC, SRE, XEL, PCG, CEG, VST, NRG, ED, EIX, AMT, PLD, CCI, EQIX, SPG, O, PSA, DLR,
+    WELL, VICI, T, VZ, TMUS
+  ]
   etfs: [SPY, QQQ, IWM, DIA, EFA, EEM, VTI, VOO, TLT, IEF, SHY, HYG, LQD, GLD, SLV, USO, UNG, XLE, XLF, XLK, XLV,
          XLY, XLP, XLI, XLU, XLB, XLRE, XLC, SMH, SOXX, XBI, KRE, ARKK, IBB, VNQ, TQQQ, SQQQ, SOXL, UVXY, KWEB, FXI, EWZ, EWJ]
 
