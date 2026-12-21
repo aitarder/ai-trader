@@ -79,6 +79,7 @@ from portfolio.meta_label import MetaDecision, MetaFilter
 from portfolio.monte_carlo import MonteCarloResult, simple_returns, simulate
 from portfolio.params import PortfolioParams, load_params
 from portfolio.stops import choose_stop_kind, stop_distance
+from portfolio.strategy_bench import load_benched
 from portfolio.strategy_selection import load_multipliers
 from portfolio.trade_budget import BudgetDecision, TradeOutcome, compute_budget
 from portfolio.trade_plan import TradePlan, build_plan, target_distance, volatility_scale
@@ -137,6 +138,7 @@ class VotingDirector:
         overlay: EventOverlay | None = None,
         meta_filter: MetaFilter | None = None,
         strategy_state_path: Path | None = None,
+        bench_path: Path | None = None,
     ) -> None:
         """``allow_short=False`` (el motor pasa el ``allow_short`` de ``config/risk_limits``): una entrada SHORT no
         se propone, porque ``risk/`` la bloquearía igual, y así no se gasta un Monte Carlo en ella. Los cierres
@@ -152,6 +154,10 @@ class VotingDirector:
         self.meta_log: list[MetaDecision] = []
         self.strategy_state_path = strategy_state_path
         self._mult_cache: tuple[float, dict[str, float]] | None = None
+        # Banquillo (portfolio/strategy_bench): estrategias en mala racha en real cuyo voto no cuenta. Solo paper/real.
+        self.bench_path = bench_path
+        self._bench_cache: tuple[float, frozenset[str]] | None = None
+        self.last_benched: tuple[str, ...] = ()  # votos quitados en la última llamada a propose (para el «por qué»)
         # Ajuste por eventos (S11): sin él, se lee de config/portfolio (sección event_overlay).
         self.overlay = overlay if overlay is not None else load_event_overlay()
         self.last_overlay = OverlayResult(1.0, ())  # el último aplicado (para explicar un None por eventos)
@@ -244,6 +250,10 @@ class VotingDirector:
     ) -> TradeProposal | None:
         self._check_signals(instrument, signals, now)
         self.last_skip_reason = None
+        benched = self.benched()
+        self.last_benched = tuple(sorted(s.strategy_id for s in signals if s.strategy_id in benched))
+        if self.last_benched:
+            signals = [s for s in signals if s.strategy_id not in benched]
         regime = self._regime(events, now)
         multipliers = dict(self.params.regime_multipliers.get(regime, {}))
         self.last_market_type = None
@@ -290,6 +300,16 @@ class VotingDirector:
             horizon = self._horizon(signals, proposal.direction)
             self._pending[instrument] = EntryMemory(now, proposal.direction, horizon, favor)
         return proposal
+
+    def benched(self) -> frozenset[str]:
+        """Estrategias en el banquillo (archivo de ``portfolio.strategy_bench``), releído solo si cambia."""
+        path = self.bench_path
+        if path is None or not path.exists():
+            return frozenset()
+        mtime = path.stat().st_mtime
+        if self._bench_cache is None or self._bench_cache[0] != mtime:
+            self._bench_cache = (mtime, load_benched(path))
+        return self._bench_cache[1]
 
     def _selection_multipliers(self) -> dict[str, float]:
         """Multiplicadores del archivo de estado de la validación continua (C28), releído solo si cambia."""
