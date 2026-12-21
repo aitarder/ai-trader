@@ -12,11 +12,30 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from engine.journal import read_journal
 from engine.runner import EngineConfig
-from portfolio.ml_weights import MLConfig, ModelStore, retrain
+from portfolio.ml_weights import MLConfig, ModelStore, TradeSample, retrain, shadow_samples
 from validation.trial_registry import TrialRegistry
+
+
+def _shadows(decisions: Sequence[Any], fills: Sequence[Any], cfg: MLConfig, now: datetime) -> list[TradeSample]:
+    """Operaciones sombra con las velas del almacén del motor en vivo (``config/live`` → ``store_path``)."""
+    if cfg.shadow_weight <= 0:
+        return []
+    from data.config import load_data_config
+    from data.store import BarStore, PointInTimeReader
+    from engine.live import LiveConfig
+    from engine.timeframes import TimeframeRoutedBackend
+
+    try:
+        store_path = LiveConfig.from_config().store_path or load_data_config().store_path
+        reader = PointInTimeReader(BarStore(TimeframeRoutedBackend(Path(store_path))))
+        return shadow_samples(decisions, fills, reader, cfg, now)
+    except (ValueError, OSError) as exc:
+        print(f"Sin operaciones sombra ({exc}): solo las reales.", file=sys.stderr)
+        return []
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -33,15 +52,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"No hay diario en {path}: el motor aún no ha operado.", file=sys.stderr)
         return 2
     journal = read_journal(path)
+    now = datetime.now(UTC)
+    shadows = _shadows(journal.decisions, journal.fills, cfg, now)
     cfg.registry_path.parent.mkdir(parents=True, exist_ok=True)
     result = retrain(
         journal.decisions,
         journal.fills,
         cfg,
-        datetime.now(UTC),
+        now,
         store=ModelStore.load(cfg.model_path),
         registry=TrialRegistry(cfg.registry_path),
         force=args.forzar,
+        shadows=shadows,
     )
     print(result.message)
     return 0

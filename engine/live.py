@@ -76,7 +76,7 @@ from execution.order_style import DAILY_SPACING, OrderStyle
 from execution.real_mode import Gate, RealMode, RealModeConfig, periods_from_equity
 from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
-from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights, retrain, shadow_samples
 from portfolio.params import load_params
 from risk.costs import CostModel
 from risk.entry_filters import EntryFilters
@@ -749,6 +749,38 @@ def _load_ml_model() -> WeightModel | None:
     return model
 
 
+def auto_retrain(journal_path: Path, reader: BarReader, now: datetime, cfg: MLConfig | None = None) -> str | None:
+    """Reentreno automático del director (S20): con los mercados cerrados, una vez al día.
+
+    Usa las operaciones reales del diario y, si ``shadow_weight`` > 0, las sombras (con velas point-in-time de
+    ``reader``). ``retrain`` decide si toca (días u operaciones nuevas) y valida fuera de muestra; el modelo nuevo
+    solo se usa si se aprueba, al abrir la siguiente sesión (cambio de universo del día o reinicio). Nunca para el
+    motor: cualquier error se devuelve como texto. ``None`` = el ML o el reentreno automático están apagados.
+    """
+    try:
+        cfg = cfg or MLConfig.from_config()
+        if not cfg.enabled or not cfg.auto_retrain:
+            return None
+        from engine.journal import read_journal
+        from validation.trial_registry import TrialRegistry
+
+        data = read_journal(journal_path)
+        shadows = shadow_samples(data.decisions, data.fills, reader, cfg, now)
+        cfg.registry_path.parent.mkdir(parents=True, exist_ok=True)
+        result = retrain(
+            data.decisions,
+            data.fills,
+            cfg,
+            now,
+            store=ModelStore.load(cfg.model_path),
+            registry=TrialRegistry(cfg.registry_path),
+            shadows=shadows,
+        )
+        return f"ML: {result.message}"
+    except Exception as exc:  # aprender nunca debe parar el motor
+        return f"ML: reentreno fallido ({type(exc).__name__}: {exc})"
+
+
 def _open_session(
     config: LiveConfig,
     client: Any,
@@ -1004,6 +1036,7 @@ def main(
         steps = 0
         interval = timedelta(minutes=config.interval_minutes)
         idle_logged = False
+        retrained_on: date | None = None
         if args.bucle:
             # Si un paso se cuelga (p. ej. una descarga tras suspender el equipo), sale y el lanzador lo relanza.
             watchdog = Watchdog(watchdog_timeout(interval))
@@ -1039,6 +1072,14 @@ def main(
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
+                reader = getattr(session, "raw_reader", None)
+                if real is None and reader is not None and retrained_on != now.date():  # el real no toca el modelo
+                    retrained_on = now.date()
+                    beat()
+                    message = auto_retrain(journal_path, reader, now)
+                    beat()
+                    if message is not None:
+                        print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)
                 _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
