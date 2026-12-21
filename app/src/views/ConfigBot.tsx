@@ -41,12 +41,27 @@ const CLAVES: { nombre: string; etiqueta: string; ayuda: string; secreto: boolea
 const aVista = (c: Campo, v: number | boolean | null) => (v === null || typeof v === "boolean" ? "" : String(c.tipo === "pct" ? Math.round(v * 10000) / 100 : v));
 const deVista = (c: Campo, t: string) => (c.tipo === "pct" ? Number(t) / 100 : Number(t));
 
+/** Valor en palabras: «Activado/Desactivado» para interruptores, números con formato español y «%» si toca. */
+function texto(c: Campo, v: unknown): string {
+  if (v === null || v === undefined) return "sin valor";
+  if (typeof v === "boolean") return v ? "Activado" : "Desactivado";
+  if (typeof v !== "number") return String(v);
+  const n = c.tipo === "pct" ? Math.round(v * 10000) / 100 : v;
+  return `${n.toLocaleString("es-ES", { maximumFractionDigits: 4 })}${c.tipo === "pct" ? " %" : ""}`;
+}
+
+/** Línea bajo cada opción: el valor actual y, si es distinto, el de fábrica. */
+function estadoCampo(c: Campo): string {
+  if (c.valor === c.defecto) return `Ahora: ${texto(c, c.valor)} (como viene de fábrica).`;
+  return `Ahora: ${texto(c, c.valor)} · Valor de fábrica: ${texto(c, c.defecto)}.`;
+}
+
 export function ConfigBot() {
   const res = useResource<Datos>("/config-bot");
   const api = useApiClient();
   const toast = useToast();
   const [edit, setEdit] = useState<Record<string, number | boolean>>({});
-  const [confirmar, setConfirmar] = useState<{ etiqueta: string; antes: unknown; despues: unknown }[] | null>(null);
+  const [confirmar, setConfirmar] = useState<{ campo: Campo; despues: number | boolean }[] | null>(null);
   const [avisos, setAvisos] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [valores, setValores] = useState<Record<string, string>>({});
@@ -68,7 +83,7 @@ export function ConfigBot() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         setConfirmar(Object.entries(edit).filter(([id]) => d.secciones.some((s) => s.campos.some((c) => c.id === id && c.riesgo)))
-          .map(([id, despues]) => ({ etiqueta: d.secciones.flatMap((s) => s.campos).find((c) => c.id === id)!.etiqueta, antes: "", despues })));
+          .map(([id, despues]) => ({ campo: d.secciones.flatMap((s) => s.campos).find((c) => c.id === id)!, despues })));
       } else setError(msg(e));
     }
   }
@@ -89,7 +104,6 @@ export function ConfigBot() {
     } catch (e) { setError(msg(e)); }
   }
   const sucio = Object.keys(edit).length > 0;
-  const aviso0 = (v: number | boolean | null) => (v === null ? "—" : String(v));
 
   return (
     <>
@@ -115,7 +129,8 @@ export function ConfigBot() {
                     value={c.id in edit ? String(c.tipo === "pct" ? Math.round((edit[c.id] as number) * 10000) / 100 : edit[c.id]) : aVista(c, c.valor)}
                     onChange={(e) => e.target.value !== "" && !Number.isNaN(Number(e.target.value)) && setEdit((x) => ({ ...x, [c.id]: deVista(c, e.target.value) }))} />
                 )}
-                <span className="hint">{c.ayuda} Ahora: {c.tipo === "pct" ? `${aVista(c, c.valor)} %` : aviso0(c.valor)} · de fábrica: {c.tipo === "pct" ? `${aVista(c, c.defecto)} %` : aviso0(c.defecto)}</span>
+                <span className="hint">{c.ayuda}</span>
+                <span className="hint">{estadoCampo(c)}</span>
               </div>
             );
           })}
@@ -128,7 +143,7 @@ export function ConfigBot() {
       {confirmar ? (
         <Dialog title="Confirma los cambios de riesgo" onClose={() => setConfirmar(null)}>
           <p className="hint">Vas a cambiar los límites que protegen la cuenta{d.dinero_real_configurado ? " (también afectan al dinero real)" : ""}:</p>
-          <ul>{confirmar.map((c) => <li key={c.etiqueta}>{c.etiqueta} → {String(c.despues)}</li>)}</ul>
+          <ul>{confirmar.map(({ campo, despues }) => <li key={campo.id}>{campo.etiqueta}: {texto(campo, campo.valor)} → {texto(campo, despues)}</li>)}</ul>
           <div className="form-row">
             <button className="btn" onClick={() => guardar(true)}>Sí, aplicar</button>
             <button className="btn ghost" onClick={() => setConfirmar(null)}>Cancelar</button>
