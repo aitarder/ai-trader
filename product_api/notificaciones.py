@@ -13,9 +13,10 @@ notificación. Se configura en el ``.env`` del servidor:
   guarda y llega en un solo aviso al terminar. Vacío = sin silencio. ``NTFY_ZONA``: zona horaria (``Atlantic/Canary``).
 
 Qué se avisa (lo que deja el motor en su diario): ejecuciones (operaciones), decisiones bloqueadas por ``risk/``,
-kill-switch y avisos del motor que hablan de errores o paradas. Cada aviso se manda una sola vez: el punto por el que
-va se guarda en ``engine_state/notificaciones.json``. Los avisos nunca incluyen claves ni tokens; solo símbolo,
-cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta en la siguiente vuelta.
+kill-switch, avisos del motor que hablan de errores o paradas y el informe diario tras el cierre. Cada aviso se manda
+una sola vez: el punto por el que va se guarda en ``engine_state/notificaciones.json``. Los avisos nunca incluyen
+claves ni tokens; solo símbolo, cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta
+en la siguiente vuelta.
 
 Salud del bot (avisos urgentes): además del diario, se vigila el estado de los procesos que lleva la app (motor e
 IB Gateway, ``bot_local``). Avisa cuando uno se para y necesita una persona, cuando se relanza una y otra vez, cuando
@@ -43,6 +44,7 @@ ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin 
 MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se manda un resumen en vez de cien avisos
 WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
 DEFAULT_NAME = "Jordan Belfort"
+DAILY_REPORT_PREFIX = "informe diario: "  # = engine.daily_report.NOTE_PREFIX (la API no importa el motor)
 RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
 
 
@@ -139,7 +141,12 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
                 out.append(Message(f"block:{at}:{symbol}", f"Bloqueada por riesgo: {symbol}", reasons, "low", "shield"))
         elif kind == "note":
             text = str(e.get("mensaje") or "")
-            if any(word in text.lower() for word in ERROR_WORDS):
+            if text.startswith(DAILY_REPORT_PREFIX):  # informe diario tras el cierre (engine.daily_report)
+                body = text.removeprefix(DAILY_REPORT_PREFIX)
+                out.append(Message(f"informe:{at}", "Informe diario", body[:400], "default", "bar_chart"))
+            elif text.startswith("descarte del director: "):
+                continue  # descartes normales: van al informe diario, no al móvil uno a uno
+            elif any(word in text.lower() for word in ERROR_WORDS):
                 out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning"))
     return out
 

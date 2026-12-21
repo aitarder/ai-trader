@@ -88,6 +88,11 @@ live_pro:
   briefings: false
   market_wide_symbols: []     # p. ej. [SPY, QQQ]: activos que dispara una noticia macro/geopolítica sin tickers
 
+# Informe diario (engine.daily_report): tras el cierre de Nueva York (16:20 NY) deja en engine_state/informes/
+# informe_diario_AAAA-MM-DD.md el resultado del día, las operaciones y qué filtro frenó más entradas, y lo avisa al
+# móvil. Encendido también si falta la clave (la config local de la Surface no la trae). Solo lee y explica.
+daily_report: true
+
 # Bloque S29: motor en tiempo real multiactivo. APAGADO por defecto (apagado, el motor es el de S36).
 # Encendido: cada sesión de Nueva York el universo del día es posiciones abiertas → este universo fijo → la lista
 # del escáner (C25) por puesto, sin pasar nunca de max_lines líneas de datos de IBKR (gratis: 100, Cboe One + IEX;
