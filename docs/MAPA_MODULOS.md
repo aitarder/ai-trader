@@ -54,7 +54,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
 | Tipo de mercado (tendencia/lateral/pánico) no pondera, pesos por tipo | `portfolio/market_context.py`, `portfolio/regime_weights.py`, `engine/market_type_feed.py` (SPY y VIX diarios en `<almacén>/contexto_1d`) | `tools/estudio_regimen.py`, `config/portfolio` → `market_type` |
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
-| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR) |
+| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR), `tools/estudio_noticias.py` (si los BRFUPDN anticipan algo) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
 | Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
