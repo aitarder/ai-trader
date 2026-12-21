@@ -26,6 +26,7 @@ import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
 import { Mercado } from "./views/Mercado";
+import { Noticias } from "./views/Noticias";
 import { MonteCarlo } from "./views/MonteCarlo";
 import { Panel } from "./views/Panel";
 import { PaperReal } from "./views/PaperReal";
@@ -40,6 +41,7 @@ type Section =
   | "panel"
   | "posiciones"
   | "mercado"
+  | "noticias"
   | "escaner"
   | "riesgo"
   | "paperreal"
@@ -67,6 +69,7 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "diario", group: "Cuenta", label: "Diario", icon: "diario", title: "Diario", subtitle: "Cada decisión, ejecución y aviso, con su motivo" },
   { id: "porque", group: "Cuenta", label: "Por qué", icon: "info", title: "Por qué compra, vende o mantiene", subtitle: "Cada decisión del bot explicada con palabras sencillas" },
   { id: "mercado", group: "Análisis", label: "Mercado en vivo", icon: "chart", title: "Mercado en vivo", subtitle: "Precio, voto de cada estrategia, decisión y motivo" },
+  { id: "noticias", group: "Análisis", label: "Noticias", icon: "noticias", title: "Noticias", subtitle: "Todas las fuentes gratis juntas, sin duplicados y explicadas en sencillo" },
   { id: "escaner", group: "Análisis", label: "Escáner", icon: "refresh", title: "Escáner", subtitle: "Los activos que sigue hoy el motor y por qué" },
   { id: "graficos", group: "Análisis", label: "Gráficos", icon: "velas", title: "Gráficos", subtitle: "Velas con entradas, salidas, stops e indicadores de cada estrategia" },
   { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
@@ -247,6 +250,7 @@ export function App() {
             {section === "riesgo" && <Riesgo />}
             {section === "paperreal" && <PaperReal />}
             {section === "mercado" && <Mercado />}
+            {section === "noticias" && <Noticias />}
             {section === "escaner" && <Escaner />}
             {section === "estadisticas" && <Estadisticas />}
             {section === "diario" && <Diario />}

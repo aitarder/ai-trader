@@ -24,6 +24,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Monte Carlo (cálculo) | `portfolio/monte_carlo.py` | `product_api/charts.py` (gráfico) |
 | Stop, objetivo, plan por operación, beneficio ≥ 2× riesgo | `portfolio/stops.py`, `portfolio/trade_plan.py` | `portfolio/market_context.py`, `strategies/key_levels.py` |
 | Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |
+| Apartado «Noticias» de la app (fuentes, duplicados, tipo/tono, «Explícamelo») | `product_api/noticias.py` | `app/src/views/Noticias.tsx`, `tests/test_product_api_noticias.py`; noticias del motor en `events/news/store.py` |
 | Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py` |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |

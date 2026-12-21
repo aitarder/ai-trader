@@ -32,6 +32,7 @@ import {
 import { demoEquipoRequest } from "./demoEquipo";
 import { demoPantallasRequest } from "./demoPantallas";
 import { demoJustificaciones } from "./demoPorQue";
+import { demoNoticiasRequest } from "./demoNoticias";
 import { demoLearning, demoModels, demoProposals, demoTrials } from "./demoAprendizaje";
 import { DEMO_REPORTS, demoAssetMonteCarlo, demoAssets, demoCandles, demoRuns, demoTradesMonteCarlo } from "./demoCharts";
 
@@ -375,6 +376,11 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
   if (url.pathname.startsWith("/seguridad/") || url.pathname.startsWith("/equipo/llaves")) {
     const sec = demoSeguridadRequest(method, url, b, now);
     if (sec !== undefined) return sec as T;
+  }
+
+  if (url.pathname.startsWith("/noticias")) {
+    const news = demoNoticiasRequest(method, url, b, now);
+    if (news !== undefined) return news as T;
   }
 
   if (method === "GET") {
