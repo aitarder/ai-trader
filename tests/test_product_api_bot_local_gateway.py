@@ -200,10 +200,61 @@ def test_gateway_vivo_sin_abrir_el_puerto_se_relanza(tmp_path: Path, monkeypatch
         secrets={"IBKR_USUARIO": "u", "IBKR_PASSWORD": "p"},
         popen=popen,
         relaunch_after=0.0,
+        stuck_backoff=(0.0,),
         clock=lambda: next(ticks),
     )
     mgr.configure()
     mgr.start()
     assert wait_until(lambda: len(popen.calls) >= 2)
     assert popen.procs[0].terminated and "sin dar servicio" in mgr.log.read_text(encoding="utf-8")
+    mgr.stop()
+
+
+def _ibc_log(folder: Path, name: str, text: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / name
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_contrasena_rechazada_se_lee_del_ultimo_arranque_de_ibc(tmp_path: Path) -> None:
+    logs = tmp_path / "Logs"
+    assert not gl.ibc_login_rejected([logs])  # sin diagnóstico: no se sabe, no cuenta
+    rejected = "Starting IBC version 3.24.2\nIBC: detected dialog entitled: Unrecognized Username or Password\n"
+    throttled = "Starting IBC version 3.24.2\nIBC: detected frame entitled: Authenticating (trying for another 18 s)\n"
+    f = _ibc_log(logs, "IBC-3.24.2_GATEWAY-1053_MONDAY.txt", rejected)
+    assert gl.ibc_login_rejected([logs])
+    f.write_text(rejected + throttled, encoding="utf-8")  # el rechazo era de un arranque anterior
+    assert not gl.ibc_login_rejected([tmp_path / "otra", logs])
+
+
+def test_el_diagnostico_mas_reciente_manda(tmp_path: Path) -> None:
+    import os
+
+    logs = tmp_path / "Logs"
+    old = _ibc_log(logs, "IBC-a_SUNDAY.txt", "Starting IBC version\nUnrecognized Username or Password\n")
+    _ibc_log(logs, "IBC-a_MONDAY.txt", "Starting IBC version\nAuthenticating...\n")
+    os.utime(old, (1, 1))
+    assert not gl.ibc_login_rejected([logs])
+
+
+def test_gateway_atascado_en_authenticating_no_gasta_el_tope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 21-12: IBKR frenó los inicios de sesión de 00:07 a 01:45 y los 3 relanzamientos se gastaron en 33 min.
+    with_gateway(monkeypatch)
+    popen = FakePopen([None] * 6)
+    ticks = itertools.count(0.0, 100.0)
+    mgr, _, local = manager(
+        tmp_path,
+        secrets={"IBKR_USUARIO": "u", "IBKR_PASSWORD": "p"},
+        popen=popen,
+        relaunch_after=0.0,
+        stuck_backoff=(0.0,),
+        clock=lambda: next(ticks),
+    )
+    _ibc_log(local / "IBC" / "Logs", "IBC-x.txt", "Starting IBC version\nAuthenticating...\n")
+    mgr.configure()
+    mgr.start()
+    assert wait_until(lambda: len(popen.calls) >= 5)  # más que el tope de 3: el freno de IBKR no cuenta
+    assert mgr.supervisor.status()["estado"] != "necesita_persona"
+    assert "no cuenta para el tope" in mgr.log.read_text(encoding="utf-8")
     mgr.stop()

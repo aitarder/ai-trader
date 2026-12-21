@@ -154,6 +154,14 @@ class SupervisorSpec:
     stuck_after: float = 600.0
     stuck_check_every: float = 60.0
     max_stuck_restarts: int = 3
+    # 21-12: IBKR frenó los inicios de sesión («Authenticating (trying for another 18 seconds)...») de 00:07 a 01:45.
+    # Los 3 relanzamientos se gastaron en 33 min (uno por minuto) y el Gateway quedó parado hasta que se reabrió la
+    # app. Ahora: espera creciente entre relanzamientos seguidos sin servicio (el último valor se repite; vacío =
+    # ``relaunch_after``), y solo cuentan para el tope los que ``stuck_counts`` diga (p. ej. contraseña rechazada,
+    # que sí puede bloquear la cuenta). Con el tope agotado no se queda parado para siempre: espera a que se libere
+    # un hueco de la ventana de 24 h (o a que una persona pulse Arrancar) y vuelve a intentarlo.
+    stuck_backoff: tuple[float, ...] = ()
+    stuck_counts: Callable[[], bool] = lambda: True
 
 
 STUCK_WINDOW_SECONDS = 86_400.0  # ventana del tope de relanzamientos por estar sin servicio
@@ -177,8 +185,10 @@ class Supervisor:
         self._stuck_restarts: list[float] = []  # cuándo se relanzó por estar sin servicio (reloj de ``clock``)
         self._stuck_note: str | None = None  # por qué terminó el último proceso, si lo terminó la vigilancia
         self._stuck_gave_up = False
+        self._stuck_streak = 0  # relanzamientos seguidos por estar sin servicio (vuelve a 0 al dar servicio)
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self._wake = threading.Event()  # una persona pulsa Arrancar mientras espera tras agotar el tope
         self._thread: threading.Thread | None = None
         self._proc: Any = None
         self._state = STOPPED
@@ -228,9 +238,13 @@ class Supervisor:
         """Empieza a vigilar y lanzar. ``False`` si ya estaba en marcha."""
         with self._lock:
             if self.running:
+                if self._state == NEEDS_HUMAN:  # esperando tras agotar el tope: se relanza ya
+                    self._wake.set()
+                    return True
                 return False
             self._stop.clear()
-            self._stuck_note, self._stuck_gave_up = None, False
+            self._wake.clear()
+            self._stuck_note, self._stuck_gave_up, self._stuck_streak = None, False, 0
             self._set(WAITING, "Arrancando…")
             self._thread = threading.Thread(target=self._loop, name=f"vigilar-{self.spec.name}", daemon=True)
             self._thread.start()
@@ -272,16 +286,21 @@ class Supervisor:
             stuck, self._stuck_note = self._stuck_note, None
             if self._stuck_gave_up:
                 self._stuck_gave_up = False
+                wait = self._until_free_slot()
+                resume = time.time() + wait
                 msg = (
                     f"{self.spec.name} no da servicio tras {len(self._stuck_restarts)} relanzamientos en 24 h "
-                    "(p. ej. no consigue entrar en IBKR): no se relanza más solo, porque cada intento fallido cuenta. "
-                    "Hace falta una persona: mira el registro y pulsa Arrancar."
+                    "(p. ej. IBKR rechaza el usuario o la contraseña): no se reintenta antes para no bloquear la "
+                    f"cuenta. Se reintenta solo a las {datetime.fromtimestamp(resume).strftime('%H:%M')}, "
+                    "o antes si una persona pulsa Arrancar."
                 )
                 self._note(msg)
                 self._set(NEEDS_HUMAN, msg)
-                return
+                if self._pause(wait):
+                    self._stuck_streak = 0
+                continue
             if stuck is not None:
-                wait = self.spec.relaunch_after
+                wait = self._stuck_wait()
                 self._note(f"{stuck}; se relanza en {wait:g} segundos")
                 self._set(RELAUNCHING, f"{stuck}; se relanza en {wait:g} s.")
                 self._stop.wait(wait)
@@ -298,6 +317,32 @@ class Supervisor:
             self._note(f"{self.spec.name} terminó con código {code}; se relanza en {wait:g} segundos")
             self._set(RELAUNCHING, f"Terminó con código {code}; se relanza en {wait:g} s.")
             self._stop.wait(wait)
+
+    def _stuck_wait(self) -> float:
+        """Espera antes del relanzamiento n.º ``_stuck_streak`` seguido por estar sin servicio."""
+        backoff = self.spec.stuck_backoff
+        if not backoff:
+            return self.spec.relaunch_after
+        return backoff[min(self._stuck_streak, len(backoff)) - 1]
+
+    def _until_free_slot(self) -> float:
+        """Segundos hasta que el relanzamiento más antiguo salga de la ventana de 24 h (al menos ``relaunch_after``)."""
+        if not self._stuck_restarts:
+            return self.spec.relaunch_after
+        left = min(self._stuck_restarts) + STUCK_WINDOW_SECONDS - self._clock()
+        return max(left, self.spec.relaunch_after)
+
+    def _pause(self, seconds: float) -> bool:
+        """Espera ``seconds`` o hasta Parar/Arrancar. ``True`` si la despertó una persona con Arrancar."""
+        end = time.monotonic() + seconds
+        while not self._stop.is_set() and not self._wake.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            self._stop.wait(min(left, 1.0))
+        woke = self._wake.is_set()
+        self._wake.clear()
+        return woke
 
     def _safe_wait_for(self) -> str | None:
         try:
@@ -345,6 +390,7 @@ class Supervisor:
                 next_check = now + spec.stuck_check_every
                 if self._safe_serving():
                     down_since = None
+                    self._stuck_streak = 0
                 elif down_since is None:
                     down_since = now
                 elif now - down_since >= spec.stuck_after:
@@ -365,14 +411,22 @@ class Supervisor:
         spec = self.spec
         self._stuck_restarts = [t for t in self._stuck_restarts if now - t < STUCK_WINDOW_SECONDS]
         minutes = spec.stuck_after / 60
-        if len(self._stuck_restarts) >= spec.max_stuck_restarts:
+        try:
+            counts = bool(spec.stuck_counts())
+        except Exception:  # sin saber la causa, se cuenta (lo prudente con la cuenta de IBKR)
+            counts = True
+        if counts and len(self._stuck_restarts) >= spec.max_stuck_restarts:
             self._stuck_gave_up = True
             self._note(f"{spec.name} lleva {minutes:g} min vivo sin dar servicio y ya no quedan reintentos: se para")
         else:
-            self._stuck_restarts.append(now)
+            self._stuck_streak += 1
+            if counts:
+                self._stuck_restarts.append(now)
+                tally = f"reintento {len(self._stuck_restarts)} de {spec.max_stuck_restarts} en 24 h"
+            else:
+                tally = f"reintento seguido n.º {self._stuck_streak} (no cuenta para el tope)"
             self._stuck_note = (
-                f"{spec.name} llevaba {minutes:g} min vivo sin dar servicio (p. ej. sin entrar en IBKR); "
-                f"reintento {len(self._stuck_restarts)} de {spec.max_stuck_restarts} en 24 h"
+                f"{spec.name} llevaba {minutes:g} min vivo sin dar servicio (p. ej. sin entrar en IBKR); {tally}"
             )
             self._note(f"{self._stuck_note}: se termina")
         self._terminate(proc)
