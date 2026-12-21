@@ -8,7 +8,7 @@ from datetime import timedelta
 from portfolio.params import load_params
 from portfolio.trade_plan import PlanConfig
 from tests.helpers_engine import T0, make_bars, memory_reader, random_walk, stock
-from tools.estudio_salidas import Variant, run_study, table, variants, with_variant
+from tools.estudio_salidas import Variant, run_study, stop_variants, table, time_variants, variants, with_variant
 
 UNIVERSE = [stock(s) for s in ("AAA", "BBB", "CCC")]
 
@@ -49,3 +49,15 @@ def test_estudio_de_punta_a_punta() -> None:
     assert results[0].trades > 0
     assert len({round(r.net_pnl, 6) for r in results}) > 1, "las salidas parciales deben cambiar algo"
     assert "← mejor" in table(results, 100_000.0)
+
+
+def test_variantes_de_stop_y_de_tiempo_no_tocan_los_parciales() -> None:
+    base = load_params()
+    stops = [with_variant(base, v) for v in stop_variants(base)]
+    assert stops[0] == base
+    assert [p.atr_multiple for p in stops[1:3]] == [4.0, 5.0] and stops[3].stop_min == 0.04
+    assert all(p.partial_exits == base.partial_exits and p.max_risk_per_trade == base.max_risk_per_trade for p in stops)
+    times = [with_variant(base, v) for v in time_variants(base)]
+    assert not times[0].time_exit_enabled
+    assert [p.time_exit_multiple for p in times[1:]] == [1.0, 2.0, 3.0] and all(p.time_exit_enabled for p in times[1:])
+    assert all(p.partial_exits == base.partial_exits for p in times)
