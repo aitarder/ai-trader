@@ -51,6 +51,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
+| Tipo de mercado (tendencia/lateral/pánico) no pondera, pesos por tipo | `portfolio/market_context.py`, `portfolio/regime_weights.py`, `engine/market_type_feed.py` (SPY y VIX diarios en `<almacén>/contexto_1d`) | `tools/estudio_regimen.py`, `config/portfolio` → `market_type` |
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
 | Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
