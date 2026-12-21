@@ -210,7 +210,7 @@ function Detail({ s }: { s: PanelStrategy }) {
       {s.motivo_banquillo ? <p style={{ margin: "0 0 8px", fontSize: 13 }}>En el banquillo: {s.motivo_banquillo}</p> : null}
       {s.validacion.map((v) => (
         <p key={v.marco} style={{ margin: "0 0 8px", fontSize: 13 }}>
-          Validación {frameName(v.marco)} del {dateShort(v.fecha)}: {v.motivo}
+          Validación ({frameName(v.marco)}) del {dateShort(v.fecha)}: {v.motivo}
         </p>
       ))}
       {s.total.operaciones > 0 ? (
