@@ -3,7 +3,7 @@
 
 :root {
   color-scheme: light;
-  --page: #f3f5f9;
+  --page: #eef0fb;
   --surface: #ffffff;
   --surface-2: #f8f9fc;
   --hover: rgba(11, 11, 11, 0.045);
@@ -14,11 +14,11 @@
   --hairline: #e5e8ef;
   --axis: #c2c2c2;
   --border: rgba(18, 24, 38, 0.08);
-  --accent: #3b6ef5;
-  --accent-ink: #2a55c9;
-  --accent-wash: rgba(59, 110, 245, 0.1);
-  --meter-track: #dde6fd;
-  --series-1: #3b6ef5;
+  --accent: #6d5ef6;
+  --accent-ink: #5442d8;
+  --accent-wash: rgba(109, 94, 246, 0.12);
+  --meter-track: #e3defd;
+  --series-1: #6d5ef6;
   --series-2: #ec4647;
   --good-ink: #006c10;
   --good: #0aac23;
@@ -30,10 +30,13 @@
   --warn-ink: #8a5a00;
   --warn-wash: rgba(242, 166, 0, 0.12);
   --shadow: 0 1px 2px rgba(18, 24, 38, 0.04), 0 6px 20px rgba(18, 24, 38, 0.05);
-  --accent-2: #8b5cf6;
-  --glow: 0 10px 28px -12px rgba(59, 110, 245, 0.55);
+  --accent-2: #ec4899;
+  --aurora-3: rgba(34, 211, 238, 0.14);
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-edge: rgba(255, 255, 255, 0.75);
+  --glow: 0 10px 28px -12px rgba(109, 94, 246, 0.6);
   --shadow-pop: 0 8px 32px rgba(11, 11, 11, 0.14), 0 1px 3px rgba(11, 11, 11, 0.08);
-  --radius: 14px;
+  --radius: 18px;
   --radius-sm: 8px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -42,22 +45,22 @@
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
-    --page: #0a0d14;
-    --surface: #121722;
-    --surface-2: #171d2a;
+    --page: #0b0a18;
+    --surface: #15132a;
+    --surface-2: #1b1833;
     --hover: rgba(255, 255, 255, 0.05);
     --active: rgba(255, 255, 255, 0.08);
     --ink: #e9edf5;
     --ink-2: #a1aabb;
     --ink-3: #747e90;
-    --hairline: #222938;
+    --hairline: #272342;
     --axis: #474747;
     --border: rgba(255, 255, 255, 0.08);
-    --accent: #5b8cff;
-    --accent-ink: #8fb0ff;
-    --accent-wash: rgba(91, 140, 255, 0.15);
-    --meter-track: #1c2a4a;
-    --series-1: #5b8cff;
+    --accent: #8b7dff;
+    --accent-ink: #b3a9ff;
+    --accent-wash: rgba(139, 125, 255, 0.16);
+    --meter-track: #29224d;
+    --series-1: #8b7dff;
     --series-2: #eb6263;
     --good-ink: #53c556;
     --good: #0aac23;
@@ -69,30 +72,33 @@
     --warn-ink: #f2c15a;
     --warn-wash: rgba(242, 166, 0, 0.12);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.18);
-  --accent-2: #a78bfa;
-  --glow: 0 10px 30px -10px rgba(91, 140, 255, 0.5);
+  --accent-2: #f472b6;
+  --aurora-3: rgba(34, 211, 238, 0.08);
+  --glass: rgba(24, 21, 46, 0.6);
+  --glass-edge: rgba(255, 255, 255, 0.08);
+  --glow: 0 10px 30px -10px rgba(139, 125, 255, 0.55);
     --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #0a0d14;
-  --surface: #121722;
-  --surface-2: #171d2a;
+  --page: #0b0a18;
+  --surface: #15132a;
+  --surface-2: #1b1833;
   --hover: rgba(255, 255, 255, 0.05);
   --active: rgba(255, 255, 255, 0.08);
   --ink: #e9edf5;
   --ink-2: #a1aabb;
   --ink-3: #747e90;
-  --hairline: #222938;
+  --hairline: #272342;
   --axis: #474747;
   --border: rgba(255, 255, 255, 0.08);
-  --accent: #5b8cff;
-  --accent-ink: #8fb0ff;
-  --accent-wash: rgba(91, 140, 255, 0.15);
-  --meter-track: #1c2a4a;
-  --series-1: #5b8cff;
+  --accent: #8b7dff;
+  --accent-ink: #b3a9ff;
+  --accent-wash: rgba(139, 125, 255, 0.16);
+  --meter-track: #29224d;
+  --series-1: #8b7dff;
   --series-2: #eb6263;
   --good-ink: #53c556;
   --good: #0aac23;
@@ -104,8 +110,11 @@
   --warn-ink: #f2c15a;
   --warn-wash: rgba(242, 166, 0, 0.12);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.18);
-  --accent-2: #a78bfa;
-  --glow: 0 10px 30px -10px rgba(91, 140, 255, 0.5);
+  --accent-2: #f472b6;
+  --aurora-3: rgba(34, 211, 238, 0.08);
+  --glass: rgba(24, 21, 46, 0.6);
+  --glass-edge: rgba(255, 255, 255, 0.08);
+  --glow: 0 10px 30px -10px rgba(139, 125, 255, 0.55);
   --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
@@ -1759,14 +1768,24 @@ textarea.input {
 
 body {
   background:
-    radial-gradient(1100px 560px at 105% -12%, var(--accent-wash), transparent 62%),
-    radial-gradient(900px 520px at -12% 112%, color-mix(in srgb, var(--accent-2) 9%, transparent), transparent 60%),
+    radial-gradient(760px 520px at 88% 0%, color-mix(in srgb, var(--accent-2) 20%, transparent), transparent 62%),
+    radial-gradient(860px 640px at 8% 95%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 62%),
+    radial-gradient(640px 420px at 50% 42%, var(--aurora-3), transparent 62%),
     var(--page);
+  background-attachment: fixed;
+}
+
+/* Cristal sin desenfoque en las tarjetas: el fondo es liso y así no gasta gráfica en la Surface. */
+.card {
+  background: var(--glass);
+  box-shadow:
+    0 8px 32px color-mix(in srgb, var(--accent) 12%, transparent),
+    inset 0 0 0 1px var(--glass-edge);
 }
 
 .sidebar,
 .topbar {
-  background: color-mix(in srgb, var(--page) 62%, transparent);
+  background: color-mix(in srgb, var(--glass) 65%, transparent);
   -webkit-backdrop-filter: saturate(160%) blur(16px);
   backdrop-filter: saturate(160%) blur(16px);
 }
@@ -1807,9 +1826,9 @@ body {
 }
 
 .nav-item[aria-current="page"] {
-  background: var(--accent-wash);
-  color: var(--accent-ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--grad);
+  color: #fff;
+  box-shadow: var(--glow);
 }
 
 .nav-item[aria-current="page"] svg {
@@ -1881,8 +1900,8 @@ body {
 
 .card:hover {
   box-shadow:
-    var(--shadow),
-    inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, var(--border));
+    0 10px 36px color-mix(in srgb, var(--accent) 16%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, var(--glass-edge));
 }
 
 .tile {
@@ -1904,8 +1923,8 @@ body {
 .tile:hover {
   transform: translateY(-2px);
   box-shadow:
-    var(--shadow-pop),
-    inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, var(--border));
+    0 14px 40px color-mix(in srgb, var(--accent) 22%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, var(--glass-edge));
 }
 
 .tile:hover::before {
@@ -1922,8 +1941,8 @@ body {
   position: relative;
   overflow: hidden;
   background:
-    linear-gradient(120deg, color-mix(in srgb, var(--accent) 9%, var(--surface)) 0%, var(--surface) 55%),
-    var(--surface);
+    linear-gradient(120deg, color-mix(in srgb, var(--accent) 18%, transparent), color-mix(in srgb, var(--accent-2) 12%, transparent)),
+    var(--glass);
 }
 
 .hero::after {
@@ -1947,15 +1966,24 @@ body {
 .hero-value {
   display: block;
   font-variant-numeric: tabular-nums;
-  transition: color 0.6s var(--ease);
+  background: var(--grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  transition: filter 0.6s var(--ease);
 }
 
+/* al cambiar, el número destella en verde o rojo (sobre el degradado) */
 .hero-value.flash-up {
-  color: var(--good-ink);
+  background: var(--good-ink);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 
 .hero-value.flash-down {
-  color: var(--bad-ink);
+  background: var(--bad-ink);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 
 .live-tag {
