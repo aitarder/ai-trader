@@ -162,7 +162,7 @@ export function App() {
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
-          AI Trader
+          <span className="brand-name">AI Trader</span>
         </div>
         <nav aria-label="Secciones">
           {SECTIONS.map((x, i) => (
@@ -182,7 +182,7 @@ export function App() {
       <TrayBridge goTo={(s) => setSection(s as Section)} />
       <main className="main">
         <header className="topbar">
-          <div>
+          <div className="topbar-title" key={section}>
             <h1>{current.title}</h1>
             <p>{current.subtitle}</p>
           </div>
@@ -234,7 +234,7 @@ export function App() {
         ) : null}
 
         <div className="content">
-          <div className="content-inner">
+          <div className="content-inner" key={asistente ? "asistente" : section}>
             {asistente ? (
               <Asistente onClose={() => { setAsistente(false); conexiones.refresh(); status.refresh(); }} />
             ) : (

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { LineChart, type Point } from "../components/LineChart";
-import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
+import { AnimatedNumber, Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource, type Resource } from "../lib/api";
 import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
 import { useSettings } from "../lib/settings";
@@ -69,7 +69,7 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
       <section className="card hero">
         <div>
           <div className="hero-label">Valor de la cuenta</div>
-          <div className="hero-value">{money(motor.equity)}</div>
+          <AnimatedNumber className="hero-value" value={motor.equity} format={(v) => money(v)} />
           <div className="hero-sub">
             <span>
               <Delta value={motor.daily_pnl}>
@@ -82,6 +82,10 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
             </span>
           </div>
         </div>
+        <span className="live-tag" role="status">
+          <span className={`dot ${settings.demo ? "warn" : status.error ? "bad" : "ok"}`} />
+          {settings.demo ? "Demostración" : status.error ? "Sin conexión" : "En directo"}
+        </span>
       </section>
 
       <div className="grid-tiles">
