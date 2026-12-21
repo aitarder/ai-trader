@@ -33,7 +33,7 @@ const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
   token: "",
   user: "",
-  theme: "sistema",
+  theme: "oscuro", // 21-12: la app es negra y dorada; el tema claro (marfil y dorado) sigue en Ajustes
   notifications: true,
   alerts: DEFAULT_ALERTS,
   demo: false,
