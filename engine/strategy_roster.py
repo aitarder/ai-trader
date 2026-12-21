@@ -31,11 +31,14 @@ from core.contracts import Instrument
 from core.interfaces import BarReader
 from strategies.base_strategy import BaseStrategy
 from strategies.breakout import BreakoutStrategy
+from strategies.gap_drift import GapDriftStrategy
 from strategies.key_levels import KeyLevelsStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
 from strategies.momentum_v2 import MomentumV2Strategy
+from strategies.opening_range import OpeningRangeStrategy
+from strategies.pullback_trend import PullbackTrendStrategy
 from strategies.seasonality import SeasonalityStrategy
 from strategies.timeframes import MultiTimeframeStrategy
 from strategies.trend import TrendStrategy
@@ -58,6 +61,10 @@ BUILDERS: Mapping[str, Builder] = {
     "breakout_v1": lambda r, u: BreakoutStrategy(),
     "multi_timeframe_v1": lambda r, u: MultiTimeframeStrategy(),
     "key_levels_v1": lambda r, u: KeyLevelsStrategy(),
+    # 21-12: estrategias que votan distinto a las de tendencia (solo votan si pasan la validación).
+    "pullback_trend_v1": lambda r, u: PullbackTrendStrategy(),
+    "opening_range_v1": lambda r, u: OpeningRangeStrategy(),
+    "gap_drift_v1": lambda r, u: GapDriftStrategy(),
 }
 
 
