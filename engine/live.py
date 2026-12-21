@@ -33,6 +33,7 @@ import re
 import sys
 import time as time_module
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -335,6 +336,32 @@ def process_lock(path: Path, now: datetime) -> Iterator[None]:
         path.unlink(missing_ok=True)
 
 
+# Descargas de Yahoo a la vez en cada paso. Pocas: Yahoo corta a quien pide demasiado y la Surface va justa de RAM.
+YAHOO_WORKERS = 4
+# Tras cada múltiplo de ``interval_minutes`` (reloj de pared) el paso espera esto: las velas de 15/30/60 min cierran en
+# esos múltiplos y se pueden leer a partir de su cierre + ``intraday_margin``; así se recogen en cuanto salen.
+STEP_OFFSET = timedelta(seconds=20)
+
+
+def bar_due(last_close: datetime | None, spacing: timedelta | None, now: datetime) -> bool:
+    """¿Puede haber una vela nueva? Sin velas o sin marco conocido, sí; si no, solo desde ``último cierre + marco``.
+
+    La vela siguiente a una que cierra a las 15:00 en 15 min cierra como pronto a las 15:15: pedirla antes es una
+    descarga perdida (con 99 valores, la mayor parte del paso). En velas de 1 h se mira cada 30 min: la última vela
+    de la sesión de EE. UU. (15:30-16:00) y la de los días de cierre temprano duran media hora. Si faltan velas (motor
+    parado, hueco), la última guardada es vieja y se descarga como siempre."""
+    if last_close is None or spacing is None:
+        return True
+    if spacing < DAILY_SPACING:
+        spacing = min(spacing, timedelta(minutes=30))
+    return now >= last_close + spacing
+
+
+def _parallel_kind(spec: str) -> bool:
+    """Fuentes que se pueden descargar a la vez (cada hilo con su propia fuente). IBKR no: una conexión por paso."""
+    return spec.partition(":")[0] == "yahoo"
+
+
 def refresh_bars(
     assets: Sequence[LiveAsset],
     store: BarStore,
@@ -345,8 +372,12 @@ def refresh_bars(
     history_start: datetime,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     reported_conflicts: dict[str, int] | None = None,
+    workers: int = YAHOO_WORKERS,
 ) -> list[str]:
     """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
+
+    Solo se descargan los activos que pueden tener una vela nueva (:func:`bar_due`), y los de Yahoo de ``workers``
+    en ``workers`` a la vez; los demás (IBKR, cripto, csv), uno tras otro como siempre.
 
     Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
     no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
@@ -356,29 +387,70 @@ def refresh_bars(
     notes: list[str] = []
     conflicts: dict[str, int] = {}
     known = set(store.instruments())
+    due: list[tuple[LiveAsset, datetime]] = []
+    for asset in assets:
+        if asset.instrument in known:
+            if not bar_due(store.last_timestamp(asset.instrument), source_timeframe(asset.source), now):
+                continue
+            due.append((asset, now - timedelta(days=refresh_days)))
+        else:
+            due.append((asset, history_start))
+
+    # Resultado de cada activo (aviso de fallo o velas retocadas), en el orden del universo aunque vayan en paralelo.
+    failed: dict[Instrument, str] = {}
+    retouched: dict[Instrument, int] = {}
+
+    def one(source: DataSource, asset: LiveAsset, start: datetime) -> None:
+        try:
+            report = ingest(source, asset.instrument, start, now, store, data_config, retrieved_at=now)
+        except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
+            failed[asset.instrument] = (
+                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
+            )
+            return
+        if report.write.conflicts:
+            retouched[asset.instrument] = report.write.conflicts
+
+    def parallel(asset: LiveAsset, start: datetime) -> None:
+        try:
+            source = source_factory(asset.source, data_config)  # propia: la fuente guarda estado de la descarga
+        except Exception as exc:
+            failed[asset.instrument] = (
+                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
+            )
+            return
+        one(source, asset, start)
+
+    pooled = [(a, st) for a, st in due if _parallel_kind(a.source)] if workers > 1 else []
+    serial = [(a, st) for a, st in due if not (workers > 1 and _parallel_kind(a.source))]
+    if pooled:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="velas") as pool:
+            list(pool.map(lambda item: parallel(*item), pooled))
     # Una fuente por tipo (``ibkr:1h``...) para todo el paso y cerrada al final: cada fuente de IBKR abre su conexión
     # con el MISMO clientId de datos, así que una por activo daba «Error 326: client id is already in use».
     sources: dict[str, DataSource] = {}
     try:
-        for asset in assets:
-            start = now - timedelta(days=refresh_days) if asset.instrument in known else history_start
+        for asset, start in serial:
             try:
                 if asset.source not in sources:
                     sources[asset.source] = source_factory(asset.source, data_config)
-                report = ingest(
-                    sources[asset.source], asset.instrument, start, now, store, data_config, retrieved_at=now
+            except Exception as exc:
+                failed[asset.instrument] = (
+                    f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
                 )
-            except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
-                notes.append(f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}")
                 continue
-            if report.write.conflicts:
-                conflicts[asset.instrument.symbol] = report.write.conflicts
+            one(sources[asset.source], asset, start)
     finally:
         for source in sources.values():
             close = getattr(source, "close", None)
             if callable(close):
                 with contextlib.suppress(Exception):  # cerrar nunca debe tumbar el paso
                     close()
+    for asset in assets:
+        if asset.instrument in failed:
+            notes.append(failed[asset.instrument])
+        if asset.instrument in retouched:
+            conflicts[asset.instrument.symbol] = retouched[asset.instrument]
     seen = {} if reported_conflicts is None else reported_conflicts
     if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
         detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
@@ -388,6 +460,16 @@ def refresh_bars(
         )
     seen.update(conflicts)
     return notes
+
+
+def next_step_pause(now: datetime, interval: timedelta, offset: timedelta = STEP_OFFSET) -> timedelta:
+    """Pausa hasta el siguiente paso: el próximo múltiplo de ``interval`` del reloj + ``offset`` (nunca más de un
+    ``interval``, como mínimo 5 s). Antes se esperaba ``interval`` DESPUÉS de cada paso, así que la vuelta duraba
+    paso + 5 min y caía en cualquier minuto; ahora los pasos van a ritmo fijo justo cuando salen las velas."""
+    span = interval.total_seconds()
+    phase = (now.timestamp() - offset.total_seconds()) % span
+    wait = span - phase
+    return timedelta(seconds=min(span, max(5.0, wait)))
 
 
 def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetime, max_age: timedelta) -> list[str]:
@@ -1088,7 +1170,7 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, interval, sleep, beat, *_analysis_tick(session, config, clock))
+            _wait(session, next_step_pause(clock(), interval), sleep, beat, *_analysis_tick(session, config, clock))
     finally:
         if watchdog is not None:
             watchdog.stop()
