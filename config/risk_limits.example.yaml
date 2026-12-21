@@ -42,7 +42,7 @@ entry_filters:
   min_days: 30                  # con menos cierres, ese control no se aplica
   breadth_block: 0.6            # si el 60 % o más del universo cierra sobre su media, no se abren cortos; con el 40 % o menos, no se abren largos
   min_breadth_assets: 5
-  max_same_direction: 2         # como mucho 2 posiciones abiertas en el mismo sentido
+  max_same_direction: 5         # como mucho 5 posiciones abiertas en el mismo sentido (#51)
 
 # Costes pesimistas por clase de activo. Cada clase usa commission_per_unit (moneda por acción o contrato)
 # O commission_rate (fracción del valor), nunca las dos. half_spread y slippage: fracción del precio.

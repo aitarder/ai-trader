@@ -49,8 +49,14 @@ def test_pausa_tras_stop_con_perdida(tmp_path: Path) -> None:
     assert pauses, "el escenario debe tener algún stop con pérdida seguido de una señal en el mismo lado"
     assert result.broker_stops > 0
     assert "cierres por stop: 0" not in summary(result)
-    without = _run(0.0)
-    assert len(result.decisions) <= len(without.decisions)
+    # La pausa bloquea de verdad: en el momento de cada nota no hay decisión de ese activo. (Comparar el nº total
+    # de decisiones con y sin pausa no vale: al cambiar el camino cambian los huecos libres de otros topes.)
+    for note in pauses:
+        at = datetime.fromisoformat(note["at"])
+        symbol = note["instrument"]["symbol"]
+        assert not [
+            d for d in result.decisions if d.decided_at == at and d.verdict.proposal.instrument.symbol == symbol
+        ], f"la pausa de {symbol} a las {at} no bloqueó la entrada"
 
 
 def test_estado_guarda_la_pausa() -> None:
