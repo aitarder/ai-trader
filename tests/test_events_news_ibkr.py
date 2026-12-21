@@ -10,10 +10,12 @@ import pytest
 
 from core.contracts import AssetClass, Instrument
 from engine.journal import MemoryJournal
+from engine.live import _connect_for_news
 from engine.live_pro import ClientNewsApi, LiveProConfig, NewsRecorder, build_pro, ibkr_news_client
 from events.news.client import IbkrHeadline, IbkrNewsClient, record_news, split_ibkr_headline
 from events.news.store import NewsStore
 from execution.ibkr_client import ContractSpec
+from execution.settings import IbkrSettings
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
 
@@ -200,3 +202,72 @@ def test_config_y_build_pro_montan_el_grabador_en_sombra(tmp_path: Path) -> None
         ibkr_client=client,
     )
     assert off.recorder is None
+
+
+class OfflineClient(FakeIbkrClient):
+    """Cliente sin conexión: como el real, no da noticias hasta que alguien conecta."""
+
+    def __init__(self, *, gateway_up: bool = True) -> None:
+        super().__init__()
+        self.gateway_up = gateway_up
+        self.connected = False
+        self.log: list[str] = []
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def connect(self, host: str, port: int, client_id: int, timeout: float) -> None:
+        self.log.append(f"connect {host}:{port} id={client_id}")
+        if not self.gateway_up:
+            raise ConnectionError("Gateway cerrado")
+        self.connected = True
+
+    def news_providers(self) -> list[str]:
+        if not self.connected:
+            raise ConnectionError("Not connected")
+        return super().news_providers()
+
+
+class FakeBroker:
+    def __init__(self, client: OfflineClient) -> None:
+        self.client = client
+
+    def disconnect(self) -> None:
+        self.client.log.append("broker.disconnect")
+        self.client.connected = False
+
+
+def _offline_recorder(client: OfflineClient) -> NewsRecorder:
+    settings = IbkrSettings(host="127.0.0.1", port=4002, client_id=7)
+    parts = build_pro(
+        LiveProConfig(ibkr_news=True),
+        universe=[AAPL],
+        journal=MemoryJournal(),
+        mode="paper",
+        state_dir=None,
+        analysis_enabled=False,
+        store=NewsStore(),
+        ibkr_client=client,
+        ibkr_connect=lambda: _connect_for_news(FakeBroker(client), client, settings),
+    )
+    assert parts.recorder is not None
+    return parts.recorder
+
+
+def test_sin_conexion_la_abre_antes_de_pedir_noticias() -> None:
+    """Con los mercados cerrados el motor no da pasos: el grabador conecta solo (fallo visto el 21-12)."""
+    client = OfflineClient()
+    recorder = _offline_recorder(client)
+    assert recorder.tick(NOW) == 1 and not recorder.errors
+    # Primero se invalida el broker: así repite su comprobación completa en el siguiente paso.
+    assert client.log == ["broker.disconnect", "connect 127.0.0.1:4002 id=7"]
+    recorder.tick(NOW + timedelta(minutes=5))
+    assert len(client.log) == 2  # ya conectado: no toca la conexión
+
+
+def test_gateway_caido_un_solo_intento_por_pasada_y_no_lanza() -> None:
+    client = OfflineClient(gateway_up=False)
+    recorder = _offline_recorder(client)
+    assert recorder.tick(NOW) == 0
+    assert client.log.count("connect 127.0.0.1:4002 id=7") == 1 and client.asked == []
+    assert "Gateway cerrado" in recorder.errors[0]

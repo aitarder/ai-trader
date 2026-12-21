@@ -221,14 +221,16 @@ class ClientNewsApi:
         return [IbkrHeadline(time, provider, article_id, text) for time, provider, article_id, text in rows]
 
 
-def ibkr_news_client(client: Any, instruments: Mapping[str, Instrument]) -> IbkrNewsClient | None:
+def ibkr_news_client(
+    client: Any, instruments: Mapping[str, Instrument], connect: Callable[[], None] | None = None
+) -> IbkrNewsClient | None:
     """Lector de noticias de IBKR sobre la conexión del motor; ``None`` si el cliente no sabe pedir noticias."""
     if client is None or not ClientNewsApi.supported(client):
         return None
     symbols = [s for s, i in instruments.items() if i.asset_class is AssetClass.STOCK]
     if not symbols:
         return None
-    return IbkrNewsClient(ClientNewsApi(client, instruments), symbols)
+    return IbkrNewsClient(ClientNewsApi(client, instruments), symbols, connect=connect)
 
 
 # ---------------------------------------------------------------------------------------------------- informes
@@ -337,10 +339,12 @@ def build_pro(
     earnings: Callable[..., Sequence[ScheduledEvent]] | None = None,
     llm: LLMClient | None = None,
     ibkr_client: Any | None = None,
+    ibkr_connect: Callable[[], None] | None = None,
 ) -> ProParts:
     """Monta las piezas pedidas en ``config``. Los parámetros opcionales son para tests (objetos falsos, sin red).
 
-    ``ibkr_client``: el cliente IBKR del motor; con ``ibkr_news`` se leen sus noticias por esa misma conexión."""
+    ``ibkr_client``: el cliente IBKR del motor; con ``ibkr_news`` se leen sus noticias por esa misma conexión.
+    ``ibkr_connect``: la abre si no la hay (con los mercados cerrados el motor no da pasos y nadie conecta)."""
     parts = ProParts()
     if not config.any:
         return parts
@@ -353,7 +357,7 @@ def build_pro(
             earnings=earnings if earnings is not None else _finnhub_earnings(universe),
         )
     wants_news = config.news and analysis_enabled
-    ibkr = ibkr_news_client(ibkr_client, instruments) if config.ibkr_news else None
+    ibkr = ibkr_news_client(ibkr_client, instruments, ibkr_connect) if config.ibkr_news else None
     if wants_news or config.briefings or ibkr is not None:
         store = store if store is not None else _open_store()
     if ibkr is not None and store is not None and not wants_news:

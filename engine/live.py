@@ -887,6 +887,18 @@ def _safe_report(session: LiveSession, now: datetime) -> None:
         print(f"Error en el informe: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _connect_for_news(broker: Any, client: Any, settings: IbkrSettings) -> None:
+    """Abre la conexión con IBKR para leer noticias si no la hay (los analistas publican antes de la apertura).
+
+    Un solo intento, para no frenar el bucle. ``broker.disconnect()`` antes de conectar obliga al broker a hacer su
+    comprobación completa (cuenta, órdenes y posiciones) en el siguiente paso, igual que si reconectara él.
+    """
+    if client.is_connected():
+        return
+    broker.disconnect()
+    client.connect(settings.host, settings.port, settings.client_id, settings.connect_timeout_s)
+
+
 def _safe_record_news(session: LiveSession, now: datetime) -> None:
     """Graba los titulares de IBKR si toca (``live_pro.ibkr_news``). Nunca para el motor."""
     recorder = getattr(session, "news_recorder", None)
@@ -980,6 +992,7 @@ def _open_session(
             state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
             analysis_enabled=config.analysis.enabled,
             ibkr_client=client,
+            ibkr_connect=lambda: _connect_for_news(session.broker, client, settings),
         )
         if parts.calendar is not None and config.pro.calendar:
             session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día

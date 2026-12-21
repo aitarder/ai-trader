@@ -131,6 +131,8 @@ class IbkrNewsClient:
     - Solo usa los proveedores de ``providers`` que la cuenta ve de verdad (se pregunta una vez). Si no ve ninguno,
       devuelve ``[]`` y vuelve a preguntar en la siguiente pasada.
     - Un símbolo que falla se salta; si fallan todos, la excepción sube (quien llama lo apunta y sigue).
+    - ``connect`` (opcional) se llama una vez al empezar cada pasada, para abrir la conexión si no la hay. Si lanza,
+      falla la pasada entera sin probar símbolo a símbolo.
     - Point-in-time: ``published_at`` es la hora de IBKR; la que cuenta es ``received_at``, que pone el almacén.
       El histórico de IBKR es corto (una caché de titulares recientes): no sirve para backtest, hay que grabar en vivo.
     """
@@ -145,6 +147,7 @@ class IbkrNewsClient:
         providers: Sequence[str] = IBKR_FREE_PROVIDERS,
         symbols_per_fetch: int = 10,
         headlines_per_symbol: int = 10,
+        connect: Callable[[], None] | None = None,
     ) -> None:
         if symbols_per_fetch < 1 or not 1 <= headlines_per_symbol <= 300:
             raise ValueError("symbols_per_fetch >= 1 y headlines_per_symbol entre 1 y 300")
@@ -153,6 +156,7 @@ class IbkrNewsClient:
         self._wanted = tuple(providers)
         self._per_fetch = symbols_per_fetch
         self._count = headlines_per_symbol
+        self._connect = connect
         self._cursor = 0
         self._codes: tuple[str, ...] | None = None
 
@@ -172,6 +176,8 @@ class IbkrNewsClient:
     def fetch(self, *, since: datetime) -> list[NewsItem]:
         if not self._symbols:
             return []
+        if self._connect is not None:
+            self._connect()
         if not self._codes:
             available = set(self._api.providers())
             self._codes = tuple(c for c in self._wanted if c in available)
