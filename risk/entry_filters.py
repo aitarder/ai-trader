@@ -40,7 +40,7 @@ class EntryFilterParams:
     min_days: int = 30  # cierres mínimos para aplicar un control
     breadth_block: float = 0.6  # parte del universo al alza desde la que no se abren cortos (y simétrico para largos)
     min_breadth_assets: int = 5  # activos con historia necesarios para medir el mercado
-    max_same_direction: int = 2  # posiciones abiertas en el mismo sentido (0 = sin tope)
+    max_same_direction: int = 5  # posiciones abiertas en el mismo sentido (0 = sin tope)
 
     def __post_init__(self) -> None:
         if not 2 <= self.min_days <= self.sma_days:

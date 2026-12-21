@@ -35,7 +35,7 @@ def filters(series: dict[Instrument, list[float]], params: EntryFilterParams = P
 
 def test_example_config_loads_and_bad_values_fail() -> None:
     p = load_entry_filter_params()
-    assert p.enabled and p.sma_days == 50 and p.max_same_direction == 2
+    assert p.enabled and p.sma_days == 50 and p.max_same_direction == 5
     assert EntryFilterParams.from_dict(None).enabled is False
     with pytest.raises(ValueError):
         EntryFilterParams.from_dict({"sma_days": 10, "min_days": 20})
