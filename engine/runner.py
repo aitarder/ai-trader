@@ -1249,7 +1249,7 @@ class Engine:
             del self._state.partials[instrument]
             return None
         state = PartialState.from_dict(raw)
-        found = state.next_exit(close, position.quantity, quantity_step(instrument))
+        found = state.next_exit(close, position.quantity, quantity_step(instrument), position.avg_price)
         if found is None:
             return None
         if not isinstance(self.broker, SupportsPartialExit):

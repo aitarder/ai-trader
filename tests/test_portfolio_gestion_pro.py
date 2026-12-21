@@ -318,3 +318,21 @@ def test_decision_35_takes_effect_with_base_risk_two_percent() -> None:
     d = director(base_risk=0.02)
     proposal = d.propose(AAA, longs(), [], state(), NOW)
     assert proposal is not None and proposal.proposed_fraction == pytest.approx(0.02)
+
+
+def test_partials_exist_even_with_trade_plan_off() -> None:
+    """Fallo visto en la Surface (21 dic): con trade_plan apagado no había niveles de salida parcial y el parcial a
+    +1R con stop a la entrada nunca podía saltar. Ahora hay niveles, sin objetivo ni filtro de beneficio/riesgo."""
+    on = {"enabled": True, "levels": [{"at_r": 0.5, "close_fraction": 0.5}], "trail_after_first": True}
+    d = director(trade_plan={"enabled": False}, partial_exits=on)
+    proposal = d.propose(AAA, longs(), [], state(), NOW)
+    assert proposal is not None
+    plan = d.plans[AAA]
+    assert plan.partials[0].at_r == 0.5
+    assert plan.partials[0].at_price == pytest.approx(plan.entry * (1 + 0.5 * proposal.stop_distance))
+    assert plan.move_stop_to_breakeven and plan.trail_after_partial
+    assert "parciales: 50% a +0.5R" in proposal.reason and "objetivo" not in proposal.reason
+    # La entrada es la misma que sin parciales: solo cambian las salidas.
+    off = director(trade_plan={"enabled": False}, partial_exits={"enabled": False})
+    other = off.propose(AAA, longs(), [], state(), NOW)
+    assert other is not None and other.proposed_fraction == proposal.proposed_fraction and AAA not in off.plans
