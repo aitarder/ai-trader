@@ -63,7 +63,7 @@ from engine.control import CommandInbox, apply_commands, write_status
 from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
-from engine.live_pro import BriefingRunner, LiveProConfig, build_pro
+from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
 from engine.market_calendar import UsMarketCalendar
 from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
@@ -454,6 +454,7 @@ class LiveSession:
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
+    news_recorder: NewsRecorder | None = None  # noticias gratis de IBKR grabadas en sombra (None = apagado)
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -730,6 +731,7 @@ def _safe_analyze(session: LiveSession, now: datetime) -> None:
 
 
 def _safe_report(session: LiveSession, now: datetime) -> None:
+    _safe_record_news(session, now)
     report = getattr(session, "report", None)
     if report is None:
         return
@@ -739,6 +741,19 @@ def _safe_report(session: LiveSession, now: datetime) -> None:
             print(f"{now.isoformat(timespec='minutes')}: informe de {kind} guardado", flush=True)
     except Exception as exc:  # un informe nunca debe parar el motor
         print(f"Error en el informe: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def _safe_record_news(session: LiveSession, now: datetime) -> None:
+    """Graba los titulares de IBKR si toca (``live_pro.ibkr_news``). Nunca para el motor."""
+    recorder = getattr(session, "news_recorder", None)
+    if recorder is None:
+        return
+    try:
+        new = recorder.tick(now)
+        if new:
+            print(f"{now.isoformat(timespec='minutes')}: noticias de IBKR: {new} nuevas", flush=True)
+    except Exception as exc:  # noqa: BLE001 - por si acaso: el grabador ya no lanza
+        print(f"Error al grabar noticias: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _load_ml_model() -> WeightModel | None:
@@ -785,10 +800,12 @@ def _open_session(
             mode=MODE,
             state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
             analysis_enabled=config.analysis.enabled,
+            ibkr_client=client,
         )
         if parts.calendar is not None and config.pro.calendar:
             session.engine.calendar = parts.calendar  # no abrir cerca de un evento y bajar el riesgo ese día
         session.briefing = parts.briefing
+        session.news_recorder = parts.recorder
         news = parts.news
     if config.analysis.enabled:
         session.analysis = _build_analysis(client, config, settings, session.journal, news)
