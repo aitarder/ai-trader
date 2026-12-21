@@ -342,18 +342,15 @@ def build_advanced_report(
     """``ValidationReport`` del walk-forward con todos los filtros de C6.
 
     - Nº de pruebas y varianza de Sharpes: del registro (``strategy_id`` o todas si ``deflate_all_strategies``).
-      Tiene que haber al menos una prueba registrada en ese ámbito con la misma frecuencia.
+      Tiene que haber al menos una prueba registrada en ese ámbito; las de otra frecuencia cuentan, con su Sharpe
+      pasado a ``periods_per_year`` (p. ej. pruebas antiguas con cripto, a 365, al validar solo acciones, a 252).
     - Monte Carlo de drawdowns: se calcula aquí con las operaciones cerradas del walk-forward (netas de costes)
       sobre ``initial_equity`` (por defecto, la equity inicial de la primera ventana de prueba).
     """
     scope = None if settings.deflate_all_strategies else strategy_id
     if registry.n_trials(scope) == 0:
         raise ValueError(f"no hay pruebas de {strategy_id} en el registro: registra cada backtest antes de validar")
-    stats = registry.stats(scope)
-    if stats.periods_per_year != periods_per_year:
-        raise ValueError(
-            f"las pruebas del registro usan {stats.periods_per_year:g} periodos/año y el informe {periods_per_year:g}"
-        )
+    stats = registry.stats(scope, periods_per_year=periods_per_year)
 
     mc: DrawdownMonteCarloResult | None = None
     pnls = [t.net_pnl for t in walk_forward.trades]
