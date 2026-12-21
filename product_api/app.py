@@ -32,6 +32,8 @@ Rutas (JSON):
   navegador, sin instalar la app de escritorio.
 - S7e (``product_api/funcional.py``): ``/salud``, ``/exportar/{diario|operaciones|estadisticas}`` (CSV),
   ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal`` y ``/validacion``; ``/diario`` admite más filtros.
+- ``GET /justificaciones?tipo=compra|venta|no_entra&limite=60``: pantalla «Por qué»: cada compra, venta y
+  descarte, y cada posición que mantiene, explicados en lenguaje sencillo (``product_api/justificaciones.py``).
 - ``GET /aprendizaje`` (resumen), ``/aprendizaje/modelos``, ``/aprendizaje/pruebas``, ``/aprendizaje/propuestas``:
   cómo aprende el bot, solo lectura (``product_api/aprendizaje.py``, bloque S7d).
 - ``GET /estrategias``: estrategias con sus parámetros y el peso del ML (S20) si hay modelo aprobado.
@@ -98,6 +100,7 @@ from product_api import (
     equipo_routes,
     funcional,
     funcional_routes,
+    justificaciones,
     listo_real,
     notificaciones,
     pantallas,
@@ -643,6 +646,13 @@ def create_app(
         except funcional.Problem as p:
             raise HTTPException(p.status, p.detail) from p
         return {"total": len(rows), "entradas": rows[:limit]}
+
+    @app.get("/justificaciones", dependencies=deps)
+    def justificaciones_(tipo: str | None = None, limite: int = 60) -> dict[str, Any]:
+        try:
+            return justificaciones.justifications(settings.journal_path, settings.status_path, tipo, limite)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/curva", dependencies=deps)
     def curva(desde: date | None = None, puntos: int = 600, run: str | None = None) -> dict[str, Any]:
