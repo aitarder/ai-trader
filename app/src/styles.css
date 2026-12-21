@@ -32,6 +32,8 @@
   --warn-wash: rgba(217, 138, 0, 0.12);
   --shadow: 0 1px 2px rgba(40, 30, 10, 0.05), 0 6px 20px rgba(40, 30, 10, 0.06);
   --accent-2: #cdb27a;
+  --silver: #7d838d;
+  --silver-2: #a9aeb6;
   --aurora-3: transparent;
   --glass: rgba(255, 253, 248, 0.82);
   --glass-edge: rgba(60, 48, 20, 0.08);
@@ -75,6 +77,8 @@
     --warn-wash: rgba(242, 166, 0, 0.12);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.3);
     --accent-2: #e6d3a3;
+    --silver: #c3c7cf;
+    --silver-2: #8e939c;
     --aurora-3: transparent;
     --glass: rgba(20, 19, 17, 0.78);
     --glass-edge: rgba(255, 255, 255, 0.07);
@@ -114,6 +118,8 @@
   --warn-wash: rgba(242, 166, 0, 0.12);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.3);
   --accent-2: #e6d3a3;
+  --silver: #c3c7cf;
+  --silver-2: #8e939c;
   --aurora-3: transparent;
   --glass: rgba(20, 19, 17, 0.78);
   --glass-edge: rgba(255, 255, 255, 0.07);
@@ -2232,4 +2238,82 @@ body {
   .tile-value {
     animation: none !important;
   }
+}
+
+/* ---------------------------------------------------------------- detalles en plata (21-12)
+   El oro marca lo importante (lo activo, la cuenta); la plata, lo estructural: títulos de grupo, filos y marcos. */
+
+:root {
+  --silver-grad: linear-gradient(90deg, var(--silver-2), var(--silver), var(--silver-2));
+}
+
+.brand-name {
+  background: linear-gradient(180deg, var(--ink) 30%, var(--silver));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.nav-label {
+  color: var(--silver);
+  opacity: 0.75;
+}
+
+.sidebar-foot {
+  border-top-color: color-mix(in srgb, var(--silver) 22%, transparent);
+}
+
+/* filo superior del panel: plata en los lados y oro en el centro */
+.hero::before {
+  background: linear-gradient(90deg, transparent, var(--silver) 25%, var(--accent-2) 50%, var(--silver) 75%, transparent);
+}
+
+/* la línea que aparece al pasar el ratón por una tarjeta pequeña, en plata */
+.tile::before {
+  background: var(--silver-grad);
+}
+
+.segmented button[aria-pressed="true"] {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    inset 0 0 0 1px color-mix(in srgb, var(--silver) 35%, transparent);
+}
+
+.pill:not(.good):not(.bad):not(.warn):not(.accent) {
+  color: var(--silver);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--silver) 22%, transparent);
+}
+
+.btn:not(.primary):not(.danger):not(.ghost) {
+  box-shadow:
+    var(--shadow),
+    inset 0 0 0 1px color-mix(in srgb, var(--silver) 20%, var(--border));
+}
+
+/* plata algo más visible: marcos de tarjeta, iconos del menú y etiquetas de las cifras */
+.card {
+  box-shadow:
+    var(--shadow),
+    inset 0 0 0 1px color-mix(in srgb, var(--silver) 16%, transparent);
+}
+
+.sidebar {
+  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--silver) 18%, transparent);
+}
+
+.nav-label {
+  opacity: 1;
+}
+
+.nav-item:not([aria-current="page"]) svg {
+  color: var(--silver);
+}
+
+.tile-label,
+.hero-label {
+  color: var(--silver);
+}
+
+.hero::before {
+  opacity: 0.8;
 }
