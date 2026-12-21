@@ -55,6 +55,7 @@ días, no se propone nada (no se puede contrastar). La salida con posición abie
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -503,6 +504,16 @@ class VotingDirector:
                 return None
             self.plans[instrument] = plan
             plan_note = f"; {plan.summary()}"
+        elif p.partial_exits.enabled:
+            # Sin plan completo (trade_plan apagado) hacían falta igualmente los niveles de salida parcial: antes no
+            # se creaban y el parcial a +xR con stop a la entrada NUNCA saltaba aunque la config lo diera por activo.
+            # Sin objetivo (distancia infinita) y sin filtro de beneficio/riesgo: las entradas no cambian.
+            plan = build_plan(instrument, now, direction, price, stop, math.inf, cost_fraction, p.partial_exits)
+            if plan.partials:
+                self.plans[instrument] = plan
+                plan_note = f"; {plan.partials_summary()}"
+            else:
+                self.plans.pop(instrument, None)
         return TradeProposal(
             instrument=instrument,
             created_at=now,

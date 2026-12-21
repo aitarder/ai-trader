@@ -49,11 +49,24 @@ def test_partial_state_levels_and_rounding() -> None:
     assert state is not None and state.levels == ((105.0, 0.5),)
     assert state.next_exit(104.9, 11.0, 1.0) is None
     assert state.next_exit(105.0, 11.0, 1.0) == (5.0, 105.0)  # 5,5 hacia abajo
-    assert state.next_exit(106.0, 5.0, 1.0) is None  # nunca la posición entera
+    assert state.next_exit(106.0, 1.0, 1.0) is None  # nunca la posición entera (la mitad de 1 no llega a 1)
+    assert state.next_exit(106.0, 5.0, 1.0) == (2.0, 105.0)  # la mitad de lo que queda
     assert state.next_exit(106.0, -11.0, 1.0) is None  # otro sentido
     assert state.advanced().next_exit(120.0, 11.0, 1.0) is None  # ya hecho
     assert PartialState.from_dict(state.to_dict()) == state
     assert PartialState.from_plan(_plan(AAA), 0.0) is None
+
+
+def test_partial_levels_follow_the_real_entry_and_splits() -> None:
+    """Los niveles se miden desde el precio medio de la posición, como el stop: tras un split 2:1 (precio a la
+    mitad, cantidad doble) el parcial salta en el mismo punto y cierra la misma parte."""
+    state = PartialState.from_plan(_plan(AAA), 11.0)
+    assert state is not None and state.entry == 100.0
+    assert state.next_exit(52.4, 22.0, 1.0, avg_price=50.0) is None
+    assert state.next_exit(52.5, 22.0, 1.0, avg_price=50.0) == (11.0, 52.5)
+    assert state.next_exit(105.0, 11.0, 1.0, avg_price=101.0) is None  # la entrada real fue peor: falta +1R desde 101
+    old = {k: v for k, v in state.to_dict().items() if k != "entry"}  # estado guardado antes de este cambio
+    assert PartialState.from_dict(old).next_exit(105.0, 11.0, 1.0, avg_price=101.0) == (5.0, 105.0)
 
 
 def test_short_partial_crosses_downwards() -> None:

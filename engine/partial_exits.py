@@ -56,6 +56,7 @@ class PartialState:
     done: int = 0
     breakeven: bool = False  # subir el stop a la entrada tras el primero
     trail: bool = False  # decisión #50: tras el primero, el stop del resto sigue al precio (suelo en la entrada)
+    entry: float = 0.0  # precio de entrada del plan (0 = desconocido, estados antiguos): los niveles van relativos a él
 
     @classmethod
     def from_plan(cls, plan: TradePlan, quantity: float) -> PartialState | None:
@@ -63,11 +64,25 @@ class PartialState:
         if not plan.partials or quantity <= 0 or plan.direction is Direction.FLAT:
             return None
         levels = tuple((p.at_price, p.close_fraction) for p in plan.partials)
-        return cls(plan.direction, abs(quantity), levels, 0, plan.move_stop_to_breakeven, plan.trail_after_partial)
+        return cls(
+            plan.direction,
+            abs(quantity),
+            levels,
+            0,
+            plan.move_stop_to_breakeven,
+            plan.trail_after_partial,
+            plan.entry,
+        )
 
-    def next_exit(self, close: float, position_quantity: float, step: float) -> tuple[float, float] | None:
+    def next_exit(
+        self, close: float, position_quantity: float, step: float, avg_price: float | None = None
+    ) -> tuple[float, float] | None:
         """``(cantidad, nivel)`` a cerrar si el cierre cruza el siguiente nivel; ``None`` si no toca.
 
+        Con ``avg_price`` (precio medio de la posición) los niveles se miden desde él y no desde la entrada del plan,
+        igual que el stop: así siguen bien tras un split (el precio y la cantidad cambian de escala) y +xR es +xR
+        desde la ejecución real. La cantidad sale de lo que queda (``fracción / parte aún abierta``), que da lo mismo
+        que ``fracción × cantidad inicial`` sin splits y sigue bien con ellos.
         Nunca cierra la posición entera ni con una cantidad que no llega al paso mínimo."""
         if self.done >= len(self.levels):
             return None
@@ -75,10 +90,13 @@ class PartialState:
         if position_quantity * sign <= 0:
             return None
         level, fraction = self.levels[self.done]
+        if avg_price is not None and avg_price > 0 and self.entry > 0:
+            level *= avg_price / self.entry
         if (close - level) * sign < 0:
             return None
-        qty = math.floor(self.initial_quantity * fraction / step + 1e-9) * step
         held = abs(position_quantity)
+        remaining = 1.0 - sum(f for _, f in self.levels[: self.done])
+        qty = math.floor(held * fraction / remaining / step + 1e-9) * step
         if qty <= 0 or qty >= held:
             return None
         return qty, level
@@ -95,6 +113,7 @@ class PartialState:
             "done": self.done,
             "breakeven": self.breakeven,
             "trail": self.trail,
+            "entry": self.entry,
         }
 
     @classmethod
@@ -106,6 +125,7 @@ class PartialState:
             int(data.get("done", 0)),
             bool(data.get("breakeven", False)),
             bool(data.get("trail", False)),
+            float(data.get("entry", 0.0)),
         )
 
 
