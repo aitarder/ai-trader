@@ -111,6 +111,18 @@ def test_mixed_frequencies_are_rejected(tmp_path: Path) -> None:
         reg.stats("trend_v1")
 
 
+def test_stats_can_filter_by_frequency(tmp_path: Path) -> None:
+    """Un registro con pruebas viejas de cripto (365) no impide validar ahora con acciones (252)."""
+    reg = TrialRegistry(tmp_path / "t.jsonl")
+    daily = record(reg, "trend_v1", {"a": 1.0}, noise(1))
+    reg.record("trend_v1", {"a": 2.0}, noise(2), periods_per_year=365, data_start=START, data_end=END)
+    stats = reg.stats("trend_v1", periods_per_year=daily.periods_per_year)
+    assert stats.n_trials == 1 and stats.periods_per_year == daily.periods_per_year
+    assert not math.isnan(reg.deflated_sharpe(daily))
+    with pytest.raises(ValueError, match="no hay pruebas"):
+        reg.stats("trend_v1", periods_per_year=12)
+
+
 def test_deflated_sharpe_uses_registry_counts(tmp_path: Path) -> None:
     reg = TrialRegistry(tmp_path / "t.jsonl")
     best = record(reg, "trend_v1", {"a": 0.0}, noise(0, n=1000, drift=0.002))

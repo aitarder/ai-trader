@@ -349,7 +349,11 @@ def build_advanced_report(
     scope = None if settings.deflate_all_strategies else strategy_id
     if registry.n_trials(scope) == 0:
         raise ValueError(f"no hay pruebas de {strategy_id} en el registro: registra cada backtest antes de validar")
-    stats = registry.stats(scope)
+    if not any(t.periods_per_year == float(periods_per_year) for t in registry.unique_trials(scope)):
+        raise ValueError(
+            f"ninguna prueba de {strategy_id} en el registro usa {periods_per_year:g} periodos/año como el informe"
+        )
+    stats = registry.stats(scope, periods_per_year=periods_per_year)
     if stats.periods_per_year != periods_per_year:
         raise ValueError(
             f"las pruebas del registro usan {stats.periods_per_year:g} periodos/año y el informe {periods_per_year:g}"

@@ -179,10 +179,16 @@ class TrialRegistry:
     def n_trials(self, scope: str | None = None) -> int:
         return len(self.unique_trials(scope))
 
-    def stats(self, scope: str | None = None) -> TrialStats:
+    def stats(self, scope: str | None = None, *, periods_per_year: float | None = None) -> TrialStats:
         """Nº de pruebas y varianza de Sharpes para el Sharpe deflactado. Error si no hay pruebas o mezclan
-        frecuencias."""
+        frecuencias.
+
+        Con ``periods_per_year`` solo cuentan las pruebas de esa frecuencia: un registro que guarda pruebas de
+        otro universo (p. ej. cripto, 365 días/año) no impide validar ahora con acciones (252).
+        """
         unique = self.unique_trials(scope)
+        if periods_per_year is not None:
+            unique = tuple(t for t in unique if t.periods_per_year == float(periods_per_year))
         if not unique:
             raise ValueError(f"no hay pruebas registradas{f' de {scope}' if scope else ''}")
         frequencies = {t.periods_per_year for t in unique}
@@ -212,7 +218,7 @@ class TrialRegistry:
         scope = None if all_strategies else trial.strategy_id
         if trial.sharpe is None or trial.skew is None or trial.kurtosis is None:
             return math.nan
-        stats = self.stats(scope)
+        stats = self.stats(scope, periods_per_year=trial.periods_per_year)
         if stats.periods_per_year != trial.periods_per_year:
             raise ValueError("la prueba no tiene la misma frecuencia que el resto")
         return deflated_sharpe_ratio(
