@@ -46,3 +46,15 @@ Tres estrategias nuevas, **PROVISIONALES y APAGADAS** (no están en `default_str
 | `context.py` | `SectorStrengthStrategy(reader, universe, params=None, ...)` | `sector_strength_v1` | MEDIUM | Fuerza relativa de ETF sectoriales frente a SPY; el contexto (VIX, dólar opcional, tipos con TLT) solo baja la confianza (`read_macro_context`). Dólar sin datos hoy: falta `DX-Y.NYB` en el universo |
 
 El **tipo de mercado** (tendencia / lateral / pánico) vive en `events/regime.py` (`MarketTypeEventSource`, `STRATEGIES_BY_MARKET_TYPE`).
+
+## Diversificación (21-12, decisión #52)
+
+**PROVISIONALES:** están en `BUILDERS` (`engine/strategy_roster.py`) y en `tools/validar_todo.py`, así que solo votan si
+pasan la validación (y tras el plazo de veto). Parámetros en `config/strategies.example.yaml`. Sesiones de Nueva York
+a partir de las velas: `us_sessions.py`.
+
+| Archivo | Clase | id | Horizonte | Idea |
+| --- | --- | --- | --- | --- |
+| `pullback_trend.py` | `PullbackTrendStrategy(params=None)` | `pullback_trend_v1` | SHORT | RSI(2) <= 10 con el cierre sobre la media de 200 → LONG (y al revés SHORT); sale al recuperar la media de 5; stop a 2,5 ATR |
+| `opening_range.py` | `OpeningRangeStrategy(params=None)` | `opening_range_v1` | SHORT | Ruptura del rango de los primeros 30 min con volumen; solo velas intradía de EE. UU.; FLAT si vuelve a la mitad del rango o desde las 15:00 NY; stop en la mitad del rango |
+| `gap_drift.py` | `GapDriftStrategy(params=None)` | `gap_drift_v1` | SHORT | Salto de apertura >= 3 % con volumen x2 (resultados/noticias): sigue el salto 3 sesiones mientras el hueco no se cierre; stop en el cierre previo |

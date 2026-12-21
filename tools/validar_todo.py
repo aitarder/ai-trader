@@ -65,14 +65,17 @@ from risk.limits import RiskLimits, load_risk_limits
 from strategies.base_strategy import BaseStrategy
 from strategies.breakout import BreakoutStrategy
 from strategies.context import SectorStrengthStrategy
+from strategies.gap_drift import GapDriftStrategy
 from strategies.key_levels import KeyLevelsStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
 from strategies.momentum_v2 import MomentumV2Strategy
+from strategies.opening_range import OpeningRangeStrategy
 from strategies.pairs import PairsStrategy
 from strategies.panic_rebound import PanicReboundStrategy
 from strategies.params import resolve_params_by_class
+from strategies.pullback_trend import PullbackTrendStrategy
 from strategies.seasonality import SeasonalityStrategy
 from strategies.timeframes import MultiTimeframeStrategy
 from strategies.trend import TrendStrategy
@@ -400,6 +403,25 @@ def catalog() -> list[StrategySpec]:
             "sector_strength_v1",
             lambda c, p: SectorStrengthStrategy(c.reader, c.universe, p, vix=c.vix),
             GridSpec(vary=("rs_window", "top_fraction", "bottom_fraction", "rs_span")),
+        ),
+        # 21-12: estrategias que diversifican la votación (reversión en tendencia, apertura y saltos).
+        StrategySpec(
+            "pullback_trend_v1",
+            lambda c, p: PullbackTrendStrategy(p),
+            GridSpec(vary=("trend_window", "entry_rsi", "exit_ma", "hold_bars"), exclude=("allow_short",)),
+        ),
+        StrategySpec(
+            "opening_range_v1",
+            lambda c, p: OpeningRangeStrategy(p),
+            GridSpec(
+                vary=("range_minutes", "min_rel_volume", "max_range_pct"),
+                exclude=("flat_after_minutes", "min_range_pct", "volume_days"),
+            ),
+        ),
+        StrategySpec(
+            "gap_drift_v1",
+            lambda c, p: GapDriftStrategy(p),
+            GridSpec(vary=("min_gap", "min_rel_volume", "hold_days"), exclude=("allow_short", "gap_span")),
         ),
         StrategySpec(
             "earnings_v1",
