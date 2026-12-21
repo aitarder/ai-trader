@@ -1,0 +1,18 @@
+# Banquillo de estrategias: la que lleva una mala racha EN REAL (paper o dinero real) deja de votar hasta que se
+# recupera EN SIMULACIÓN. Lo revisa engine.live --bucle una vez por semana, con los mercados cerrados.
+# Ver el estado: python -m engine.strategy_bench_job   ·   revisar ya: python -m engine.strategy_bench_job --forzar
+# Para cambiarlo, copia este archivo a config/strategy_bench.yaml.
+
+enabled: true
+state_path: engine_state/strategy_bench.json
+every_days: 7              # una revisión por semana
+lookback_trades: 12        # se juzgan sus últimas 12 operaciones reales cerradas...
+min_trades: 6              # ...y hacen falta al menos 6 para juzgarla
+bench_mean_r: 0.0          # mala racha = R medio por debajo de 0...
+bench_t: -1.0              # ...y t <= -1 (no es mala suerte de 2 operaciones)
+min_bench_days: 7          # al menos una semana en el banquillo antes de simularla
+sim_days: 30               # la simulación usa las velas de los últimos 30 días
+sim_min_trades: 5          # y necesita al menos 5 operaciones simuladas
+recover_mean_r: 0.0        # vuelve si en la simulación gana (R medio > 0)...
+recover_t: 0.5             # ...con t >= 0,5
+min_voting: 3              # nunca quedan menos de 3 estrategias votando

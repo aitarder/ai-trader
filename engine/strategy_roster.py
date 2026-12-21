@@ -73,6 +73,16 @@ def core_strategies(reader: BarReader, universe: Sequence[Instrument]) -> list[B
     return [TrendStrategy(), MeanReversionStrategy(), MomentumStrategy(reader, universe)]
 
 
+def build_strategy(strategy_id: str, reader: BarReader, universe: Sequence[Instrument]) -> BaseStrategy | None:
+    """Una estrategia suelta por su id (★ o de ``BUILDERS``), p. ej. para simularla sola. ``None`` si no se conoce."""
+    if strategy_id in BUILDERS:
+        return BUILDERS[strategy_id](reader, universe)
+    for strategy in core_strategies(reader, universe):
+        if strategy.strategy_id == strategy_id:
+            return strategy
+    return None
+
+
 def roster_settings() -> tuple[Path, float]:
     """``(archivo de aprobaciones, horas de veto)`` de ``config/engine`` (claves ``strategies_approved_path`` y
     ``strategy_veto_hours``)."""

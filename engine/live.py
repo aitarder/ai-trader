@@ -69,6 +69,7 @@ from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_p
 from engine.market_calendar import UsMarketCalendar
 from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
+from engine.strategy_bench_job import backtest_simulator, run_weekly_bench
 from engine.timeframes import TimeframeRoutedBackend, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
@@ -80,6 +81,7 @@ from execution.settings import ROOT, IbkrSettings, parse_symbols, read_dotenv
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights, retrain, shadow_samples
 from portfolio.params import load_params
+from portfolio.strategy_bench import BenchConfig
 from risk.costs import CostModel
 from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
@@ -694,7 +696,13 @@ def build_session(
             for s in default_strategies(reader, config.universe)
             if strategy_ids is None or s.strategy_id in strategy_ids
         ],
-        director=VotingDirector(reader, costs, director_params, allow_short=limits.allow_short),
+        director=VotingDirector(
+            reader,
+            costs,
+            director_params,
+            allow_short=limits.allow_short,
+            bench_path=_bench_path(),  # banquillo: estrategias en mala racha en real no votan
+        ),
         risk=RiskEngine(
             limits,
             costs,
@@ -822,6 +830,40 @@ def _safe_analyze(session: LiveSession, now: datetime) -> None:
         pass  # el paso normal tiene el candado: el siguiente ciclo lo intenta
     except Exception as exc:
         print(f"Error en el análisis en directo: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def _bench_path() -> Path | None:
+    """Archivo del banquillo si está encendido (``config/strategy_bench``); config rota → sin banquillo."""
+    try:
+        cfg = BenchConfig.from_config()
+    except (ValueError, OSError) as exc:
+        print(f"Banquillo apagado: config/strategy_bench no vale ({exc})", file=sys.stderr)
+        return None
+    return cfg.state_path if cfg.enabled else None
+
+
+def _safe_bench(session: LiveSession, journal_path: Path, now: datetime, beat: Callable[[], None]) -> None:
+    """Revisión semanal del banquillo (solo paper, con los mercados cerrados). Nunca para el motor."""
+    try:
+        engine = session.engine
+        simulate = backtest_simulator(
+            session.raw_reader,
+            session.config.universe,
+            engine.allocated_capital,
+            sessions=session.data_config.sessions,
+            beat=beat,
+        )
+        for text in run_weekly_bench(
+            journal_path=journal_path,
+            voting=[s.strategy_id for s in engine.strategies],
+            simulate=simulate,
+            now=now,
+            journal=session.journal,
+            mode=MODE,
+        ):
+            print(f"{now.isoformat(timespec='minutes')}: {text}", flush=True)
+    except Exception as exc:  # el banquillo nunca debe parar el motor
+        print(f"Error en el banquillo: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _safe_report(session: LiveSession, now: datetime) -> None:
@@ -1194,6 +1236,8 @@ def main(
                     beat()
                     if message is not None:
                         print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)
+                if real is None:  # banquillo: una vez por semana, con el diario de paper
+                    _safe_bench(session, journal_path, now, beat)
                 _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
