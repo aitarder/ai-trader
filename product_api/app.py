@@ -99,6 +99,7 @@ from product_api import (
     funcional,
     funcional_routes,
     listo_real,
+    noticias,
     notificaciones,
     pantallas,
     red,
@@ -550,6 +551,7 @@ def create_app(
     conexiones_service: conexiones.ConexionesService | None = None,
     config_bot_service: config_bot.ConfigBotService | None = None,
     bot_local_hub: bot_local_routes.BotLocalHub | None = None,
+    noticias_service: noticias.NoticiasService | None = None,
 ) -> FastAPI:
     own_settings = settings is None  # cargada aquí = la de verdad: el tema de ntfy se relee en cada vuelta
     settings = settings or ApiSettings.load()
@@ -791,6 +793,27 @@ def create_app(
         return str(ask(prompt, [], context, config=_lab(), factory=chat_factory or _default_factory)["respuesta"])
 
     analisis_grafico.add_routes(app, lambda: _store(settings), deps, _explain_text, note)  # S37
+
+    def _cartera() -> list[str]:
+        return [str(p["symbol"]) for p in (read_status(settings.status_path) or {}).get("positions", [])]
+
+    def _explain_news(prompt: str, context: dict[str, Any]) -> str:
+        try:
+            return _explain_text(prompt, context)
+        except LabUnavailableError as exc:
+            raise HTTPException(503, f"El agente no está disponible: {exc}") from exc
+
+    noticias.add_routes(  # apartado Noticias: fuentes gratis juntas (IBKR vía motor, Finnhub, Yahoo, SEC)
+        app,
+        noticias_service
+        or noticias.NoticiasService(
+            noticias.default_store_path,
+            _cartera,
+            lambda: conexiones.ConexionesService(project_root()).get_secret("FINNHUB_API_KEY"),
+        ),
+        deps,
+        _explain_news,
+    )
     equipo_routes.add_routes(app, team, deps, settings.token)
     seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)
