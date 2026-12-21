@@ -167,6 +167,16 @@ market_type:
                 sector_strength_v1]
     lateral: [mean_reversion_v1, mean_reversion_v2, key_levels_v1, pairs_v1]
     panico: [panic_rebound_v1]
+  # Pesos APRENDIDOS de cómo rindió cada estrategia en cada tipo (tools/estudio_regimen.py, portfolio/regime_weights.py):
+  # en los tipos que aparecen aquí mandan sobre el reparto fijo de arriba. Entrenado con 16 acciones de EE. UU., velas
+  # diarias 2013-2020, horizonte 5 sesiones, netos de costes y relativos a las demás estrategias del mismo tipo.
+  # Fuera de muestra (2021-2026) mejora muy poco a la votación sin pesos (-31,5 frente a -34,4 pb por entrada) y todas
+  # pierden: no arregla las entradas por sí solo. Para rehacerla: python -m tools.estudio_regimen --store <velas 1d>
+  # --entreno-hasta AAAA-MM-DD y pegar aquí su bloque.
+  weights:
+    lateral: {breakout_v1: 0.906, key_levels_v1: 0.545, mean_reversion_v1: 0.674, mean_reversion_v2: 0.674, momentum_v1: 1.026, momentum_v2: 0.969, multi_timeframe_v1: 1.176, trend_v1: 1.088, trend_v2: 1.153, tsmom_v1: 1.289}
+    panico: {breakout_v1: 0.64, key_levels_v1: 1.362, mean_reversion_v1: 1.366, mean_reversion_v2: 1.366, momentum_v1: 1.02, momentum_v2: 1.021, multi_timeframe_v1: 0.714, trend_v1: 0.793, trend_v2: 0.776, tsmom_v1: 1.158}
+    tendencia: {breakout_v1: 0.852, key_levels_v1: 0.948, mean_reversion_v1: 1.163, mean_reversion_v2: 1.163, momentum_v1: 1.293, momentum_v2: 1.248, multi_timeframe_v1: 0.794, trend_v1: 0.828, trend_v2: 0.804, tsmom_v1: 1.028}
 
 # Stop sugerido por key_levels_v1 (strategies/key_levels.py, C30): si esa estrategia vota en el sentido de la entrada y
 # su stop (al otro lado del nivel clave) es válido (del lado correcto y dentro de stop.min_distance..max_distance), el

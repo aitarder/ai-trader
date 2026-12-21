@@ -613,7 +613,7 @@ def build_session(
         allocated_capital=allocated,
         mode=mode,
         config=engine_config,
-        event_sources=tuple(event_sources) + _market_type_sources(director_params, reader),
+        event_sources=tuple(event_sources) + _market_type_sources(director_params, data_config, source_factory),
         corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
         # Decisión #50: fechas de resultados de Yahoo para no abrir en días de resultados (solo en vivo).
@@ -623,13 +623,21 @@ def build_session(
     return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
 
 
-def _market_type_sources(params: Any, reader: BarReader) -> tuple[EventSource, ...]:
-    """S36: con ``market_type.enabled`` (config/portfolio), el tipo de mercado de C30 llega al director."""
+def _market_type_sources(
+    params: Any, data_config: DataConfig, source_factory: Callable[[str, DataConfig], DataSource]
+) -> tuple[EventSource, ...]:
+    """S36: con ``market_type.enabled`` (config/portfolio), el tipo de mercado de C30 llega al director.
+
+    Se mide con velas DIARIAS de SPY y del VIX, que el almacén del motor (1 h, sin VIX) no tiene: van en su propia
+    carpeta y se ponen al día solas (``engine.market_type_feed``)."""
     if not params.market_type.enabled:
         return ()
-    from events.regime import MarketTypeEventSource
+    from engine.market_type_feed import SUBFOLDER, DailyContextReader
+    from events.fear import VIX
+    from events.regime import SPY, MarketTypeEventSource
 
-    return (MarketTypeEventSource(reader),)
+    feed = DailyContextReader(data_config.store_path / SUBFOLDER, (SPY, VIX), data_config, source_factory)
+    return (MarketTypeEventSource(feed),)
 
 
 def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateActions:
