@@ -14,7 +14,8 @@ notificación. Se configura en el ``.env`` del servidor:
 
 Qué se avisa (lo que deja el motor en su diario): ejecuciones (operaciones), decisiones bloqueadas por ``risk/``,
 kill-switch, avisos del motor que hablan de errores o paradas y el informe diario tras el cierre. Cada aviso se manda
-una sola vez: el punto por el que va se guarda en ``engine_state/notificaciones.json``. Los avisos nunca incluyen
+una sola vez: el punto por el que va se guarda en ``engine_state/notificaciones.json`` (solo cuenta el último día del
+diario; lo anterior ya salió o caducó). Los avisos nunca incluyen
 claves ni tokens; solo símbolo, cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta
 en la siguiente vuelta.
 
@@ -30,10 +31,11 @@ import base64
 import json
 import os
 import threading
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -49,6 +51,8 @@ QUIET_NOTES = ("descarte del director: ", "noticias: ")  # notas del motor que n
 REPORT_KEY = "informe:"  # el resumen del día va siempre suelto (nunca dentro de «avisos acumulados»)
 REPORT_MAX_CHARS = 3500  # ntfy admite 4 KB por aviso
 RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
+WINDOW_HOURS = 24.0  # solo cuenta el último día del diario (con su propia hora): lo anterior ya salió o caducó
+RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o ráfaga): se espera sin insistir
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +119,7 @@ class Message:
     body: str
     priority: str = "default"  # ntfy: min, low, default, high, urgent
     tags: str = ""
+    at: str = ""  # hora ISO del hecho (diario o cambio de salud); marca qué avisos siguen dentro de la ventana
 
 
 def _fmt(x: object) -> str:
@@ -135,24 +140,27 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
                     f"Operación: {side} {symbol}",
                     f"{_fmt(abs(qty))} a {_fmt(e.get('price'))} · costes {_fmt(e.get('costs'))}",
                     tags="moneybag",
+                    at=at,
                 )
             )
         elif kind == "decision":
             verdict = e.get("verdict") or {}
             if verdict.get("decision") == "block" and (verdict.get("proposal") or {}).get("direction") != "flat":
                 reasons = "; ".join(str(r) for r in verdict.get("reasons") or []) or "sin motivo"
-                out.append(Message(f"block:{at}:{symbol}", f"Bloqueada por riesgo: {symbol}", reasons, "low", "shield"))
+                out.append(
+                    Message(f"block:{at}:{symbol}", f"Bloqueada por riesgo: {symbol}", reasons, "low", "shield", at)
+                )
         elif kind == "note":
             text = str(e.get("mensaje") or "")
             if text.startswith(DAILY_REPORT_PREFIX):  # informe diario tras el cierre (engine.daily_report)
                 # 1.ª línea: titular; resto (si lo hay): resumen para el móvil con el porqué de cada operación.
                 headline, _, phone = text.removeprefix(DAILY_REPORT_PREFIX).partition("\n")
                 body = (phone.strip() or headline)[:REPORT_MAX_CHARS]
-                out.append(Message(f"{REPORT_KEY}{at}", "Resumen del día", body, "default", "bar_chart"))
+                out.append(Message(f"{REPORT_KEY}{at}", "Resumen del día", body, "default", "bar_chart", at))
             elif text.startswith(QUIET_NOTES):
                 continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
             elif any(word in text.lower() for word in ERROR_WORDS):
-                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning"))
+                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
     return out
 
 
@@ -189,6 +197,7 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                     detail,
                     "urgent",
                     "rotating_light",
+                    since,
                 )
             )
             alerted[proc] = True
@@ -200,6 +209,7 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                     f"Lleva {launches} arranques. {detail}",
                     "high",
                     "rotating_light",
+                    since,
                 )
             )
             alerted[proc] = True
@@ -211,6 +221,7 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                     detail or "Esperando a IBKR.",
                     "high",
                     "rotating_light",
+                    since,
                 )
             )
             alerted[proc] = True
@@ -222,9 +233,38 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                     "Todo en orden de nuevo.",
                     "default",
                     "white_check_mark",
+                    since,
                 )
             )
     return out
+
+
+def _parse_at(text: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _horizon(messages: Iterable[Message]) -> datetime | None:
+    """Inicio de la ventana: :data:`WINDOW_HOURS` antes del aviso más reciente del diario (su hora, no la del reloj)."""
+    moments = [t for m in messages if (t := _parse_at(m.at)) is not None]
+    return max(moments) - timedelta(hours=WINDOW_HOURS) if moments else None
+
+
+def _in_window(message: Message, horizon: datetime | None) -> bool:
+    moment = _parse_at(message.at)
+    return horizon is None or moment is None or moment >= horizon
+
+
+def _rejected_for_good(exc: Exception) -> bool:
+    """ntfy rechaza ese aviso en concreto (4xx que no es 429): reintentarlo no sirve y atascaría a los demás."""
+    return isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429
+
+
+def _rate_limited(exc: Exception) -> bool:
+    return isinstance(exc, urllib.error.HTTPError) and exc.code == 429
 
 
 def held_summary(held: Sequence[Message]) -> Message:
@@ -279,6 +319,7 @@ class Notifier:
         self.cursor_path = cursor_path
         self.send = send or send_ntfy
         self.last_error: str | None = None
+        self._paused_until: datetime | None = None  # tras un 429 de ntfy no se insiste hasta esta hora
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -295,24 +336,42 @@ class Notifier:
         out: list[Message] = []
         for m in self._load().get("pendientes", []):
             try:
-                out.append(Message(str(m["key"]), str(m["title"]), str(m["body"]), str(m["priority"]), str(m["tags"])))
+                out.append(
+                    Message(
+                        str(m["key"]),
+                        str(m["title"]),
+                        str(m["body"]),
+                        str(m["priority"]),
+                        str(m["tags"]),
+                        str(m.get("at") or ""),
+                    )
+                )
             except (KeyError, TypeError):
                 continue
         return out
 
-    def _save(self, seen: set[str], held: Sequence[Message] = ()) -> None:
+    def _save(self, seen: Collection[str], held: Sequence[Message] = ()) -> None:
+        """Guarda lo ya enviado y lo pendiente. ``seen`` llega ya recortado a lo que aún puede volver a salir.
+
+        Antes se guardaban las 2.000 últimas claves en orden alfabético: con muchas notas («note:...»), las de
+        operaciones y bloqueos («block:», «fill:») se perdían siempre y se volvían a mandar cada 30 s hasta gastar el
+        cupo diario de ntfy.sh (250 avisos), y entonces ya no salía ningún aviso, tampoco los de salud.
+        """
         self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.cursor_path.with_suffix(".tmp")
         pending = [
-            {"key": m.key, "title": m.title, "body": m.body, "priority": m.priority, "tags": m.tags} for m in held
+            {"key": m.key, "title": m.title, "body": m.body, "priority": m.priority, "tags": m.tags, "at": m.at}
+            for m in held
         ]
-        tmp.write_text(json.dumps({"enviados": sorted(seen)[-2000:], "pendientes": pending[-200:]}), encoding="utf-8")
+        tmp.write_text(json.dumps({"enviados": sorted(seen), "pendientes": pending[-200:]}), encoding="utf-8")
         os.replace(tmp, self.cursor_path)
 
     def prime(self) -> None:
         """Marca como vistos los avisos que ya había: al encenderlo no llega el historial entero."""
         if not self.cursor_path.exists():
-            self._save({m.key for m in messages_from_entries(self.entries())})
+            every = messages_from_entries(self.entries())
+            horizon = _horizon(every)
+            self._save({m.key for m in every if _in_window(m, horizon)})
 
     def _refresh_config(self) -> None:
         if self.config_source is None:
@@ -323,37 +382,65 @@ class Notifier:
             self.last_error = f"{type(exc).__name__}: {exc}"
 
     def run_once(self) -> int:
-        """Manda lo nuevo y devuelve cuántos avisos salieron. Nunca lanza."""
+        """Manda lo nuevo y devuelve cuántos avisos salieron. Nunca lanza.
+
+        Cada aviso se apunta como enviado en cuanto sale: si ntfy falla a mitad de vuelta, la siguiente sigue por el
+        primero que no salió y no repite los demás. Si ntfy responde 429 (cupo agotado), se para
+        :data:`RATE_LIMIT_PAUSE_MINUTES` minutos. Un aviso que ntfy rechaza para siempre (otro 4xx) se salta.
+        """
         self._refresh_config()
         if not self.config.enabled:
             self._was_enabled = False
             return 0
+        now = self.clock()
+        if self._paused_until is not None and now < self._paused_until:
+            return 0
+        sent = 0
+        skipped: str | None = None
         try:
             seen = self._seen()
+            every = messages_from_entries(self.entries())
+            horizon = _horizon(every)
+            recent = [m for m in every if _in_window(m, horizon)]
             if not self._was_enabled:  # recién encendido: el diario anterior no se manda, la salud sí
-                seen.update(m.key for m in messages_from_entries(self.entries()))
+                seen.update(m.key for m in recent)
                 self._was_enabled = True
-            journal = [m for m in messages_from_entries(self.entries()) if m.key not in seen]
+            journal = [m for m in recent if m.key not in seen]
             status = self.health() if self.health is not None else {}
-            alerts = [m for m in health_messages(status, self.clock(), self._alerted) if m.key not in seen]
+            health_now = health_messages(status, now, self._alerted)
+            alerts = [m for m in health_now if m.key not in seen]
+            # solo se recuerdan las claves que aún pueden volver a salir (diario reciente y salud de ahora)
+            live = {m.key for m in recent} | {m.key for m in health_now}
             all_new = journal + alerts
             ok = None if self.allowed is None else set(self.allowed())
             wanted = [m for m in journal if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             urgent = [m for m in alerts if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             urgent += [m for m in wanted if m.key.startswith(REPORT_KEY)]
             wanted = [m for m in wanted if not m.key.startswith(REPORT_KEY)]
-            held = self._held()
-            if self.config.is_quiet(self.clock()):  # horas de clase: se guarda todo y se manda al terminar
+            # lo guardado en clase sin hora (versiones viejas) o de hace más de un día ya no se manda
+            held = [m for m in self._held() if m.at and _in_window(m, horizon)]
+            if self.config.is_quiet(now):  # horas de clase: se guarda todo y se manda al terminar
                 seen.update(m.key for m in all_new)
-                self._save(seen, [*held, *urgent, *wanted])
+                self._save(seen & live, [*held, *urgent, *wanted])
                 self.last_error = None
                 return 0
-            sent = 0
+
+            def deliver(message: Message, keys: Iterable[str], still_held: Sequence[Message] = ()) -> None:
+                nonlocal sent, skipped
+                try:
+                    self.send(self.config, message)
+                    sent += 1
+                except Exception as exc:
+                    if not _rejected_for_good(exc):
+                        raise
+                    skipped = f"aviso rechazado por ntfy y saltado: {type(exc).__name__}: {exc}"
+                seen.update(keys)
+                self._save(seen & live, still_held)  # apuntado al momento: un fallo después no lo repite
+
             if held:
-                self.send(self.config, held_summary(held))
-                sent += 1
+                deliver(held_summary(held), ())
             for m in urgent:  # la salud y el resumen del día van siempre sueltos: nunca se esconden en un resumen
-                self.send(self.config, m)
+                deliver(m, (m.key,))
             if len(wanted) > MAX_PER_ROUND:
                 summary = Message(
                     "resumen",
@@ -363,19 +450,19 @@ class Notifier:
                     "default",
                     "bell",
                 )
-                self.send(self.config, summary)
-                sent += len(urgent) + 1
+                deliver(summary, [m.key for m in wanted])
             else:
                 for m in wanted:
-                    self.send(self.config, m)
-                sent += len(urgent) + len(wanted)
+                    deliver(m, (m.key,))
             seen.update(m.key for m in all_new)
-            self._save(seen)
-            self.last_error = None
+            self._save(seen & live)
+            self.last_error = skipped
             return sent
         except Exception as exc:  # red caída, ntfy no responde...: se reintenta en la siguiente vuelta
             self.last_error = f"{type(exc).__name__}: {exc}"
-            return 0
+            if _rate_limited(exc):
+                self._paused_until = now + timedelta(minutes=RATE_LIMIT_PAUSE_MINUTES)
+            return sent
 
     def start(self, every_seconds: float = 30.0) -> threading.Event:
         """Bucle en segundo plano (hilo daemon). Devuelve el evento que lo para."""
