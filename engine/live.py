@@ -799,18 +799,30 @@ def _build_analysis(
     journal: EngineJournal,
     news: ImportantNewsSource | None = None,
 ) -> LiveAnalysis | None:
-    """S34: precios en directo de IBKR (sin cripto, máx. ``max_lines``). Sin soporte en el cliente → None."""
-    from execution.live_quotes import IbkrQuoteFeed
+    """S34: precios en directo (sin cripto, máx. ``max_lines``) de Yahoo (gratis) o de IBKR (``live_analysis.source``).
 
-    if not all(hasattr(client, name) for name in ("subscribe_quote", "unsubscribe_quote", "read_tick")):
-        print("AVISO: el cliente de IBKR no da precios en directo: análisis entre velas apagado.", file=sys.stderr)
-        return None
-    feed = IbkrQuoteFeed(
-        client, config.universe, base_currency=settings.base_currency, max_lines=config.analysis.max_lines
-    )
+    Con ``source: ibkr`` y un cliente sin precios en directo → None. Yahoo no usa el cliente: sin suscripción de datos
+    de EE. UU., IBKR no da ticks a la cuenta paper (error 10197) y Yahoo sí (velas de 1 min casi al momento).
+    """
+    from execution.live_quotes import IbkrQuoteFeed
+    from execution.yahoo_quotes import YahooQuoteFeed
+
+    feed: IbkrQuoteFeed | YahooQuoteFeed
+    if config.analysis.source == "yahoo":
+        feed = YahooQuoteFeed(config.universe, max_lines=config.analysis.max_lines)
+    else:
+        if not all(hasattr(client, name) for name in ("subscribe_quote", "unsubscribe_quote", "read_tick")):
+            print("AVISO: el cliente de IBKR no da precios en directo: análisis entre velas apagado.", file=sys.stderr)
+            return None
+        feed = IbkrQuoteFeed(
+            client, config.universe, base_currency=settings.base_currency, max_lines=config.analysis.max_lines
+        )
     now = datetime.now(UTC)
     names = ", ".join(i.symbol for i in feed.instruments)
-    journal.record_note(Note(now, f"análisis en directo activado: {len(feed.instruments)} líneas ({names})"), MODE)
+    journal.record_note(
+        Note(now, f"análisis en directo activado ({config.analysis.source}): {len(feed.instruments)} líneas ({names})"),
+        MODE,
+    )
     if feed.skipped:
         skipped = ", ".join(i.symbol for i in feed.skipped)
         journal.record_note(
