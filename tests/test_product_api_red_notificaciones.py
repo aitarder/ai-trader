@@ -249,3 +249,100 @@ def test_tema_puesto_despues_empieza_sin_mandar_el_historial(tmp_path: Path) -> 
     assert n.run_once() == 0 and sent == []
     entries.append({"tipo": "note", "at": "2026-12-15T11:00:00+00:00", "mensaje": "error nuevo"})
     assert n.run_once() == 1 and "nuevo" in sent[0].body
+
+
+# --- que no se repitan ni gasten el cupo de ntfy.sh (250 avisos al día) -------------------------------------------
+
+import urllib.error  # noqa: E402
+from datetime import timedelta  # noqa: E402
+from email.message import Message as Headers  # noqa: E402
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://ntfy.sh/tema", code, "ntfy", Headers(), None)
+
+
+def _fill(at: str, symbol: str = "SPY", qty: float = 1) -> dict[str, Any]:
+    return {"tipo": "fill", "at": at, "simbolo": symbol, "quantity": qty, "price": 10}
+
+
+def test_operaciones_no_se_repiten_aunque_haya_miles_de_notas(tmp_path: Path) -> None:
+    base = datetime(2026, 12, 15, 15, 0, tzinfo=UTC)
+    data: list[dict[str, Any]] = [
+        {"tipo": "note", "at": (base + timedelta(seconds=i)).isoformat(), "mensaje": f"datos: no se pudo {i}"}
+        for i in range(2100)
+    ]
+    data.append(_fill((base + timedelta(hours=1)).isoformat()))
+    sent: list[nt.Message] = []
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", lambda _c, m: sent.append(m))
+    assert n.run_once() == 1 and sent[0].key == "resumen"
+    # antes: solo se guardaban 2.000 claves en orden alfabético, «fill:» se perdía y volvía a salir cada 30 s
+    assert n.run_once() == 0 and n.run_once() == 0
+    data.append(_fill((base + timedelta(hours=2)).isoformat(), "GLD", -2))
+    assert n.run_once() == 1 and sent[-1].title == "Operación: Venta GLD"
+    assert n.run_once() == 0 and len(sent) == 2
+
+
+def test_un_fallo_a_mitad_no_repite_lo_ya_enviado(tmp_path: Path) -> None:
+    data = [_fill(f"2026-12-15T15:0{i}:00+00:00", sym) for i, sym in enumerate(("AAA", "BBB", "CCC"))]
+    sent: list[str] = []
+    fail_once = ["BBB"]
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        if fail_once and fail_once[0] in m.title:
+            fail_once.clear()
+            raise OSError("sin red")
+        sent.append(m.title)
+
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send)
+    assert n.run_once() == 1 and n.last_error and "sin red" in n.last_error
+    assert n.run_once() == 2 and n.last_error is None
+    assert sent == ["Operación: Compra AAA", "Operación: Compra BBB", "Operación: Compra CCC"]
+
+
+def test_si_ntfy_responde_429_espera_sin_insistir(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 15, 16, 0, tzinfo=UTC)]
+    data = [_fill("2026-12-15T15:00:00+00:00")]
+    calls: list[str] = []
+    full = [True]
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        calls.append(m.title)
+        if full[0]:
+            raise _http_error(429)
+
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send, clock=lambda: now[0])
+    assert n.run_once() == 0 and len(calls) == 1 and n.last_error and "429" in n.last_error
+    now[0] += timedelta(minutes=5)
+    assert n.run_once() == 0 and len(calls) == 1  # dentro de la pausa no se llama a ntfy
+    full[0] = False
+    now[0] += timedelta(minutes=11)
+    assert n.run_once() == 1 and len(calls) == 2
+    assert n.run_once() == 0 and len(calls) == 2
+
+
+def test_un_aviso_que_ntfy_rechaza_se_salta_y_no_atasca_a_los_demas(tmp_path: Path) -> None:
+    data = [_fill("2026-12-15T15:00:00+00:00", "AAA"), _fill("2026-12-15T15:01:00+00:00", "BBB")]
+    calls: list[str] = []
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        calls.append(m.title)
+        if "AAA" in m.title:
+            raise _http_error(413)
+
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send)
+    assert n.run_once() == 1 and calls == ["Operación: Compra AAA", "Operación: Compra BBB"]
+    assert n.last_error and "saltado" in n.last_error
+    assert n.run_once() == 0 and len(calls) == 2
+
+
+def test_solo_cuenta_el_ultimo_dia_y_se_olvidan_los_pendientes_viejos(tmp_path: Path) -> None:
+    cursor = tmp_path / "n.json"
+    old_pending = {"key": "fill:x", "title": "Operación: Compra OLD", "body": "x", "priority": "default", "tags": ""}
+    cursor.write_text(json.dumps({"enviados": ["note:viejo"], "pendientes": [old_pending]}), encoding="utf-8")
+    data = [_fill("2026-12-13T15:00:00+00:00", "OLD"), _fill("2026-12-15T15:00:00+00:00", "NEW")]
+    sent: list[nt.Message] = []
+    n = nt.Notifier(CFG_ON, lambda: data, cursor, lambda _c, m: sent.append(m))
+    assert n.run_once() == 1 and sent[0].title == "Operación: Compra NEW"
+    saved = json.loads(cursor.read_text(encoding="utf-8"))
+    assert saved == {"enviados": ["fill:2026-12-15T15:00:00+00:00:NEW:1.0"], "pendientes": []}
