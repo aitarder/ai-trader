@@ -1,10 +1,34 @@
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
-import type { Resource } from "../lib/api";
+import { useResource, type Resource } from "../lib/api";
 import { ASSET_CLASS, DIRECTION, ago, money, num, pct, signedMoney } from "../lib/format";
-import type { Status } from "../lib/types";
+import type { Position, Status } from "../lib/types";
+import type { Justificaciones } from "../lib/typesPorQue";
+
+/** Tipo de operación en palabras sencillas: en una compra se gana si sube; en una venta en corto, si baja. */
+function operacion(quantity: number): { label: string; hint: string; tone: string } {
+  return quantity >= 0
+    ? { label: "Compra", hint: "gana si sube", tone: "good" }
+    : { label: "Venta en corto", hint: "gana si baja", tone: "accent" };
+}
+
+/** Cómo se mueve el stop: el dinámico sigue al precio a favor y nunca va hacia atrás (en un corto, baja con él). */
+function tipoStop(p: Position): string | null {
+  if (p.stop === null || !p.stop_kind) return null;
+  if (p.stop_kind === "fixed") return "fijo";
+  return p.quantity >= 0 ? "dinámico: sube con el precio" : "dinámico: baja con el precio";
+}
+
+function fecha(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit" });
+}
 
 export function Posiciones({ status }: { status: Resource<Status> }) {
   const motor = status.data?.motor ?? null;
+  // Qué estrategias abrieron cada posición y desde cuándo (lo mismo que la pantalla «Por qué»).
+  const porQue = useResource<Justificaciones>(motor && motor.positions.length ? "/justificaciones?limite=1" : null, 60_000);
+  const origen = new Map((porQue.data?.mantener ?? []).map((h) => [h.simbolo, h]));
   if (status.error && !status.data) return <Card><ErrorState error={status.error} onRetry={status.refresh} /></Card>;
   if (!status.data) return <Card><Empty title="Cargando…" /></Card>;
   if (!motor) return <Card><Empty icon="posiciones" title="El motor aún no ha dado ningún paso" /></Card>;
@@ -46,7 +70,11 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
         </div>
       </div>
 
-      <Card title="Posiciones abiertas" subtitle="Cada posición con su stop de protección y lo lejos que está" flush>
+      <Card
+        title="Posiciones abiertas"
+        subtitle="Cada posición con su tipo de operación, su stop de protección y lo que le falta al precio para tocarlo"
+        flush
+      >
         {rows.length === 0 ? (
           <Empty icon="posiciones" title="No hay posiciones abiertas">
             Cuando el motor compre algo, aparecerá aquí con su stop.
@@ -57,21 +85,40 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
               <thead>
                 <tr>
                   <th>Activo</th>
+                  <th>Operación</th>
                   <th className="num">Cantidad</th>
                   <th className="num">Precio medio</th>
                   <th className="num">Último</th>
                   <th className="num">Valor</th>
                   <th className="num">Resultado</th>
                   <th className="num">Stop</th>
-                  <th className="num">Distancia al stop</th>
+                  <th className="num" title="Lo que tiene que moverse el precio en contra para que salte el stop">
+                    Distancia al stop
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
+                {rows.map((r) => {
+                  const op = operacion(r.quantity);
+                  const stopKind = tipoStop(r);
+                  const from = origen.get(r.symbol);
+                  const strategies = (from?.a_favor ?? []).map((v) => v.estrategia).slice(0, 3);
+                  const since = fecha(from?.desde);
+                  return (
                   <tr key={r.symbol}>
                     <td>
                       <span className="symbol">{r.symbol}</span>{" "}
                       <span className="muted" style={{ fontSize: 12 }}>{ASSET_CLASS[r.asset_class] ?? r.asset_class}</span>
+                    </td>
+                    <td>
+                      <span className={`pill ${op.tone}`}>{op.label}</span>{" "}
+                      <span className="muted" style={{ fontSize: 12 }}>{op.hint}</span>
+                      {strategies.length || since ? (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                          {strategies.length ? `Por ${strategies.join(", ")}` : "Abierta"}
+                          {since ? ` · desde el ${since}` : ""}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="num">{num(r.quantity, 6)}</td>
                     <td className="num">{money(r.avg_price)}</td>
@@ -82,10 +129,18 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                         {signedMoney(r.pnl)} · {pct(r.pnlPct, 1, true)}
                       </Delta>
                     </td>
-                    <td className="num">{r.stop === null ? <span className="pill warn">Sin stop</span> : money(r.stop)}</td>
+                    <td className="num">
+                      {r.stop === null ? <span className="pill warn">Sin stop</span> : money(r.stop)}
+                      {stopKind ? (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                          {stopKind}
+                        </div>
+                      ) : null}
+                    </td>
                     <td className="num">{r.toStop === null ? "—" : pct(r.toStop, 1)}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

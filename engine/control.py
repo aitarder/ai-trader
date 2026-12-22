@@ -52,6 +52,8 @@ def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
                 "avg_price": p.avg_price,
                 "last_price": p.last_price,
                 "stop": (engine.stops[p.instrument].level(p.avg_price) if p.instrument in engine.stops else None),
+                # «fixed» o «trailing» (sigue al precio y nunca va hacia atrás); None = el motor no le conoce stop.
+                "stop_kind": (engine.stops[p.instrument].kind.value if p.instrument in engine.stops else None),
             }
             for p in s.positions
         ],
