@@ -52,7 +52,8 @@ export function entrySummary(e: JournalEntry): { kind: string; tone: string; tit
       };
     }
     case "note":
-      return { kind: "Aviso", tone: "", title: e.mensaje };
+      // El informe diario trae debajo el resumen para el móvil: en el Diario basta su primera línea.
+      return { kind: "Aviso", tone: "", title: e.mensaje.split("\n")[0] ?? e.mensaje };
     case "equity":
       return { kind: "Cuenta", tone: "", title: `Equity ${money(e.equity)}` };
   }

@@ -12,6 +12,11 @@ Lee el diario del motor (``journal.jsonl``, la fuente de verdad) y, tras el cier
   Así se ve de un vistazo qué filtro deja al bot sin operaciones.
 - **Posiciones abiertas** al cierre.
 
+Para el móvil, :meth:`DailyReport.phone_text` lo resume en pocas líneas: lo ganado o perdido en el día y, por cada
+operación cerrada, su resultado neto, por qué entró (votos y Monte Carlo) y por qué salió (stop, salida parcial o
+cierre del motor); y por qué entró cada operación abierta hoy. Va en la nota del diario (líneas tras la primera) y
+llega como aviso «Resumen del día» a la hora del informe (~21:20 en Canarias, fuera del silencio de clase).
+
 El día es el de la bolsa de Nueva York (las horas del diario están en UTC). :class:`DailyReportRunner` lo lanza solo
 desde el bucle en vivo una vez por día de bolsa a partir de ``after`` (16:20 de Nueva York): si el motor estaba
 parado a esa hora, lo hace en cuanto vuelve. Apunta una nota ``informe diario: ...`` en el diario, que la app y los
@@ -35,13 +40,14 @@ from zoneinfo import ZoneInfo
 
 from core.config import load_config
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
-from engine.narrator import explain, read_entries
+from engine.narrator import explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
 
 NY = ZoneInfo("America/New_York")
 DEFAULT_AFTER = time(16, 20)  # 20 min tras el cierre de Nueva York: ya están las últimas ejecuciones del día
 STATE_NAME = "informe_diario.json"
 NOTE_PREFIX = "informe diario: "
+PHONE_LIMIT = 3000  # letras del resumen para el móvil (ntfy admite 4 KB por aviso)
 DIRECTOR_PREFIX = "descarte del director: "  # nota que deja engine.runner cuando el director descarta una entrada
 
 # (etiqueta, patrón) en orden de prioridad: el primero que casa es el filtro que frenó la entrada. La volatilidad
@@ -133,6 +139,21 @@ class ClosedTrade:
     symbol: str
     closed_at: datetime
     net_pnl: float
+    side: str = ""  # «largo» o «corto»
+    opened_because: str = ""  # por qué entró (votos y Monte Carlo)
+    closed_because: str = ""  # por qué salió (stop, salida parcial, cierre del motor)
+
+
+@dataclass(slots=True)
+class _Trail:
+    """Lo que se sabe de la operación abierta en un valor para explicarla al cerrarse."""
+
+    side: str = ""
+    why_in: str = ""
+    exits: list[str] = field(default_factory=list)
+
+
+STOP_EXIT = "saltó el stop"
 
 
 @dataclass(slots=True)
@@ -178,6 +199,50 @@ class DailyReport:
         else:
             parts.append("sin descartes")
         return "; ".join(parts) + "."
+
+    def phone_text(self, limit: int = PHONE_LIMIT) -> str:
+        """Resumen para el móvil: lo ganado o perdido y el porqué de cada operación (como mucho ``limit`` letras)."""
+        head = f"{self.day:%d-%m}: "
+        if self.equity_end is not None and self.equity_start:
+            diff = self.equity_end - self.equity_start
+            pct = (self.equity_end / self.equity_start - 1) * 100
+            head += f"{'ganado' if diff >= 0 else 'perdido'} {_signed(diff, 0)} $ ({_signed(pct, 1)} %)"
+            head += f", cuenta {_num(self.equity_end, 0)} $."
+        elif self.equity_end is not None:
+            head += f"cuenta {_num(self.equity_end, 0)} $."
+        else:
+            head += "sin fotos de la cuenta (motor parado o mercado cerrado)."
+        lines = [head]
+        if self.closed:
+            wins = sum(1 for t in self.closed if t.net_pnl > 0)
+            lines.append(
+                f"Cerradas {len(self.closed)} ({wins} ganan, {len(self.closed) - wins} pierden): "
+                f"{_signed(self.realized, 0)} $ netos."
+            )
+            for t in self.closed:
+                text = f"• {t.symbol}{' ' + t.side if t.side else ''} {_signed(t.net_pnl, 0)} $"
+                if t.opened_because:
+                    text += f". Entró: {t.opened_because}"
+                if t.closed_because:
+                    text += f". Salió: {t.closed_because}"
+                lines.append(text + ".")
+        else:
+            lines.append("Sin operaciones cerradas hoy.")
+        if self.entries:
+            lines.append(f"Abiertas hoy ({len(self.entries)}):")
+            lines += [f"• {e}" for e in self.entries]
+        ranking = self.ranking()
+        if ranking:
+            lines.append(f"Lo que más frenó: {ranking[0][0].lower()} ({ranking[0][1]} de {len(self.discards)}).")
+        if self.open_positions:
+            lines.append(f"Abiertas al cierre: {', '.join(sorted(self.open_positions))}.")
+        out: list[str] = []
+        for line in lines:  # corta por líneas enteras para no dejar frases a medias
+            if len("\n".join([*out, line])) > limit - 40:
+                out.append("… detalle en el informe diario de la app.")
+                break
+            out.append(line)
+        return "\n".join(out)
 
     def markdown(self) -> str:
         lines = [f"# Informe diario del bot: {self.day.isoformat()} (sesión de Nueva York)", ""]
@@ -235,6 +300,9 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
     report = DailyReport(day)
     ledgers: dict[str, TradeLedger] = {}
     positions: dict[str, float] = {}
+    why_in: dict[str, str] = {}  # última entrada aprobada por valor (su porqué)
+    why_out: dict[str, str] = {}  # último cierre aprobado por valor, aún sin ejecutar
+    trails: dict[str, _Trail] = {}
     for entry in entries:
         at = _at(entry)
         if at is None:
@@ -254,15 +322,22 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
         elif kind == "fill":
             fill = fill_from_dict(dict(entry))
             sym = fill.instrument.symbol
-            positions[sym] = positions.get(sym, 0.0) + fill.quantity
+            before = positions.get(sym, 0.0)
+            trail = _track_fill(trails, why_in, why_out, sym, before, fill.quantity)
+            positions[sym] = before + fill.quantity
             if abs(positions[sym]) < 1e-9:
                 positions.pop(sym)
             done = ledgers.setdefault(sym, TradeLedger()).on_fill(fill)
             if d == day:
                 report.costs += fill.costs
-                report.closed += [ClosedTrade(sym, o.closed_at, o.net_pnl) for o in done]
-        elif d == day and kind == "decision":
-            _add_decision(report, entry, at)
+                closing = "; luego ".join(dict.fromkeys(trail.exits))
+                report.closed += [
+                    ClosedTrade(sym, o.closed_at, o.net_pnl, trail.side, trail.why_in, closing) for o in done
+                ]
+        elif kind == "decision":
+            _remember_decision(entry, why_in, why_out)
+            if d == day:
+                _add_decision(report, entry, at)
         elif d == day and kind == "note":
             message = str(entry.get("message", ""))
             if _NOTE_DISCARDS.match(message):
@@ -272,6 +347,45 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
                 report.discards.append(Discard(at, _symbol(entry), classify(head), head))
     report.open_positions = positions
     return report
+
+
+def _remember_decision(entry: Mapping[str, Any], why_in: dict[str, str], why_out: dict[str, str]) -> None:
+    """Guarda el porqué de la última entrada o cierre aprobado de cada valor (para explicar sus ejecuciones)."""
+    verdict = entry.get("verdict") or {}
+    if verdict.get("decision") == "block":
+        return
+    proposal = verdict.get("proposal") or {}
+    sym, reason = _symbol(entry), str(proposal.get("reason", "")).strip()
+    if not sym:
+        return
+    if proposal.get("direction") == "flat":
+        why_out[sym] = _exit_why(reason)
+    else:
+        why_in[sym] = short_why(reason)
+
+
+def _exit_why(reason: str) -> str:
+    if reason.startswith("salida parcial"):
+        return "salida parcial con beneficio"
+    text = reason.split(";")[0].strip() or "cierre del motor"
+    return f"lo cerró el motor ({text[:120]})"
+
+
+def _track_fill(
+    trails: dict[str, _Trail], why_in: dict[str, str], why_out: dict[str, str], sym: str, before: float, qty: float
+) -> _Trail:
+    """Apunta en la operación del valor si esta ejecución abre (con su porqué) o reduce (cierre, parcial o stop)."""
+    if abs(before) < 1e-9 or (before > 0) == (qty > 0):  # abre o aumenta
+        if abs(before) < 1e-9:
+            trails[sym] = _Trail("largo" if qty > 0 else "corto", why_in.pop(sym, ""))
+        return trails.setdefault(sym, _Trail("largo" if qty > 0 else "corto"))
+    trail = trails.setdefault(sym, _Trail("largo" if before > 0 else "corto"))
+    # Un cierre aprobado por risk/ pendiente de ejecutar es el motivo; si no lo hay, la orden fue el stop del broker.
+    trail.exits.append(why_out.pop(sym, STOP_EXIT))
+    if abs(before + qty) > 1e-9 and (before > 0) != (before + qty > 0):  # cruza el cero: abre la contraria
+        trails[sym] = _Trail("largo" if before + qty > 0 else "corto", why_in.pop(sym, ""))
+        return _Trail(trail.side, trail.why_in, trail.exits)
+    return trail
 
 
 def _add_decision(report: DailyReport, entry: Mapping[str, Any], at: datetime) -> None:
@@ -342,7 +456,9 @@ class DailyReportRunner:
             path, report = write_report(self.journal_path, day, self.out_dir)
             self.last_day = day
             (self.out_dir / STATE_NAME).write_text(json.dumps({"last_day": day.isoformat()}), encoding="utf-8")
-            self.journal.record_note(Note(now, f"{NOTE_PREFIX}{report.headline()} ({path.name})"), self.mode)
+            # Primera línea: el titular (Diario de la app); el resto, el resumen para el móvil (notificaciones).
+            note = f"{NOTE_PREFIX}{report.headline()} ({path.name})\n{report.phone_text()}"
+            self.journal.record_note(Note(now, note), self.mode)
             return path
         except Exception as exc:  # noqa: BLE001 - un informe nunca debe parar el motor
             self.last_day = day  # no reintentar cada 5 minutos; mañana toca otro
