@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+import sys
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,11 +25,31 @@ from engine.runner import Engine, StepResult
 COMMANDS = ("kill_switch_on", "kill_switch_off", "set_capital")
 
 
-def _atomic_write(path: Path, text: str) -> None:
+# En Windows, ``os.replace`` falla con «Acceso denegado» si otro proceso (la API leyendo, un antivirus, el indexador)
+# tiene el archivo abierto en ese instante: el 22-12 pasó 17:35-17:50 y la app se quedó ~9 min sin foto nueva.
+REPLACE_RETRIES = 5
+REPLACE_WAIT_S = 0.2
+
+
+def _atomic_write(
+    path: Path,
+    text: str,
+    *,
+    replace: Callable[[Path, Path], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    swap = replace or os.replace
+    for attempt in range(REPLACE_RETRIES):
+        try:
+            swap(tmp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_RETRIES - 1:
+                raise
+            sleep(REPLACE_WAIT_S * (attempt + 1))
 
 
 def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
@@ -66,7 +88,12 @@ def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
 
 
 def write_status(path: Path, engine: Engine, result: StepResult) -> None:
-    _atomic_write(path, json.dumps(status_snapshot(engine, result), indent=2))
+    """Foto para la app. Si Windows no deja reemplazarla ni tras los reintentos, se avisa y el paso sigue: la foto
+    solo la lee la app y la siguiente llega en el próximo paso (antes el error cortaba el final del paso)."""
+    try:
+        _atomic_write(path, json.dumps(status_snapshot(engine, result), indent=2))
+    except PermissionError as exc:
+        print(f"AVISO: no se pudo actualizar {path.name} (lo tiene abierto otro programa): {exc}", file=sys.stderr)
 
 
 def read_status(path: Path) -> dict[str, Any] | None:
