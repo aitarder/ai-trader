@@ -248,6 +248,31 @@ def test_resultados_solo_afectan_a_su_empresa_y_un_fallo_no_inventa_fechas() -> 
     assert provider.errors and "BAD" in provider.errors[0]
 
 
+class CountingEarnings(FakeEarnings):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def earnings_calendar(self, symbol: str, start: date, end: date):  # type: ignore[no-untyped-def]
+        self.calls.append(symbol)
+        return super().earnings_calendar(symbol, start, end)
+
+
+def test_resultados_se_guardan_y_no_se_piden_en_cada_candidata() -> None:
+    client = CountingEarnings()
+    clock = [0.0]
+    provider = FinnhubEarningsCalendar(client, ["AAPL", "BAD"], monotonic=lambda: clock[0])
+    day = date(2026, 12, 15)
+    provider(day, day + timedelta(days=2))
+    provider(day, day + timedelta(days=3))  # dentro de la ventana guardada (14 días): sin llamadas
+    assert client.calls == ["AAPL", "BAD"]
+    clock[0] = 3600.0 + 1  # el fallo se reintenta tras 1 h; el bueno, tras 6 h
+    provider(day, day + timedelta(days=2))
+    assert client.calls == ["AAPL", "BAD", "BAD"]
+    clock[0] = 6 * 3600.0 + 2
+    assert [e.symbol for e in provider(day, day + timedelta(days=2))] == ["AAPL"]
+    assert client.calls[-2:] == ["AAPL", "BAD"]
+
+
 def test_fuente_calendario_es_event_source() -> None:
     cal = calendar()
     source = CalendarEventSource(cal, UNIVERSE, settings=SETTINGS.calendar)

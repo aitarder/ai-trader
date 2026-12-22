@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic as _monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -65,18 +66,53 @@ def _release_moment(release: date, hour: object) -> datetime:
 class FinnhubEarningsCalendar:
     """Resultados de empresas desde el calendario de Finnhub (cliente de ``events.earnings``)."""
 
-    def __init__(self, client: EarningsCalendarClient, symbols: Sequence[str]) -> None:
+    def __init__(
+        self,
+        client: EarningsCalendarClient,
+        symbols: Sequence[str],
+        *,
+        ttl: timedelta = timedelta(hours=6),
+        fetch_days: int = 14,
+        monotonic: Callable[[], float] = _monotonic,
+    ) -> None:
+        """Guarda la respuesta de cada símbolo ``ttl`` (6 h) para una ventana de ``fetch_days`` días.
+
+        Sin caché, el motor preguntaba a Finnhub por TODOS los símbolos (uno a uno, 60 llamadas/min en el plan gratis)
+        en cada posible entrada: un paso con candidatas llegó a pasar de 20 min (22-12) y el vigilante lo cortó. Un
+        fallo también se guarda (``ttl`` / 6) para no reintentar en cada candidata.
+        """
         self._client = client
         self._symbols = tuple(symbols)
+        self._ttl = ttl.total_seconds()
+        self._fetch_days = max(1, fetch_days)
+        self._monotonic = monotonic
+        # símbolo → (momento de la descarga, desde, hasta, filas o None si falló)
+        self._cache: dict[str, tuple[float, date, date, Sequence[Mapping[str, Any]] | None]] = {}
         self.errors: list[str] = []
+
+    def _rows(self, symbol: str, start: date, end: date) -> Sequence[Mapping[str, Any]] | None:
+        clock = self._monotonic()
+        cached = self._cache.get(symbol)
+        if cached is not None:
+            fetched, low, high, rows = cached
+            ttl = self._ttl if rows is not None else self._ttl / 6
+            if clock - fetched < ttl and low <= start and end <= high:
+                return rows
+        high = max(end, start + timedelta(days=self._fetch_days))
+        try:
+            rows = list(self._client.earnings_calendar(symbol, start, high))
+        except CalendarUnavailable as exc:
+            self.errors.append(f"{symbol}: {exc}")
+            self._cache[symbol] = (clock, start, high, None)
+            return None
+        self._cache[symbol] = (clock, start, high, rows)
+        return rows
 
     def __call__(self, start: date, end: date) -> list[ScheduledEvent]:
         out: list[ScheduledEvent] = []
         for symbol in self._symbols:
-            try:
-                rows: Sequence[Mapping[str, Any]] = self._client.earnings_calendar(symbol, start, end)
-            except CalendarUnavailable as exc:
-                self.errors.append(f"{symbol}: {exc}")
+            rows = self._rows(symbol, start, end)
+            if rows is None:
                 continue
             for row in rows:
                 release = _parse_release(row, symbol)
