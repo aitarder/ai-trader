@@ -1,7 +1,8 @@
 """Análisis en directo entre velas (bloque S34): disparadores que piden una decisión extra.
 
 Además de la decisión de cada vela de 1 h (S24), con ``live_analysis.enabled: true`` el motor mira los precios en
-directo de IBKR (``execution.live_quotes``) y, si pasa algo, pide una decisión EXTRA sobre ese activo
+directo (``source``: Yahoo gratis, ``execution.yahoo_quotes``, o IBKR, ``execution.live_quotes``) y, si pasa
+algo, pide una decisión EXTRA sobre ese activo
 (``Engine.decide_extra``: mismo director, mismo ``risk/``). Tres disparadores:
 
 - **salto**: el precio se mueve ``jump_pct`` o más en ``jump_window_minutes``.
@@ -28,6 +29,7 @@ from execution.live_quotes import LiveQuote, QuoteFeed
 JUMP = "salto"
 VOLUME = "volumen"
 NEWS = "noticia"
+QUOTE_SOURCES = ("yahoo", "ibkr")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class LiveAnalysisConfig:
     """Sección ``live_analysis`` de ``config/live.example.yaml``."""
 
     enabled: bool = False
+    source: str = "yahoo"  # «yahoo» (gratis, sin suscripción) o «ibkr» (ticks de IBKR: exige suscripción de datos)
     poll_seconds: float = 30.0
     max_lines: int = 100
     jump_pct: float = 0.01
@@ -88,6 +91,8 @@ class LiveAnalysisConfig:
             raise ValueError("live_analysis: news_min_importance debe estar entre 0 y 1")
         if self.cooldown_minutes < 0:
             raise ValueError("live_analysis: cooldown_minutes no puede ser negativo")
+        if self.source not in QUOTE_SOURCES:
+            raise ValueError(f"live_analysis: source debe ser {' o '.join(QUOTE_SOURCES)}, recibido {self.source!r}")
         if not 1 <= self.max_lines <= 100:
             raise ValueError("live_analysis: max_lines debe estar entre 1 y 100 (tope gratis de IBKR)")
 
@@ -112,7 +117,8 @@ class LiveAnalysisConfig:
             "cooldown_minutes",
         ):
             values[name] = float(data.get(name, getattr(defaults, name)))
-        return cls(enabled=enabled, max_lines=int(data.get("max_lines", defaults.max_lines)), **values)
+        source = str(data.get("source", defaults.source)).strip().lower()
+        return cls(enabled=enabled, source=source, max_lines=int(data.get("max_lines", defaults.max_lines)), **values)
 
 
 @dataclass(slots=True)

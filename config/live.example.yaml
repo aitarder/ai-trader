@@ -62,8 +62,9 @@ lock_path: engine_state/live.lock
 # Cada disparo y su motivo quedan en el diario ("disparador ..."), que ya lee la app.
 live_analysis:
   enabled: false
+  source: yahoo               # yahoo: gratis, velas de 1 min (refresco cada 60 s). ibkr: ticks, exige suscripción de datos
   poll_seconds: 30            # cada cuánto se miran los precios en directo
-  max_lines: 100              # líneas de datos de IBKR (tope gratis: 100)
+  max_lines: 100              # activos vigilados (tope gratis de IBKR: 100)
   jump_pct: 0.01              # salto brusco: el precio se mueve 1 % o más...
   jump_window_minutes: 10     # ...en esta ventana
   volume_factor: 3.0          # volumen anormal: ritmo reciente >= 3 veces el de la hora anterior
