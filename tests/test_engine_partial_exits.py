@@ -114,3 +114,69 @@ def test_state_round_trip_keeps_partials() -> None:
     old = state.to_dict()
     del old["partials"]
     assert EngineState.from_dict(old).partials == {}
+
+
+def test_partials_survive_a_restart_between_the_order_and_its_fill() -> None:
+    """22-12: el motor se reinició entre el envío de HII, XPEV y RBLX y su ejecución; el plan del director (en
+    memoria) se perdió y las salidas parciales no se guardaron. Ahora van guardadas con la orden pendiente."""
+    closes = [100.0] * 5 + [106.0] * 5
+    bars = make_bars(AAA, closes)
+    engine, broker, journal = sim_world(bars, {T0 + timedelta(days=3): Direction.LONG}, [AAA], broker_stops=True)
+    engine.director.plans = {AAA: _plan(AAA)}  # type: ignore[attr-defined]
+    forgotten = False
+    for i in range(len(closes)):
+        engine.step(avail(i))
+        order = engine.pending.get(AAA)
+        if order is not None and order.direction is Direction.LONG:
+            assert order.partials is not None  # guardado con la orden (y en disco)
+            engine.director.plans = {}  # type: ignore[attr-defined]  # reinicio: el plan en memoria se pierde
+            forgotten = True
+    assert forgotten
+    entry, partial = journal.fills
+    assert partial.quantity == -(entry.quantity // 2)
+
+
+def test_open_position_without_partials_recovers_them_from_its_stop() -> None:
+    """Posición abierta por una versión anterior (sin niveles guardados): con ``partial_exits`` encendido se
+    recuperan desde su stop (+1R = precio medio × (1 + distancia del stop)) y se apunta en el diario."""
+    from types import SimpleNamespace
+
+    from portfolio.trade_plan import PartialExitConfig
+
+    closes = [100.0] * 5 + [106.0] * 5
+    bars = make_bars(AAA, closes)
+    engine, broker, journal = sim_world(bars, {T0 + timedelta(days=3): Direction.LONG}, [AAA], broker_stops=True)
+    engine.director.params = SimpleNamespace(partial_exits=PartialExitConfig(enabled=True))  # type: ignore[attr-defined]
+    for i in range(len(closes)):
+        engine.step(avail(i))  # FakeDirector no tiene plan: la posición se abre sin niveles guardados
+    entry, partial = journal.fills
+    assert partial.quantity == -(entry.quantity // 2)
+    assert any("salidas parciales recuperadas" in n.message for n in journal.notes)
+    assert len([d for d in journal.decisions if d.verdict.proposal.reason.startswith("salida parcial")]) == 1
+
+
+def test_no_recovery_when_partial_exits_are_off() -> None:
+    from types import SimpleNamespace
+
+    from portfolio.trade_plan import PartialExitConfig
+
+    closes = [100.0] * 5 + [106.0] * 5
+    bars = make_bars(AAA, closes)
+    engine, broker, journal = sim_world(bars, {T0 + timedelta(days=3): Direction.LONG}, [AAA], broker_stops=True)
+    engine.director.params = SimpleNamespace(partial_exits=PartialExitConfig(enabled=False))  # type: ignore[attr-defined]
+    for i in range(len(closes)):
+        engine.step(avail(i))
+    assert len(journal.fills) == 1
+    assert not any("recuperadas" in n.message for n in journal.notes)
+
+
+def test_pending_round_trip_keeps_its_partials() -> None:
+    state = EngineState(allocated_capital=1000.0)
+    saved = PartialState(Direction.LONG, 10.0, ((105.0, 0.5),), 0, True, True, 100.0).to_dict()
+    state.pending[AAA] = PendingOrder(T0, Direction.LONG, 10.0, 100.0, 0.05, partials=saved)
+    back = EngineState.from_dict(state.to_dict())
+    assert back.pending[AAA].partials == saved
+    old = state.to_dict()
+    for entry in old["pending"]:
+        del entry["partials"]  # estado guardado por una versión anterior
+    assert EngineState.from_dict(old).pending[AAA].partials is None

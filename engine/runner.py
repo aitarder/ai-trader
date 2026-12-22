@@ -75,7 +75,7 @@ from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
 from engine.partial_exits import PartialState, SupportsPartialExit, SupportsTrailAfterPartial, quantity_step
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
-from portfolio.trade_plan import TradePlan
+from portfolio.trade_plan import PartialExitConfig, TradePlan
 from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
 
@@ -646,6 +646,7 @@ class Engine:
                     self._state.stops[fill.instrument] = StopInfo(
                         released.direction, released.stop_distance, released.stop_kind
                     )
+                    self._remember_partials(fill.instrument, released)
                     self.journal.record_note(
                         Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
                         self.mode,
@@ -996,6 +997,8 @@ class Engine:
             if _is_loss(side, held.avg_price, last.close):  # tras un stop trailing en ganancia la tendencia sigue
                 self._state.stopped_out[instrument] = (now, side)
         if proposal is None:
+            if held is not None:
+                self._recover_partials(instrument, held, now)
             partial = self._partial_exit(instrument, now, positions.get(instrument), last.close, projected)
             if partial is not None:
                 return partial
@@ -1123,6 +1126,7 @@ class Engine:
                 stop_kind=proposal.stop_kind,
                 costs=verdict.estimated_costs,
                 base_quantity=held.quantity if held is not None else 0.0,
+                partials=self._plan_partials(instrument, proposal.direction, verdict.approved_quantity),
             )
             # Pendiente en disco ANTES de enviarla (como el libro de IbkrBroker): si el proceso cae justo después
             # de enviar, al volver el motor sabe que la orden es suya y le pone su stop al ejecutarse, y no vuelve
@@ -1225,18 +1229,64 @@ class Engine:
         for item in take():
             self.journal.record_note(Note(now, f"ejecución: {item.to_note()}", item.instrument), self.mode)
 
-    def _remember_partials(self, instrument: Instrument, pending: PendingOrder) -> None:
-        """S38: al ejecutarse una entrada, guarda los niveles de salida parcial del plan del director (si los hay)."""
+    def _plan_partials(self, instrument: Instrument, direction: Direction, quantity: float) -> dict[str, Any] | None:
+        """S38: niveles de salida parcial del plan del director para una entrada (``None`` si no hay o es un FLAT)."""
+        if direction is Direction.FLAT:
+            return None
         plans = getattr(self.director, "plans", None)
         plan = plans.get(instrument) if isinstance(plans, Mapping) else None
-        if not isinstance(plan, TradePlan) or plan.direction is not pending.direction:
-            self._state.partials.pop(instrument, None)
-            return
-        state = PartialState.from_plan(plan, pending.quantity)
-        if state is None:
+        if not isinstance(plan, TradePlan) or plan.direction is not direction:
+            return None
+        state = PartialState.from_plan(plan, quantity)
+        return state.to_dict() if state is not None else None
+
+    def _remember_partials(self, instrument: Instrument, pending: PendingOrder) -> None:
+        """S38: al ejecutarse una entrada, guarda los niveles de salida parcial de su plan (si los hay).
+
+        Primero los que se guardaron con la orden (sobreviven a un reinicio entre el envío y la ejecución: el 22-12 se
+        perdieron así los de HII, XPEV y RBLX) y, si no hay (órdenes de versiones anteriores), el plan del director."""
+        saved = pending.partials or self._plan_partials(instrument, pending.direction, pending.quantity)
+        if saved is None:
             self._state.partials.pop(instrument, None)
         else:
-            self._state.partials[instrument] = state.to_dict()
+            self._state.partials[instrument] = saved
+
+    def _recover_partials(self, instrument: Instrument, position: Position, now: datetime) -> None:
+        """S38: una posición abierta sin niveles de salida parcial (abierta por una versión anterior, o cuyo plan se
+        perdió en un reinicio) los recupera desde su stop: +xR se mide desde su precio medio con la distancia del
+        stop con la que se abrió, igual que el director (``portfolio.trade_plan.build_plan``). Solo con
+        ``partial_exits`` encendido, un stop conocido en el mismo sentido y sin órdenes en curso."""
+        params = getattr(self.director, "params", None)
+        cfg = getattr(params, "partial_exits", None)
+        if not isinstance(cfg, PartialExitConfig) or not cfg.enabled or not cfg.levels:
+            return
+        if instrument in self._state.partials or instrument in self._state.pending or position.avg_price <= 0:
+            return
+        stop = self._state.stops.get(instrument)
+        if stop is None or not stop.stop_distance > 0 or stop.direction is Direction.FLAT:
+            return
+        sign = 1.0 if stop.direction is Direction.LONG else -1.0
+        if position.quantity * sign <= 0:
+            return
+        entry = position.avg_price
+        levels = tuple((entry * (1 + sign * lv.at_r * stop.stop_distance), lv.close_fraction) for lv in cfg.levels)
+        state = PartialState(
+            stop.direction,
+            abs(position.quantity),
+            levels,
+            0,
+            cfg.move_stop_to_breakeven,
+            cfg.trail_after_first,
+            entry,
+        )
+        self._state.partials[instrument] = state.to_dict()
+        self._save()
+        text = ", ".join(
+            f"{f:.0%} a {price:.4g} (+{lv.at_r:g}R)" for (price, f), lv in zip(levels, cfg.levels, strict=True)
+        )
+        self.journal.record_note(
+            Note(now, f"salidas parciales recuperadas para la posición abierta: {text}", instrument), self.mode
+        )
 
     def _partial_exit(
         self,
