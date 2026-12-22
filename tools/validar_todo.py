@@ -1017,10 +1017,17 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
         print(f"No se pudo validar: {exc}", file=sys.stderr)
         return 2
 
-    if args.marco != HOURLY and not args.rapido:
-        # Autonomía con aviso (14 dic): lo que pasa la validación vota solo tras 24 h de plazo de veto.
+    if not args.rapido:
+        # Autonomía con aviso (14 dic): lo que pasa la validación vota solo tras 24 h de plazo de veto. Con velas de
+        # 1 h solo cuentan las estrategias que no se pueden validar en diario (#52); las demás se aprueban en diario.
         from engine.narrator import append_notices
-        from engine.strategy_roster import record_validation, roster_settings
+        from engine.strategy_roster import (
+            INTRADAY_ONLY_IDS,
+            record_validation,
+            record_validation_results,
+            roster_settings,
+            validation_results_path,
+        )
 
         results = {
             o.strategy_id: (o.report.passed, outcome_line(o))
@@ -1028,7 +1035,12 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
             if o.status == "ok" and o.report is not None
         }
         approvals_path, _ = roster_settings()
-        notices = record_validation(approvals_path, results, datetime.now(UTC))
+        record_validation_results(
+            validation_results_path(approvals_path), results, datetime.now(UTC), timeframe=args.marco
+        )
+        hourly = args.marco == HOURLY
+        votable = {sid: r for sid, r in results.items() if (sid in INTRADAY_ONLY_IDS) == hourly}
+        notices = record_validation(approvals_path, votable, datetime.now(UTC))
         append_notices(notices, datetime.now(UTC))
         for line in notices:
             print(line)

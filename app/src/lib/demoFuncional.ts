@@ -4,7 +4,10 @@ import type {
   DecisionDetail,
   ExportKind,
   Health,
+  PanelStrategy,
+  PanelTally,
   ValidationJob,
+  WeeklyPanel,
   WeeklyReport,
 } from "./typesFuncional";
 
@@ -161,6 +164,54 @@ export function demoWeekly(until: string): WeeklyReport {
       "El director tomó 14 decisiones: 8 aprobadas, 3 reducidas y 3 bloqueadas por riesgo.\n" +
       "El modelo se reentrenó: la versión 4 quedó aprobada y en uso.",
     poca_muestra: true,
+  };
+}
+
+export function demoPanel(until: string): WeeklyPanel {
+  const end = new Date(`${until}T00:00:00Z`).getTime();
+  const day = (k: number) => new Date(end - k * DAY).toISOString().slice(0, 10);
+  const tally = (operaciones: number, ganadoras: number, bruto: number, costes: number): PanelTally => ({
+    operaciones,
+    ganadoras,
+    bruto,
+    costes,
+    neto: Math.round((bruto - costes) * 100) / 100,
+    costes_pb: operaciones ? 13.5 : null,
+  });
+  const none = tally(0, 0, 0, 0);
+  const mk = (id: string, extra: Partial<PanelStrategy>, weeks: number[]): PanelStrategy => ({
+    id,
+    vota: true,
+    estado: "base",
+    motivo_banquillo: null,
+    validacion: [],
+    semana: none,
+    total: { ...none, r_medio: null, t: null },
+    semanas: weeks.map((neto, i) => ({ hasta: day(7 * (weeks.length - 1 - i)), neto })),
+    veredicto: "pocos_datos",
+    ...extra,
+  });
+  const flat = [0, 0, 0, 0, 0, 0, 0, 0];
+  const at = `${day(9)}T12:00:00+00:00`;
+  return {
+    desde: day(6),
+    hasta: until,
+    minimo_operaciones: 20,
+    semana: tally(9, 5, 71.2, 18.4),
+    total: tally(64, 31, 118.9, 131.2),
+    estrategias: [
+      mk("pullback_trend_v1", { estado: "aprobada", validacion: [{ marco: "1d", aprobada: true, fecha: at, motivo: "supera los 8 filtros" }], semana: tally(4, 3, 62.1, 8.1), total: { ...tally(27, 17, 214.3, 55.2), r_medio: 0.31, t: 2.3 }, veredicto: "gana" }, [0, 0, 12, 31, -8, 44, 26, 54]),
+      mk("trend_v1", { validacion: [{ marco: "1d", aprobada: false, fecha: at, motivo: "falla: Sharpe deflactado (0,41 frente a 0,95)" }], semana: tally(3, 1, 2.6, 6.2), total: { ...tally(33, 14, -31.2, 47.9), r_medio: -0.12, t: -0.7 }, veredicto: "sin_ventaja_clara" }, [-14, 9, -22, 6, -31, 11, -34, -4]),
+      mk("momentum_v1", { vota: false, estado: "banquillo", motivo_banquillo: "R medio -0,42 en sus últimas 12 operaciones (t = -2,1)", validacion: [{ marco: "1d", aprobada: false, fecha: at, motivo: "falla: profit factor (0,69 frente a 1,1)" }], total: { ...tally(24, 6, -64.2, 28.1), r_medio: -0.42, t: -2.1 }, veredicto: "pierde" }, [-9, -12, -21, -18, -20, -12, 0, 0]),
+      mk("breakout_v1", { vota: false, estado: "no_vota" }, flat),
+    ],
+    sin_atribuir: null,
+    por_marco: [
+      { marco: "15m", ...tally(21, 8, -22.4, 44.1), costes_pb: 14.8 },
+      { marco: "30m", ...tally(20, 10, 41.8, 43.6), costes_pb: 14.1 },
+      { marco: "1h", ...tally(23, 13, 99.5, 43.5), costes_pb: 11.7 },
+    ],
+    texto: "Ganan de verdad: Pullback trend · v1. Pierden de verdad: Momentum · v1.",
   };
 }
 

@@ -123,3 +123,41 @@ export interface ValidationRequest {
 }
 
 export type ExportKind = "diario" | "operaciones" | "estadisticas";
+
+// --- panel semanal por estrategia (product_api/panel_estrategias.py) ---
+
+export interface PanelTally {
+  operaciones: number;
+  ganadoras: number;
+  bruto: number | null;
+  costes: number | null;
+  neto: number | null;
+  costes_pb: number | null;
+}
+
+export type StrategyState = "base" | "aprobada" | "plazo_veto" | "vetada" | "banquillo" | "no_vota";
+export type StrategyVerdict = "gana" | "pierde" | "sin_ventaja_clara" | "pocos_datos";
+
+export interface PanelStrategy {
+  id: string;
+  vota: boolean;
+  estado: StrategyState;
+  motivo_banquillo: string | null;
+  validacion: { marco: string; aprobada: boolean; fecha: string; motivo: string }[];
+  semana: PanelTally;
+  total: PanelTally & { r_medio: number | null; t: number | null };
+  semanas: { hasta: string; neto: number | null }[];
+  veredicto: StrategyVerdict;
+}
+
+export interface WeeklyPanel {
+  desde: string;
+  hasta: string;
+  minimo_operaciones: number;
+  semana: PanelTally;
+  total: PanelTally;
+  estrategias: PanelStrategy[];
+  sin_atribuir: PanelTally | null;
+  por_marco: (PanelTally & { marco: string })[];
+  texto: string;
+}

@@ -49,8 +49,11 @@ Builder = Callable[[BarReader, Sequence[Instrument]], BaseStrategy]
 
 DEFAULT_PATH = Path("engine_state/strategies_approved.json")
 DEFAULT_VETO_HOURS = 24.0
+RESULTS_NAME = "validation_results.json"  # último resultado de cada estrategia, pase o no (lo enseña la app)
 
 CORE_IDS = ("trend_v1", "mean_reversion_v1", "momentum_v1")
+# Con velas diarias siempre votan FLAT: solo se pueden validar (y aprobar) con ``--marco 1h`` (decisión #52).
+INTRADAY_ONLY_IDS = ("opening_range_v1",)
 
 BUILDERS: Mapping[str, Builder] = {
     "trend_v2": lambda r, u: TrendV2Strategy(),
@@ -135,6 +138,39 @@ def record_validation(path: Path, results: Mapping[str, tuple[bool, str]], now: 
             notices.append(f"Estrategia {sid} retirada: ya no pasa la validación ({reason}).")
     _write(path, current)
     return notices
+
+
+def validation_results_path(approvals_path: Path) -> Path:
+    """Archivo con el último resultado de cada estrategia (pase o no), junto al de aprobaciones."""
+    return approvals_path.with_name(RESULTS_NAME)
+
+
+def record_validation_results(
+    path: Path, results: Mapping[str, tuple[bool, str]], now: datetime, *, timeframe: str
+) -> None:
+    """Guarda el último resultado de CADA estrategia en ``timeframe`` (``1d``, ``1h``), también las que no pasan.
+
+    Es solo para enseñarlo (panel semanal de la app): quién vota lo sigue decidiendo ``strategies_approved.json``.
+    """
+    current = read_validation_results(path)
+    for sid, (passed, reason) in results.items():
+        current.setdefault(sid, {})[timeframe] = {"at": now.isoformat(), "passed": passed, "reason": reason}
+    _write(path, current)
+
+
+def read_validation_results(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """``{estrategia: {marco: {at, passed, reason}}}``. Archivo ausente o roto → vacío (solo informa)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            str(sid): {
+                str(f): {"at": str(v["at"]), "passed": bool(v["passed"]), "reason": str(v["reason"])}
+                for f, v in frames.items()
+            }
+            for sid, frames in data.items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def veto(path: Path, strategy_id: str) -> bool:
