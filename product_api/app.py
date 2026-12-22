@@ -69,12 +69,13 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.config import load_config
 from core.contracts import Direction, Instrument
-from core.paths import project_root
+from core.paths import REPO_DIR, project_root
 from data.config import load_data_config
 from data.store import StorageBackend
 from engine.control import CommandInbox, read_status
@@ -159,7 +160,6 @@ class ApiSettings:
         team = equipo.merge_users(
             equipo.parse_team_users(env.get("TEAM_USERS")), equipo.users_from_config(_team_config(), env)
         )
-        web = root / "app" / "dist"
         return cls(
             state_dir=state,
             journal_path=journal,
@@ -168,9 +168,20 @@ class ApiSettings:
             team_dir=project_root() / "equipo",
             runs_dir=root / "runs",
             reports_dir=root / "reports",
-            web_dir=web if (web / "index.html").exists() else None,
+            web_dir=find_web_dir(root),
             ntfy=notificaciones.NtfyConfig.from_env(env),
         )
+
+
+def find_web_dir(root: Path, bundle: Path = REPO_DIR) -> Path | None:
+    """La app compilada (``app/dist``): la de la carpeta de datos o, en la app instalada, la que va dentro del servidor.
+
+    Es lo que abre el móvil por Tailscale (``http://100.x.y.z:8765``)."""
+    for base in (root, bundle):
+        web = base / "app" / "dist"
+        if (web / "index.html").exists():
+            return web
+    return None
 
 
 def _env_with_keychain(root: Path = ROOT) -> dict[str, str]:
@@ -948,9 +959,20 @@ def create_app(
 
     # La app compilada, en la raíz (después de las rutas de la API para no taparlas).
     if settings.web_dir is not None and (settings.web_dir / "index.html").exists():
-        app.mount("/", StaticFiles(directory=settings.web_dir, html=True), name="app")
+        app.mount("/", _WebApp(directory=settings.web_dir, html=True), name="app")
 
     return app
+
+
+class _WebApp(StaticFiles):
+    """La app en el navegador. ``index.html`` se comprueba siempre: si no, el icono del móvil abriría una versión vieja
+    tras actualizar (sus archivos ya no existen y saldría en blanco)."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        if "/assets/" not in str(getattr(response, "path", "")).replace("\\", "/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def _pending_commands(path: Path) -> int:

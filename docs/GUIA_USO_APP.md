@@ -50,6 +50,17 @@ Si alguna vez tienes que volver a entrar: pantalla de acceso → **«Unirme con 
 
 *Ajustes → Bloqueo con PIN*: pon un PIN. La app se bloqueará al abrirla y tras unos minutos sin uso.
 
+## La app en el iPhone (desde cualquier sitio)
+
+1. En el ordenador del bot: *Ajustes → Este ordenador es el bot → En tu móvil → **Conectar mi móvil***. Sale una
+   dirección (`http://100.x.y.z:8765`) y un código de un solo uso. Si Windows pregunta por el cortafuegos, permítelo.
+2. En el iPhone instala **Tailscale** (App Store), entra con la **misma cuenta** que el ordenador del bot y actívalo.
+3. Abre la dirección en **Safari**, pulsa *Compartir → Añadir a pantalla de inicio* y abre AI Trader **desde el icono**.
+4. Escribe allí el código y un nombre (por ejemplo «iphone»). No hace falta repetirlo.
+
+Funciona con datos móviles mientras el ordenador esté encendido y Tailscale activo en los dos. Nada se abre a internet.
+Si pierdes el móvil: *Equipo → Miembros*, revoca su llave, y quita el aparato en la web de Tailscale.
+
 ## Paso 5 · Avisos en el móvil (opcional)
 
 En *Ajustes → Avisos* verás el **tema** de ntfy. Instala ntfy en el móvil y suscríbete a ese tema: te llegarán

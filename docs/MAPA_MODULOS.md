@@ -60,6 +60,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3) |
 | La app solo enseña datos de demo | `app/src/lib/api.ts`, `app/src/lib/demo*.ts` | `product_api/app.py` |
 | Asistente de primer arranque, claves | `product_api/conexiones.py`, `conexiones_routes.py` | `app/src/views/Asistente.tsx` |
+| La app no abre en el móvil / «Conectar mi móvil» | `product_api/tailscale_app.py` (`TeamListener`), `bot_local_routes.py` (`watch_team_listener`), `app.py` (`find_web_dir`) | `app/src/views/BotLocal.tsx` (`MovilSeccion`), `app/src/components/MobileNav.tsx`, `tests/test_product_api_panel_remoto.py` |
 | Modo equipo, usuarios, notas, Tailscale | `product_api/equipo.py`, `equipo_routes.py` | `app/src/views/Equipo.tsx`, `servidor/GUIA_EQUIPO.md` |
 | App instalada (Tauri) no arranca su servidor | `product_api/sidecar.py`, `app/src-tauri/src/lib.rs` | `core/paths.py` (`AI_TRADER_HOME`), `.github/workflows/app-instaladores.yml` |
 | Config no se carga / clave desconocida | `core/config.py` | `config/<nombre>.example.yaml` y el `params.py`/`settings.py` del módulo |
