@@ -59,7 +59,7 @@ Si alguna vez tienes que volver a entrar: pantalla de acceso → **«Unirme con 
 4. Escribe allí el código y un nombre (por ejemplo «iphone»). No hace falta repetirlo.
 
 Funciona con datos móviles mientras el ordenador esté encendido y Tailscale activo en los dos. Nada se abre a internet.
-Si pierdes el móvil: *Equipo → Miembros*, revoca su llave, y quita el aparato en la web de Tailscale.
+Si pierdes el móvil: *Ajustes → Llaves del equipo*, revoca la suya, y quita el aparato en la web de Tailscale.
 
 ## Paso 5 · Avisos en el móvil (opcional)
 
