@@ -9,6 +9,8 @@ export interface Position {
   avg_price: number;
   last_price: number;
   stop: number | null;
+  /** «fixed» o «trailing» (sigue al precio y nunca va hacia atrás). Ausente en motores anteriores a la 0.3.25. */
+  stop_kind?: "fixed" | "trailing" | null;
 }
 
 export interface PendingOrder {

@@ -75,9 +75,9 @@ function buildCurve(now: number): CurvePoint[] {
 }
 
 const POSITIONS: Position[] = [
-  { symbol: "SPY", asset_class: "etf", quantity: 6, avg_price: 571.2, last_price: 584.9, stop: 552.4 },
-  { symbol: "QQQ", asset_class: "etf", quantity: 3, avg_price: 498.6, last_price: 492.1, stop: 476.0 },
-  { symbol: "BTC", asset_class: "crypto", quantity: 0.012, avg_price: 93_400, last_price: 97_850, stop: 88_200 },
+  { symbol: "SPY", asset_class: "etf", quantity: 6, avg_price: 571.2, last_price: 584.9, stop: 565.1, stop_kind: "trailing" },
+  { symbol: "QQQ", asset_class: "etf", quantity: -3, avg_price: 498.6, last_price: 492.1, stop: 510.9, stop_kind: "trailing" },
+  { symbol: "BTC", asset_class: "crypto", quantity: 0.012, avg_price: 93_400, last_price: 97_850, stop: 88_200, stop_kind: "fixed" },
 ];
 
 const STRATEGIES: Strategy[] = [
