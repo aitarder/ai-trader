@@ -100,6 +100,7 @@ class IbAsyncClient:
         except Exception as exc:
             raise BrokerConnectionError(f"no se pudo conectar a {host}:{port}: {exc}") from exc
         self._ib.reqMarketDataType(_DELAYED_FROZEN)
+        self._streams.clear()  # las líneas de la conexión anterior ya no existen: hay que volver a abrirlas
 
     def disconnect(self) -> None:
         self._ib.disconnect()

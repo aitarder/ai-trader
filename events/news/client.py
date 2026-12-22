@@ -130,7 +130,9 @@ class IbkrNewsClient:
       los límites de IBKR: con 100 símbolos, 10 por pasada y una pasada cada 5 min, cada símbolo se mira cada ~50 min.
     - Solo usa los proveedores de ``providers`` que la cuenta ve de verdad (se pregunta una vez). Si no ve ninguno,
       devuelve ``[]`` y vuelve a preguntar en la siguiente pasada.
-    - Un símbolo que falla se salta; si fallan todos, la excepción sube (quien llama lo apunta y sigue).
+    - Un símbolo que falla se salta; si fallan todos, la excepción sube (quien llama lo apunta y sigue). Si IBKR no
+      contesta (tiempo agotado o conexión caída) la pasada se corta ahí. Si la api dice que no está conectada
+      (``ready()``, opcional), no se pide nada.
     - Point-in-time: ``published_at`` es la hora de IBKR; la que cuenta es ``received_at``, que pone el almacén.
       El histórico de IBKR es corto (una caché de titulares recientes): no sirve para backtest, hay que grabar en vivo.
     """
@@ -172,6 +174,9 @@ class IbkrNewsClient:
     def fetch(self, *, since: datetime) -> list[NewsItem]:
         if not self._symbols:
             return []
+        ready = getattr(self._api, "ready", None)
+        if callable(ready) and not ready():
+            return []  # sin conexión no es un fallo de las noticias: se mira en la siguiente pasada
         if not self._codes:
             available = set(self._api.providers())
             self._codes = tuple(c for c in self._wanted if c in available)
@@ -180,12 +185,18 @@ class IbkrNewsClient:
         by_id: dict[str, NewsItem] = {}
         batch = self._batch()
         failures: list[str] = []
+        answered = False
+        silent = 0  # símbolos seguidos sin respuesta
         for symbol in batch:
             try:
                 rows = self._api.headlines(symbol, self._codes, self._count)
             except Exception as exc:  # noqa: BLE001 - un símbolo que falla no tapa a los demás
                 failures.append(f"{symbol}: {type(exc).__name__}: {exc}")
+                silent = silent + 1 if isinstance(exc, TimeoutError | ConnectionError) else 0
+                if silent >= 2:
+                    break  # IBKR no contesta: seguir serían 10 s de espera por símbolo con el motor parado
                 continue
+            answered, silent = True, 0
             for row in rows:
                 if row.time < since:
                     continue
@@ -206,6 +217,6 @@ class IbkrNewsClient:
                     summary=f"[{row.provider}] {meta}".strip() if meta else f"[{row.provider}]",
                     symbols=(symbol,),
                 )
-        if failures and len(failures) == len(batch):
+        if failures and not answered:
             raise RuntimeError("IBKR no dio noticias de ningún símbolo: " + "; ".join(failures[:3]))
         return list(by_id.values())
