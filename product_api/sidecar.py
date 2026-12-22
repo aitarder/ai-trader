@@ -162,7 +162,7 @@ def _default_serve(port: int) -> None:
     app.state.notifier.start()  # avisos al móvil (ntfy): el bucle no hace nada mientras no haya tema
     try:
         hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
-        start_team_panel(app, hub, port)
+        hub.watch_team_listener(lambda: start_team_panel(app, hub, port))  # compañeros y móvil, por Tailscale
     except Exception as exc:  # el bot no debe impedir que abra la app
         print(f"Bot local: {exc}", flush=True)
     try:

@@ -21,6 +21,7 @@ import { Chat } from "./views/Chat";
 import { Diario } from "./views/Diario";
 import { ConfigBot } from "./views/ConfigBot";
 import { Equipo } from "./views/Equipo";
+import { MobileNav } from "./components/MobileNav";
 import { TrayBridge } from "./components/TrayBridge";
 import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
@@ -123,10 +124,12 @@ export function App() {
     // Solo si falta lo imprescindible (dónde va el bot o IBKR). La clave de Claude es opcional: se pone en Ajustes
     // y no debe reabrir el asistente entero tras cada actualización.
     const faltaBase = conexiones.data?.faltan.some((f) => f !== "ia") ?? false;
-    if (conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
+    // Desde el móvil o el ordenador de un compañero no se abre solo: es la configuración del ordenador del bot.
+    const aquiMismo = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(settings.apiUrl);
+    if (aquiMismo && conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
       setAsistente(true);
     }
-  }, [conexiones.data]);
+  }, [conexiones.data, settings.apiUrl]);
 
   // S27: bloqueo con PIN (solo si el servidor tiene un PIN guardado; sin él, la app va como siempre)
   const pin = useResource<PinStatus>("/seguridad/pin", 60_000);
@@ -185,6 +188,16 @@ export function App() {
         </div>
       </aside>
 
+      <MobileNav
+        items={SECTIONS}
+        current={section}
+        onSelect={(id) => setSection(id as Section)}
+        openPositions={openPositions}
+        status={
+          <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
+            hasMotor={motor !== null} errorKind={status.error?.kind ?? null} />
+        }
+      />
       <TrayBridge goTo={(s) => setSection(s as Section)} />
       <main className="main">
         <header className="topbar">

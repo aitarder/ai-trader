@@ -9,6 +9,7 @@ configuración) solo se acepta desde este mismo ordenador (127.0.0.1): un compa�
 from __future__ import annotations
 
 import contextlib
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ class BotLocalHub:
         self._tailscale = tailscale
         self.tailscale_installer = tailscale_installer or tailscale_app.tailscale_installer(home)
         self.port = 8765
+        self._panel_wake = threading.Event()
+        self._panel_stop = threading.Event()
 
     def tailscale(self) -> dict[str, Any]:
         return self._tailscale(
@@ -84,7 +87,36 @@ class BotLocalHub:
             return False
         return self.listener.start(app, ip=ip, port=port, allowed=allowed, why_not=why_not)
 
+    def watch_team_listener(self, start: Callable[[], None], every: float = 30.0) -> threading.Thread:
+        """Mantiene el panel del equipo y del móvil según ``panel_equipo``: lo abre, lo reintenta y lo cierra.
+
+        Tras reiniciar el ordenador, la app suele arrancar antes que Tailscale: con un solo intento, el móvil se quedaba
+        sin acceso hasta volver a abrir la app. También aplica al momento el interruptor de Ajustes."""
+
+        def loop() -> None:
+            while not self._panel_stop.is_set():
+                self._panel_wake.clear()
+                try:
+                    if not self.service.config.panel_equipo:
+                        if self.listener.address is not None:
+                            self.listener.stop()
+                    elif not self.listener.listening:
+                        start()
+                except Exception as exc:  # el panel del móvil nunca debe afectar al bot
+                    self.listener.problem = f"No se ha podido abrir el panel a tu red: {exc}"
+                self._panel_wake.wait(every)
+
+        thread = threading.Thread(target=loop, name="vigilar-panel-equipo", daemon=True)
+        thread.start()
+        return thread
+
+    def apply_panel(self) -> None:
+        """Que el cambio de ``panel_equipo`` se note ya, sin esperar a la siguiente vuelta."""
+        self._panel_wake.set()
+
     def shutdown(self) -> None:
+        self._panel_stop.set()
+        self._panel_wake.set()
         self.listener.stop()
         self.gateway.supervisor.stop(timeout=10)
         self.service.shutdown()
@@ -145,6 +177,7 @@ def add_routes(
             data = hub.service.set_config(patch)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        hub.apply_panel()
         note(request, "bot_local_config", patch)
         return {"config": data}
 
