@@ -175,6 +175,7 @@ class NewsRecorder:
         self._journal = journal
         self._mode = mode
         self._last: datetime | None = None
+        self._failing: set[str] = set()  # proveedores que fallaron en su última pasada (ya apuntados en el diario)
         self.recorded = 0
         self.errors: list[str] = []
 
@@ -185,18 +186,24 @@ class NewsRecorder:
         self._last = now
         new = 0
         for client in self._clients:
+            provider = str(getattr(client, "provider", type(client).__name__))
             try:
                 new += record_news(client, self._store, now=now)
             except Exception as exc:  # noqa: BLE001 - un proveedor caído no para el motor
-                self._fail(now, f"{getattr(client, 'provider', type(client).__name__)}: {type(exc).__name__}: {exc}")
+                self._fail(now, provider, f"{provider}: {type(exc).__name__}: {exc}")
+            else:
+                self._failing.discard(provider)
         self.recorded += new
         return new
 
-    def _fail(self, now: datetime, text: str) -> None:
-        first = not self.errors or self.errors[-1] != text
+    def _fail(self, now: datetime, provider: str, text: str) -> None:
+        # Una nota por racha de fallos, no por texto: el error de IBKR nombra los símbolos de cada pasada y, con el
+        # Gateway caído, cada 5 min salía una nota distinta (y un aviso «error» al móvil).
+        first = provider not in self._failing
+        self._failing.add(provider)
         self.errors.append(text)
         del self.errors[:-20]
-        if first and self._journal is not None:  # un mismo error seguido se apunta una vez
+        if first and self._journal is not None:
             self._journal.record_note(Note(now, f"noticias: {text}"), self._mode)
 
 
@@ -210,6 +217,11 @@ class ClientNewsApi:
     @staticmethod
     def supported(client: Any) -> bool:
         return all(hasattr(client, name) for name in ("news_providers", "historical_news"))
+
+    def ready(self) -> bool:
+        """¿Hay conexión? El motor solo conecta al dar un paso: tras el reinicio del Gateway no hay hasta la sesión."""
+        connected = getattr(self._client, "is_connected", None)
+        return bool(connected()) if callable(connected) else True
 
     def providers(self) -> Sequence[str]:
         return [str(code) for code in self._client.news_providers()]

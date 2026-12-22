@@ -198,3 +198,38 @@ def test_cached_dates_once_per_day_and_failures_are_neutral() -> None:
     assert cache.release_dates("AAA", now + timedelta(days=1)) == [date(2026, 12, 22), date(2027, 3, 1)]
     assert cache.release_dates("BAD", now) == []
     assert cache.release_dates("BAD", now) == [] and calls.count("BAD") == 1
+
+
+def test_adelantar_fechas_de_resultados_no_repite_y_reintenta_los_fallos() -> None:
+    calls: list[str] = []
+    down = {"BAD"}
+
+    def fetch(symbol: str) -> list[date]:
+        calls.append(symbol)
+        if symbol in down:
+            raise OSError("sin red")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch)
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=UTC)
+    assert cache.warm(["AAA", "BAD"], now) == 1
+    assert cache.release_dates("AAA", now) == [date(2026, 12, 23)] and calls.count("AAA") == 1  # ya estaba pedida
+    assert cache.warm(["AAA", "BAD"], now + timedelta(minutes=5)) == 0 and calls.count("BAD") == 1  # aún no toca
+    down.clear()
+    assert cache.warm(["AAA", "BAD"], now + timedelta(minutes=31)) == 1  # solo lo que faltaba
+    assert calls.count("AAA") == 1 and cache.release_dates("BAD", now) == [date(2026, 12, 23)]
+
+
+def test_adelanto_fallido_no_gasta_la_consulta_del_dia() -> None:
+    down = [True]
+
+    def fetch(symbol: str) -> list[date]:
+        if down[0]:
+            raise OSError("sin red")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch)
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=UTC)
+    assert cache.warm(["AAA"], now) == 0
+    down[0] = False
+    assert cache.release_dates("AAA", now + timedelta(hours=5)) == [date(2026, 12, 23)]

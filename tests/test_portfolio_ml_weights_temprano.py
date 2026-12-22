@@ -162,3 +162,18 @@ def test_auto_retrain_del_motor(tmp_path: Path) -> None:
     broken.write_text("no es json\ntampoco\n", encoding="utf-8")
     failed = auto_retrain(broken, reader, now, c)  # nunca lanza: el motor sigue
     assert failed is not None and "reentreno fallido" in failed
+
+
+def test_ultima_vela_corta_de_la_sesion_no_deja_entrar_en_una_vela_ya_empezada() -> None:
+    """La última vela de 1 h de la bolsa de EE. UU. dura 30 min: no puede fijar la duración de las demás."""
+    day = T0.replace(hour=14, minute=30)
+    bars: list[Bar] = []
+    for d in range(3):
+        opens = day + timedelta(days=d)
+        ends = [opens + (i + 1) * HOUR for i in range(6)] + [opens + 6.5 * HOUR]
+        for i, ts in enumerate(ends):
+            first = d == 1 and i == 1  # la vela en curso al decidir abrió a 96; todo lo demás está a 100
+            bars.append(Bar(SPY, ts, ts, 96.0 if first else 100.0, 100.0, 96.0 if first else 100.0, 100.0, 1000.0))
+    decided = day + timedelta(days=1) + HOUR + timedelta(minutes=20)  # 20 min después de abrir la 2.ª vela
+    out = shadow_samples([blocked(decided, ["good"])], [], FakeReader(bars), shadow_cfg(), day + timedelta(days=5))
+    assert len(out) == 1 and out[0].net_pnl == 0.0

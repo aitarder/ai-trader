@@ -45,6 +45,7 @@ MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se mand
 WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
 DEFAULT_NAME = "Jordan Belfort"
 DAILY_REPORT_PREFIX = "informe diario: "  # = engine.daily_report.NOTE_PREFIX (la API no importa el motor)
+QUIET_NOTES = ("descarte del director: ", "noticias: ")  # notas del motor que nunca son un aviso para el móvil
 REPORT_KEY = "informe:"  # el resumen del día va siempre suelto (nunca dentro de «avisos acumulados»)
 REPORT_MAX_CHARS = 3500  # ntfy admite 4 KB por aviso
 RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
@@ -148,8 +149,8 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
                 headline, _, phone = text.removeprefix(DAILY_REPORT_PREFIX).partition("\n")
                 body = (phone.strip() or headline)[:REPORT_MAX_CHARS]
                 out.append(Message(f"{REPORT_KEY}{at}", "Resumen del día", body, "default", "bar_chart"))
-            elif text.startswith("descarte del director: "):
-                continue  # descartes normales: van al informe diario, no al móvil uno a uno
+            elif text.startswith(QUIET_NOTES):
+                continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
             elif any(word in text.lower() for word in ERROR_WORDS):
                 out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning"))
     return out
