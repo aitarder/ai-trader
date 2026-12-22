@@ -18,7 +18,7 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -36,6 +36,10 @@ from scanner.model import (
 )
 
 NY = ZoneInfo("America/New_York")
+# Horas de Nueva York en las que se rota: con media hora de sesión ya hay volumen que comparar, y en la última hora un
+# valor nuevo apenas tendría tiempo de operar.
+ROTATION_FROM = time(10, 0)
+ROTATION_UNTIL = time(15, 0)
 
 
 class SymbolSource(Protocol):
@@ -217,12 +221,20 @@ class DailyScanner:
         *,
         spread_source: SpreadSource | None = None,
         held_symbols: Callable[[], set[str]] | None = None,
+        rotation_candidates: CandidateSource | None = None,
     ) -> None:
         self._config = config
         self._symbol_sources = list(symbol_sources)
         self._candidates = candidates
         self._spread = spread_source
         self._held = held_symbols or (lambda: set())
+        # Con los datos del día anterior la puntuación no cambia en toda la sesión: rotar necesita los de hoy.
+        self._rotation_candidates = rotation_candidates or candidates
+
+    @property
+    def rotates(self) -> bool:
+        """¿Puede cambiar la lista durante el día? (``scanner.rotation.enabled``)."""
+        return self._config.rotation_enabled
 
     # --- API pública (ScannerSource)
     def today(self, now: datetime) -> list[ScannerPick]:
@@ -270,6 +282,9 @@ class DailyScanner:
     # --- rotación
     def _rotation_due(self, state: Mapping[str, Any], now: datetime) -> bool:
         last = datetime.fromisoformat(str(state.get("last_rotation_at") or state["as_of"]))
+        local = now.astimezone(NY)
+        if local.weekday() >= 5 or not ROTATION_FROM <= local.time() <= ROTATION_UNTIL:
+            return False
         return now - last >= timedelta(hours=self._config.rotation_every_hours)
 
     def _rotate(
@@ -277,8 +292,12 @@ class DailyScanner:
     ) -> list[ScannerPick]:
         """Cambia como mucho ``rotation_max_swaps`` activos flojos por otros que ahora puntúan claramente más."""
         cfg = self._config
+        # Se apunta el intento antes de empezar: si falla o se cuelga, no se repite en cada paso del motor.
+        self._mark_attempt(state, now)
         instruments, label = self._gather()
-        result = run_scan(instruments, self._candidates, cfg, now, spread_source=self._spread, label=label)
+        result = run_scan(instruments, self._rotation_candidates, cfg, now, spread_source=self._spread, label=label)
+        if result.with_data * 2 < result.reviewed:  # descarga a medias: lo que falta parecería flojo y saldría
+            raise DataSourceUnavailableError(f"rotación con datos de solo {result.with_data} de {result.reviewed}")
         fresh = {p.instrument.symbol: p for p in result.all_scored}
         held = self._held()
         # puntuación actual de lo que ya está en la lista (si ya no puntúa o no es líquido, vale 0)
@@ -321,6 +340,13 @@ class DailyScanner:
         return picks + extra
 
     # --- estado en disco
+    def _mark_attempt(self, state: Mapping[str, Any], now: datetime) -> None:
+        try:
+            marked = {**state, "last_rotation_at": now.astimezone(UTC).isoformat()}
+            _atomic_write(self._config.state_path, json.dumps(marked, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+
     def _load_state(self) -> dict[str, Any] | None:
         path = self._config.state_path
         try:

@@ -185,3 +185,51 @@ def test_pick_json_ida_y_vuelta() -> None:
     p = ScannerPick(Instrument("SPY", AssetClass.ETF, "USD", "ARCA"), 0.7, "motivo", "scan", 2, {"gap": 0.1})
     assert ScannerPick.from_json(p.to_json()) == replace(p, score=0.7, factors={"gap": 0.1})
     assert datetime.now(UTC).tzinfo is not None
+
+
+def test_candidato_intradia_usa_la_sesion_de_hoy_y_medias_cerradas(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    now = NOW + timedelta(hours=4)  # 11:00 en Nueva York
+    rows = _rows(40, now.date())
+    closed = candidate_from_rows(inst("X"), rows, now, cfg)
+    live = candidate_from_rows(inst("X"), rows, now, cfg, intraday=True)
+    assert closed is not None and live is not None
+    assert live.price == rows[-1][4] and live.as_of == now
+    assert live.gap_pct == pytest.approx(rows[-1][1] / rows[-2][4] - 1)
+    assert live.avg_dollar_volume == closed.avg_dollar_volume and live.atr_pct == closed.atr_pct
+    assert live.momentum == pytest.approx(rows[-1][4] / rows[-1 - cfg.momentum_days][4] - 1)
+    assert candidate_from_rows(inst("X"), rows[:-1], now, cfg, intraday=True) is None  # hoy no ha cotizado
+
+
+def _rotating(tmp_path: Path) -> tuple[ScannerConfig, FakeCandidates, FakeCandidates, DailyScanner]:
+    cfg = config(tmp_path, max_picks=2, rotation={"enabled": True, "every_hours": 3, "max_swaps": 1, "margin": 0.1})
+    morning = FakeCandidates([cand("A", momentum=0.2), cand("B", momentum=0.1), cand("N")])
+    today = FakeCandidates([cand("A", momentum=0.2), cand("B"), cand("N", momentum=0.5, volume_ratio=4.0)])
+    source = [("fake", FakeSymbols(["A", "B", "N"]))]
+    return cfg, morning, today, DailyScanner(cfg, source, morning, rotation_candidates=today)
+
+
+def test_la_rotacion_usa_los_datos_de_hoy_y_solo_en_horas_de_bolsa(tmp_path: Path) -> None:
+    _, morning, today, sc = _rotating(tmp_path)
+    assert sc.rotates
+    assert {p.instrument.symbol for p in sc.today(NOW - timedelta(hours=5))} == {"A", "B"}
+    sc.today(NOW)  # han pasado 5 h, pero la bolsa no ha abierto
+    assert today.calls == 0
+    assert {p.instrument.symbol for p in sc.today(NOW + timedelta(hours=4))} == {"A", "N"}
+    assert morning.calls == 1 and today.calls == 1
+
+
+def test_una_rotacion_fallida_deja_la_lista_y_no_se_repite_en_cada_paso(tmp_path: Path) -> None:
+    _, _, today, sc = _rotating(tmp_path)
+    sc.today(NOW)
+    today.fail = True
+    for minutes in (0, 5, 10):
+        assert {p.instrument.symbol for p in sc.today(NOW + timedelta(hours=4, minutes=minutes))} == {"A", "B"}
+    assert today.calls == 1
+
+
+def test_descarga_a_medias_no_rota(tmp_path: Path) -> None:
+    _, _, today, sc = _rotating(tmp_path)
+    sc.today(NOW)
+    today.cands = today.cands[-1:]  # Yahoo solo contesta por N: A y B no son flojos, faltan sus datos
+    assert {p.instrument.symbol for p in sc.today(NOW + timedelta(hours=4))} == {"A", "B"}

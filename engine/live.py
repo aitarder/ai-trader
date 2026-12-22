@@ -1246,7 +1246,10 @@ def main(
                 print("Dinero real apagado: el motor real se detiene.", file=sys.stderr)
                 return 5
             if realtime is not None and client_factory is not None:
-                plan = realtime.assets(now, held_instruments(settings))
+                engine = getattr(session, "engine", None)
+                beat()  # el escáner puede tardar: la descarga cuenta desde aquí
+                plan = realtime.assets(now, held_instruments(settings), busy=bool(engine and engine.pending))
+                beat()
                 if set(plan.instruments) != set(config.universe):
                     try:
                         new_config = _apply_plan(config, plan, journal, now)
@@ -1257,6 +1260,7 @@ def main(
                         config = new_config
                         print(f"{now.isoformat(timespec='minutes')}: universo del día: {len(config.assets)} activos")
                     except (ValueError, OSError) as exc:
+                        routes.set_assets(config.assets)  # las velas vuelven al reparto del universo que sigue
                         print(f"Universo del día no aplicado (sigue el anterior): {exc}", file=sys.stderr)
             if args.bucle:
                 _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)

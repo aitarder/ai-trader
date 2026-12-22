@@ -135,14 +135,19 @@ class IbkrSpreads:
 
 
 def candidate_from_rows(
-    instrument: Instrument, rows: Sequence[DailyRow], now: datetime, config: ScannerConfig
+    instrument: Instrument, rows: Sequence[DailyRow], now: datetime, config: ScannerConfig, *, intraday: bool = False
 ) -> Candidate | None:
     """Métricas del día anterior. Solo entran sesiones cuya fecha (Nueva York) sea anterior a la de ``now``.
 
     Devuelve ``None`` si no hay historia suficiente o hay datos inválidos. ``as_of`` = cierre de la última sesión usada.
+
+    ``intraday`` (rotación): precio, hueco, momentum y volumen salen de la sesión de HOY, todavía a medias, y
+    ``as_of`` es ``now``; las medias (volumen y ATR) siguen siendo de sesiones cerradas. ``None`` si hoy no ha cotizado.
+    El volumen relativo va sin ajustar por la hora: la puntuación solo compara valores entre sí en el mismo momento.
     """
     today = now.astimezone(NY).date()
-    clean = [r for r in rows if r[0] < today and all(math.isfinite(x) for x in r[1:]) and r[4] > 0]
+    valid = [r for r in rows if all(math.isfinite(x) for x in r[1:]) and r[4] > 0]
+    clean = [r for r in valid if r[0] < today]
     clean.sort(key=lambda r: r[0])
     need = max(config.avg_window_days, config.momentum_days) + 2
     if len(clean) < need:
@@ -157,6 +162,20 @@ def candidate_from_rows(
         max(a[2] - a[3], abs(a[2] - p[4]), abs(a[3] - p[4])) for p, a in zip(clean[-21:-1], clean[-20:], strict=False)
     ]
     atr = sum(trs) / len(trs) if trs else 0.0
+    if intraday:
+        current = next((r for r in valid if r[0] == today), None)
+        if current is None or current[5] <= 0:
+            return None
+        return Candidate(
+            instrument=instrument,
+            as_of=now.astimezone(UTC),
+            price=current[4],
+            avg_dollar_volume=avg_dollar,
+            volume_ratio=current[5] / avg_vol,
+            momentum=current[4] / clean[-config.momentum_days][4] - 1.0,
+            atr_pct=atr / last[4],
+            gap_pct=current[1] / last[4] - 1.0,
+        )
     base = clean[-1 - config.momentum_days][4]
     as_of = datetime.combine(last[0], time(16, 0), tzinfo=NY).astimezone(UTC)
     return Candidate(
@@ -172,10 +191,13 @@ def candidate_from_rows(
 
 
 class YahooDailyCandidates:
-    """Velas diarias de Yahoo (``yfinance``, descarga por lotes). Gratis, sin clave."""
+    """Velas diarias de Yahoo (``yfinance``, descarga por lotes). Gratis, sin clave.
 
-    def __init__(self, batch: int = 100) -> None:
+    ``intraday=True`` (rotación): cuenta la sesión de hoy tal como va hasta ahora."""
+
+    def __init__(self, batch: int = 100, *, intraday: bool = False) -> None:
         self._batch = batch
+        self._intraday = intraday
 
     def candidates(self, instruments: Sequence[Instrument], now: datetime, config: ScannerConfig) -> list[Candidate]:
         try:
@@ -213,7 +235,7 @@ class YahooDailyCandidates:
                     ]
                 except (KeyError, ValueError, AttributeError):
                     continue
-                cand = candidate_from_rows(inst, rows, now, config)
+                cand = candidate_from_rows(inst, rows, now, config, intraday=self._intraday)
                 if cand is not None:
                     out.append(cand)
         if not out and instruments:
@@ -234,7 +256,14 @@ def build_scanner(
     sources.append(("lista", ConfigSymbols(cfg)))
     candidates: CandidateSource = YahooDailyCandidates()
     spreads: SpreadSource | None = IbkrSpreads() if (with_spreads and cfg.ibkr_enabled) else None
-    return DailyScanner(cfg, sources, candidates, spread_source=spreads, held_symbols=held_symbols)
+    return DailyScanner(
+        cfg,
+        sources,
+        candidates,
+        spread_source=spreads,
+        held_symbols=held_symbols,
+        rotation_candidates=YahooDailyCandidates(intraday=True),
+    )
 
 
 __all__ = [
