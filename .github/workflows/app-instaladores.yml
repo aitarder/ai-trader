@@ -112,7 +112,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # --- S22: servidor local dentro del instalador de Windows (sin cambios) ---------------------------------
+      # La app web va también dentro del servidor: es lo que abre el móvil por Tailscale.
+      - name: App web (para el móvil)
+        shell: bash
+        run: npm ci && npm run build
+        working-directory: app
+      # --- S22: servidor local dentro del instalador de Windows ---------------------------------
       - name: Servidor de la app (PyInstaller)
         if: matrix.familia == 'windows'
         shell: pwsh
@@ -137,6 +142,7 @@ jobs:
             --paths "$root" `
             --add-data "$root\config\*.example.yaml;config" `
             --add-data "$root\.env.example;." `
+            --add-data "$root\app\dist;app\dist" `
             --add-data "$env:RUNNER_TEMP\manifiesto_integridad.json;." `
             @collect `
             --distpath "$env:RUNNER_TEMP\pyi-dist" --workpath "$env:RUNNER_TEMP\pyi-build" `
@@ -199,6 +205,7 @@ jobs:
             --paths "$root" \
             --add-data "$root/config/*.example.yaml:config" \
             --add-data "$root/.env.example:." \
+            --add-data "$root/app/dist:app/dist" \
             --add-data "$RUNNER_TEMP/manifiesto_integridad.json:." \
             "${collect[@]}" \
             --distpath "$RUNNER_TEMP/pyi-dist" --workpath "$RUNNER_TEMP/pyi-build" \
@@ -238,8 +245,6 @@ jobs:
           if [ "${{ matrix.familia }}" = "windows" ]; then exe="$exe.exe"; fi
           python tools/probar_servidor_empaquetado.py "$exe" --carpeta "$RUNNER_TEMP/datos-prueba-app" --puerto 8766
       # ---------------------------------------------------------------------------------------------------------
-      - run: npm ci
-        working-directory: app
       # Configuración extra del build: servidor dentro (siempre) + artefactos del actualizador (solo con clave y firma).
       - name: Configuración del build (servidor y firma del actualizador)
         id: cfg

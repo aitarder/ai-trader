@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { InstalarBoton, PasosBot } from "../components/PasosBot";
 import { Card, Switch } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, apiRequest, useApiClient, useResource } from "../lib/api";
+import { useSettings } from "../lib/settings";
+import { showCode, type Invite, type TeamJoined, type TeamState } from "../lib/typesEquipo";
 import { abrirEnlace, autoarranqueActivo, enApp, ponerAutoarranque } from "../lib/tauri";
 
 // S39: «Este ordenador es el bot». Motor vigilado por el servidor de la app (arrancar, parar, reiniciar, estado,
@@ -39,6 +41,8 @@ interface Tailscale {
   url_descarga: string;
   pasos: string[];
   ayuda: string | null;
+  panel_equipo: boolean;
+  escuchando_equipo: boolean;
 }
 
 export function BotLocal() {
@@ -109,6 +113,7 @@ export function BotLocal() {
       </section>
       <GatewaySeccion gw={gw.data} run={run} refresh={gw.refresh} />
       <TailscaleSeccion ts={ts.data} refresh={ts.refresh} />
+      <MovilSeccion ts={ts.data} refresh={ts.refresh} />
       {log.data && log.data.lineas.length > 0 ? (
         <pre className="mono" style={{ maxHeight: 220, overflow: "auto", fontSize: 12, marginTop: 12 }}>{log.data.lineas.join("\n")}</pre>
       ) : null}
@@ -236,6 +241,99 @@ function TailscaleSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () =
         {ts.direccion ? <button className="btn" onClick={copiar}>{copiado ? "Copiada" : "Copiar dirección"}</button> : null}
         <button className="btn" onClick={invitar}>Invitar a un compañero (Equipo → Invitar)</button>
       </div>
+    </section>
+  );
+}
+
+const CODIGO_KEY = "ai-trader.codigo-movil";
+
+/**
+ * «En tu móvil»: un botón deja lista la app para el iPhone (crea el acceso si no lo había, abre el panel solo a la red
+ * de Tailscale y da un código de un solo uso) y enseña los pasos con la dirección ya puesta.
+ */
+function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => void }) {
+  const { settings, update } = useSettings();
+  const [codigo, setCodigo] = useState<string | null>(() => sessionStorage.getItem(CODIGO_KEY));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!ts) return null;
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+  const conectar = () =>
+    run(async () => {
+      const equipo = await apiRequest<TeamState>(settings, "/equipo/estado");
+      if (!equipo.hay_equipo) {
+        // Sin usuarios no se abre nada a la red. El primero es este ordenador, que guarda su propio acceso.
+        const yo = await apiRequest<TeamJoined>(settings, "/equipo/crear", {
+          method: "POST",
+          body: { nombre_equipo: "AI Trader", usuario: settings.user.trim().toLowerCase() || "ordenador" },
+        });
+        const actual = { ...settings, token: yo.token, user: yo.usuario };
+        // Al cambiar de acceso la app se vuelve a montar entera: el código se recupera de sessionStorage.
+        try {
+          await activar(actual);
+        } finally {
+          update({ token: yo.token, user: yo.usuario });
+        }
+        return;
+      }
+      await activar(settings);
+    });
+  const activar = async (actual: typeof settings) => {
+    const inv = await apiRequest<Invite>(actual, "/equipo/invitaciones", { method: "POST" });
+    await apiRequest(actual, "/bot-local/config", { method: "PUT", body: { panel_equipo: true } });
+    sessionStorage.setItem(CODIGO_KEY, inv.codigo);
+    setCodigo(inv.codigo);
+  };
+  const apagar = () =>
+    run(async () => {
+      await apiRequest(settings, "/bot-local/config", { method: "PUT", body: { panel_equipo: false } });
+      sessionStorage.removeItem(CODIGO_KEY);
+      setCodigo(null);
+    });
+
+  return (
+    <section style={{ marginTop: 16 }}>
+      <h4 style={{ margin: "0 0 6px" }}>En tu móvil</h4>
+      <p>
+        {ts.escuchando_equipo ? (
+          <><strong>Activado.</strong> <span className="muted">Se abre solo desde tus aparatos de Tailscale, estés donde estés.</span></>
+        ) : ts.panel_equipo ? (
+          <><strong>Activándose…</strong> <span className="muted">Se reintenta solo cada 30 segundos.</span></>
+        ) : (
+          <span className="muted">Usa AI Trader desde el iPhone, también fuera de casa. Nada queda abierto a internet.</span>
+        )}
+      </p>
+      {codigo && ts.direccion ? (
+        <ol style={{ paddingLeft: 20, lineHeight: 1.7 }}>
+          <li>En el iPhone, instala <strong>Tailscale</strong>, entra con la misma cuenta que este ordenador y actívalo.</li>
+          <li>Abre en Safari <code className="mono">{ts.direccion}</code></li>
+          <li>Pulsa Compartir y «Añadir a pantalla de inicio», y abre AI Trader desde ese icono.</li>
+          <li>Escribe el código <strong className="mono">{showCode(codigo)}</strong> y un nombre, por ejemplo «iphone».</li>
+        </ol>
+      ) : null}
+      {codigo ? (
+        <p className="muted">El código vale una vez y caduca en 48 horas. Si Windows pregunta por el cortafuegos, permite el acceso.</p>
+      ) : null}
+      {error ? <p role="alert" style={{ color: "var(--bad-ink)" }}>{error}</p> : null}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="btn primary" disabled={busy || !ts.sesion || settings.demo} onClick={() => void conectar()}>
+          {ts.panel_equipo ? "Conectar otro móvil" : "Conectar mi móvil"}
+        </button>
+        {ts.panel_equipo ? <button className="btn" disabled={busy} onClick={() => void apagar()}>Desactivar</button> : null}
+      </div>
+      {!ts.sesion ? <p className="muted">Primero inicia sesión en Tailscale (arriba).</p> : null}
     </section>
   );
 }

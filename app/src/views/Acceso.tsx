@@ -7,6 +7,12 @@ import type { TeamJoined, TeamState } from "../lib/typesEquipo";
 
 type Tab = "crear" | "unirme" | "token";
 
+/** iPhone o iPad con la página abierta en Safari y no desde el icono de la pantalla de inicio. */
+function enSafariDelMovil(): boolean {
+  const nav = navigator as Navigator & { standalone?: boolean };
+  return /iPhone|iPad|iPod/.test(nav.userAgent) && nav.standalone !== true;
+}
+
 /** Pasa a minúsculas y quita lo que el servidor no admite en un nombre de usuario. */
 function cleanUser(v: string): string {
   return v.trim().toLowerCase();
@@ -34,6 +40,14 @@ export function Acceso({ onDone }: { onDone: () => void }) {
           <BrandMark />
           AI Trader
         </div>
+        {enSafariDelMovil() ? (
+          <Card title="Antes de entrar, ponla en tu pantalla de inicio">
+            <p>
+              En Safari, pulsa <strong>Compartir</strong> y luego <strong>Añadir a pantalla de inicio</strong>. Abre AI Trader
+              desde ese icono y escribe allí el código: solo vale una vez y el icono no comparte la sesión con Safari.
+            </p>
+          </Card>
+        ) : null}
         <Card
           title={state.data?.nombre_equipo ? `Equipo «${state.data.nombre_equipo}»` : "Acceso al equipo"}
           subtitle="Este servidor pide acceso. Entra con un código de invitación o crea el equipo si eres el primero."

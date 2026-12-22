@@ -16,6 +16,7 @@ from events.news.client import IbkrHeadline, IbkrNewsClient, record_news, split_
 from events.news.store import NewsStore
 from execution.ibkr_client import ContractSpec
 from execution.settings import IbkrSettings
+from product_api.notificaciones import messages_from_entries
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
 
@@ -271,3 +272,64 @@ def test_gateway_caido_un_solo_intento_por_pasada_y_no_lanza() -> None:
     assert recorder.tick(NOW) == 0
     assert client.log.count("connect 127.0.0.1:4002 id=7") == 1 and client.asked == []
     assert "Gateway cerrado" in recorder.errors[0]
+
+
+class FlakyClient(FakeIbkrClient):
+    """Conexión del motor que se cae (reinicio diario del Gateway) y no vuelve hasta el primer paso de la sesión."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.connected = True
+        self.error: Exception | None = None
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def historical_news(
+        self, contract: ContractSpec, provider_codes: Sequence[str], count: int
+    ) -> list[tuple[datetime, str, str, str]]:
+        rows = super().historical_news(contract, provider_codes, count)
+        if self.error is not None:
+            raise self.error
+        return rows
+
+
+def _stocks(n: int) -> dict[str, Instrument]:
+    return {f"S{i}": Instrument(f"S{i}", AssetClass.STOCK, "USD") for i in range(n)}
+
+
+def test_sin_conexion_no_pide_ni_apunta_nada_y_sigue_al_volver() -> None:
+    client, journal = FlakyClient(), MemoryJournal()
+    lector = ibkr_news_client(client, _stocks(30))
+    assert lector is not None
+    recorder = NewsRecorder(NewsStore(), [lector], journal=journal, mode="paper")
+    assert recorder.tick(NOW) == 10
+    client.connected = False
+    asked = len(client.asked)
+    for i in range(1, 20):  # toda la mañana sin conexión
+        assert recorder.tick(NOW + i * timedelta(minutes=5)) == 0
+    assert len(client.asked) == asked and journal.notes == [] and recorder.errors == []
+    client.connected = True
+    assert recorder.tick(NOW + timedelta(hours=2)) == 10
+
+
+def test_una_racha_de_fallos_es_una_sola_nota_aunque_cambien_los_simbolos() -> None:
+    client, journal = FlakyClient(), MemoryJournal()
+    lector = ibkr_news_client(client, _stocks(30))
+    assert lector is not None
+    recorder = NewsRecorder(NewsStore(), [lector], journal=journal, mode="paper")
+    client.error = TimeoutError()
+    for i in range(3):
+        recorder.tick(NOW + i * timedelta(minutes=5))
+    assert len(recorder.errors) == 3 and len(journal.notes) == 1
+    assert len(client.asked) == 6  # IBKR no contesta: dos símbolos por pasada, no diez esperas de 10 s
+    client.error = None
+    assert recorder.tick(NOW + timedelta(minutes=15)) == 10
+    client.error = ValueError("raro")
+    recorder.tick(NOW + timedelta(minutes=20))
+    assert len(journal.notes) == 2  # tras recuperarse, un fallo nuevo sí se apunta
+
+
+def test_los_fallos_de_noticias_no_llegan_al_movil() -> None:
+    note = {"tipo": "note", "at": NOW.isoformat(), "mensaje": "noticias: ibkr: ConnectionError: Not connected (error)"}
+    assert messages_from_entries([note]) == []

@@ -65,7 +65,7 @@ _FILTERS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("Volatilidad de la cartera", r"volatilidad de la cartera"),
         ("Racha mala (drawdown)", r"racha mala"),
         ("Tope de exposición", r"exposición (total|por activo)|sin margen de exposición"),
-        ("Efectivo libre", r"efectivo libre"),
+        ("Efectivo libre", r"efectivo libre|poder de compra"),
         ("Cantidad por debajo del mínimo", r"redondeada es 0|mínimo operable"),
         ("Cupo diario de entradas", r"presupuesto diario agotado"),
         ("Beneficio esperado < riesgo exigido", r"veces el riesgo"),

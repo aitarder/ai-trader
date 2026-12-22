@@ -6,7 +6,8 @@ Igual que la app: entrada por tubería y ``--vigilar-entrada``. Comprueba que:
 1. dentro van las librerías del motor (``-m tools.comprobar_empaquetado``);
 2. la API contesta, y las rutas que lanzan programas (Tailscale, IB Gateway…) responden rápido varias veces
    seguidas (en Windows se colgaban con la 0.3.3: la app decía «El motor no responde»);
-3. al cerrar la tubería (la app se cierra) el servidor sale solo y no deja el puerto ocupado.
+3. ``/`` da la app web (la que abre el móvil por Tailscale);
+4. al cerrar la tubería (la app se cierra) el servidor sale solo y no deja el puerto ocupado.
 Sale con 1 y explica el fallo si algo no se cumple.
 """
 
@@ -70,6 +71,10 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 time.sleep(2)
         if not problems:
+            code = _get(port, "", 20)
+            print(f"app web para el móvil: / -> {code}", flush=True)
+            if code != 200:
+                problems.append("dentro no va la app web (app/dist): el móvil no podría abrirla")
             for ronda in range(1, 4):
                 for route in ROUTES:
                     start = time.monotonic()
