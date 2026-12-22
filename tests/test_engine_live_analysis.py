@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from core.config import load_config
-from core.contracts import AssetClass, Bar, Instrument
+from core.contracts import AssetClass, Bar, Direction, Instrument, TradeProposal
 from data.config import load_data_config
 from data.store import BarStore, MemoryBackend
 from engine.journal import MemoryJournal
@@ -204,3 +205,43 @@ def test_kill_switch_bloquea_la_decision_extra(tmp_path: Path) -> None:
     session.analyze(now + timedelta(minutes=3))
     assert len(client.placed) == placed
     assert any("nada que hacer" in n.message for n in journal.notes)
+
+
+def test_tras_una_reconexion_se_vuelven_a_abrir_las_lineas() -> None:
+    class Reconnected(FakeQuoteClient):
+        def read_tick(self, contract: ContractSpec) -> RawTick | None:
+            return super().read_tick(contract) if contract.symbol in self.subscribed else None
+
+    client = Reconnected()
+    feed = IbkrQuoteFeed(client, [SPY, QQQ], max_lines=100)
+    assert set(feed.quotes(T0)) == {SPY, QQQ}
+    client.subscribed.clear()  # la conexión nueva no conoce las líneas de la anterior
+    assert feed.quotes(T0) == {}
+    assert set(feed.quotes(T0)) == {SPY, QQQ}
+
+
+def test_la_decision_extra_respeta_la_pausa_tras_un_stop(tmp_path: Path) -> None:
+    """Un salto de precio justo después de un stop no vuelve a abrir en el mismo sentido (decisión #50)."""
+    journal = MemoryJournal()
+    session, client, bars = make_session(tmp_path, FakeFeed(), journal)
+    engine = session.engine
+    now = bars[-1].available_at + timedelta(minutes=10)
+    session.run_once(now)
+    client.placed.clear()
+    released: list[Instrument] = []
+
+    class Director:
+        def propose(self, instrument: Instrument, *_: object) -> TradeProposal:
+            return TradeProposal(instrument, now, Direction.LONG, 0.6, 0.005, 0.05, (), "prueba")
+
+        def release_entry(self, instrument: Instrument, _now: object) -> None:
+            released.append(instrument)
+
+    engine.config = replace(engine.config, reentry_cooldown_hours=72.0)
+    engine.director = Director()
+    engine._state.stopped_out[SPY] = (now - timedelta(minutes=5), Direction.LONG)
+    assert engine.decide_extra(SPY, now, bars[-1].close, "salto: prueba") is None
+    assert client.placed == [] and released == [SPY]
+    assert any("pausa tras el stop" in n.message for n in journal.notes)
+    engine._state.stopped_out.clear()
+    assert engine.decide_extra(SPY, now, bars[-1].close, "salto: prueba") is not None  # sin stop previo, sí decide

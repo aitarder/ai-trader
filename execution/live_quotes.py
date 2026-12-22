@@ -109,7 +109,10 @@ class IbkrQuoteFeed:
             except Exception as exc:
                 log.debug("lectura de %s fallida: %s", instrument.symbol, exc)
                 continue
-            if tick is None or tick.price is None or not tick.price > 0:
+            if tick is None:  # el cliente ya no tiene la línea (reconexión): se vuelve a abrir en el siguiente ciclo
+                self._subscribed.discard(instrument)
+                continue
+            if tick.price is None or not tick.price > 0:
                 continue
             volume = tick.day_volume if tick.day_volume is not None and tick.day_volume >= 0 else 0.0
             out[instrument] = LiveQuote(instrument, tick.price, volume, now, tick.source)

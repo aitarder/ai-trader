@@ -875,7 +875,6 @@ def _safe_bench(session: LiveSession, journal_path: Path, now: datetime, beat: C
 
 
 def _safe_report(session: LiveSession, now: datetime) -> None:
-    _safe_record_news(session, now)
     report = getattr(session, "report", None)
     if report is None:
         return
@@ -887,8 +886,28 @@ def _safe_report(session: LiveSession, now: datetime) -> None:
         print(f"Error en el informe: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _safe_warm_earnings(session: LiveSession, now: datetime, beat: Callable[[], None]) -> None:
+    """Pide antes de abrir las fechas de resultados del universo del día (``CachedEarningsDates.warm``). El motor las
+    consulta de una en una al decidir: con 99 valores, el primer paso de la sesión se iba en esas descargas."""
+    engine = getattr(session, "engine", None)
+    warm = getattr(getattr(engine, "earnings", None), "warm", None)
+    if engine is None or not callable(warm):
+        return
+    symbols = [i.symbol for i in engine.universe if i.asset_class is AssetClass.STOCK]
+    try:
+        beat()
+        fetched = warm(symbols, now)
+        beat()
+        if fetched:
+            print(f"{now.isoformat(timespec='minutes')}: fechas de resultados listas: {fetched} valores", flush=True)
+    except Exception as exc:  # solo adelanta trabajo: nunca para el motor
+        print(f"Error al adelantar fechas de resultados: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def _safe_record_news(session: LiveSession, now: datetime) -> None:
-    """Graba los titulares de IBKR si toca (``live_pro.ibkr_news``). Nunca para el motor."""
+    """Graba los titulares de IBKR si toca (``live_pro.ibkr_news``). Nunca para el motor.
+
+    Va DESPUÉS del paso: son hasta 10 consultas a IBKR y las decisiones de la vela recién cerrada no deben esperar."""
     recorder = getattr(session, "news_recorder", None)
     if recorder is None:
         return
@@ -1246,6 +1265,8 @@ def main(
                         print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)
                 if real is None:  # banquillo: una vez por semana, con el diario de paper
                     _safe_bench(session, journal_path, now, beat)
+                _safe_warm_earnings(session, now, beat)
+                _safe_record_news(session, now)
                 _wait(session, interval, sleep, beat)
                 continue
             idle_logged = False
@@ -1277,6 +1298,8 @@ def main(
                         f"{len(result.fills)} ejecuciones · {len(result.decisions)} decisiones",
                         flush=True,
                     )
+            if args.bucle:
+                _safe_record_news(session, now)
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0

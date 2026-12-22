@@ -1182,6 +1182,11 @@ class Engine:
         proposal = self.director.propose(instrument, signals, relevant, projected, now)
         if proposal is None:
             return None
+        if self._cooling_down(instrument, proposal, positions.get(instrument), now):
+            # Mismas pausas que en la decisión de cada vela (tras un stop y por sentido, decisión #50): un salto de
+            # precio justo después de un stop no debe volver a abrir lo que se acaba de cerrar.
+            self._release_entry(proposal, now)
+            return None
         scaled = self._calendar_scaled(proposal, positions, now)
         if scaled is None:
             self._release_entry(proposal, now)

@@ -129,6 +129,7 @@ def test_clasifica_los_motivos_por_filtro() -> None:
         "Beneficio esperado < riesgo exigido"
     )
     assert classify("meta-label v3: p(gana tras costes)=0.41") == "Meta-filtro (ML)"
+    assert classify("poder de compra 120.00 (1.5 × equity con margen)") == "Efectivo libre"
     assert classify("algo nuevo") == "Otro"
 
 

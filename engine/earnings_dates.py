@@ -9,7 +9,9 @@ Fuente: Yahoo (``yfinance``), gratis y sin clave, la misma que ya da las velas e
 - ``Ticker.calendar["Earnings Date"]``: la próxima presentación (una fecha o un rango de dos).
 - ``Ticker.get_earnings_dates``: las últimas y próximas presentaciones (puede fallar según la versión de yfinance).
 
-Cada acción se pide como mucho una vez por día de Nueva York y solo cuando el motor va a decidir una entrada en ella.
+Cada acción se pide como mucho una vez por día de Nueva York, cuando el motor va a decidir sobre ella sin posición
+abierta o, mejor, antes de abrir (``CachedEarningsDates.warm``, con los mercados cerrados) para no retrasar el primer
+paso de la sesión.
 Las fechas vistas se guardan en memoria mientras dura el proceso, así que el día siguiente a la presentación se sigue
 sabiendo aunque Yahoo ya muestre la del trimestre que viene. Si Yahoo falla, no hay fecha (lado neutral, se avisa una
 vez en el log): esta regla solo reduce entradas, nunca abre nada.
@@ -22,13 +24,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Sequence
-from datetime import date, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger(__name__)
 
 _NY = ZoneInfo("America/New_York")
+WARM_RETRY = timedelta(minutes=30)  # entre dos intentos de adelantar las fechas del día
 
 Fetcher = Callable[[str], Iterable[date]]
 
@@ -82,6 +86,32 @@ class CachedEarningsDates:
         self._dates: dict[str, set[date]] = {}
         self._fetched_on: dict[str, date] = {}
         self._warned: set[str] = set()
+        self._warmed_at: datetime | None = None
+
+    def warm(self, symbols: Sequence[str], now: datetime, *, workers: int = 4) -> int:
+        """Adelanta la consulta del día de ``symbols``, varios a la vez. Devuelve cuántos se han conseguido.
+
+        Un fallo aquí NO cuenta como consultado: se vuelve a intentar (como mucho cada ``WARM_RETRY``) y, si no,
+        cuando el motor vaya a decidir, como siempre."""
+        today = now.astimezone(_NY).date()
+        missing = [s for s in dict.fromkeys(symbols) if self._fetched_on.get(s.upper()) != today]
+        if not missing or (self._warmed_at is not None and now - self._warmed_at < WARM_RETRY):
+            return 0
+        self._warmed_at = now
+
+        def one(symbol: str) -> tuple[str, set[date]] | None:
+            try:
+                return symbol.upper(), set(self._fetch(symbol))
+            except Exception as exc:  # noqa: BLE001 - se reintenta más tarde
+                log.debug("fechas de resultados de %s sin adelantar: %s", symbol, exc)
+                return None
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="resultados") as pool:
+            done = [found for found in pool.map(one, missing) if found is not None]
+        for key, dates in done:
+            self._dates.setdefault(key, set()).update(dates)
+            self._fetched_on[key] = today
+        return len(done)
 
     def release_dates(self, symbol: str, now: datetime) -> Sequence[date]:
         today = now.astimezone(_NY).date()
