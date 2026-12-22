@@ -22,6 +22,8 @@ liquidity:
 
 # Rotación durante el día (apagada por defecto): cada X horas se reescanea y se cambian como mucho max_swaps activos
 # flojos por otros que puntúan margin (15 %) más. Nunca pasa de max_picks y nunca suelta una posición abierta.
+# Compara con los datos de la sesión de HOY, solo entre las 10:00 y las 15:00 de Nueva York y sin órdenes en curso. Al
+# cambiar la lista, el motor se reconecta con IBKR (los stops siguen vivos allí).
 rotation:
   enabled: false
   every_hours: 3

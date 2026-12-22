@@ -23,7 +23,7 @@ import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -180,8 +180,13 @@ def plan_lines(
     return LinePlan(tuple(out), used, tuple(left_out), tuple(warnings))
 
 
+ROTATION_ASK_EVERY = timedelta(minutes=30)  # cada cuánto se le pregunta al escáner si toca rotar
+ROTATION_MIN_LEFT = timedelta(hours=1)  # con menos sesión por delante no se cambia la lista
+
+
 class RealtimeUniverse:
-    """Universo del día. Se recalcula al empezar cada sesión de Nueva York o si aparece una posición fuera de él."""
+    """Universo del día. Se recalcula al empezar cada sesión de Nueva York, si aparece una posición fuera de él o, con
+    la rotación del escáner encendida, cuando este cambia su lista durante la sesión."""
 
     def __init__(
         self,
@@ -199,18 +204,30 @@ class RealtimeUniverse:
         self.calendar = calendar or UsMarketCalendar()
         self._day: str | None = None
         self._plan: LinePlan | None = None
+        self._asked_at: datetime | None = None
 
     @property
     def plan(self) -> LinePlan | None:
         return self._plan
 
-    def assets(self, now: datetime, held: Iterable[Instrument]) -> LinePlan:
-        """Plan vigente en ``now``. Pide la lista al escáner solo una vez por sesión (o si hay posiciones nuevas)."""
+    def _may_rotate(self, now: datetime) -> bool:
+        if not getattr(self.scanner, "rotates", False):
+            return False
+        if self._asked_at is not None and now - self._asked_at < ROTATION_ASK_EVERY:
+            return False
+        opens, closes = self.calendar.next_session(now)
+        return opens <= now <= closes - ROTATION_MIN_LEFT
+
+    def assets(self, now: datetime, held: Iterable[Instrument], *, busy: bool = False) -> LinePlan:
+        """Plan vigente en ``now``. Pide la lista al escáner una vez por sesión, si hay posiciones nuevas o si puede
+        haber rotación. ``busy`` (hay órdenes en curso) deja la rotación para el siguiente paso."""
         held_set = frozenset(held)
         day = self.calendar.local_day(now).isoformat()
         current = self._plan
-        if current is not None and self._day == day and held_set <= set(current.instruments):
+        same_day = current is not None and self._day == day and held_set <= set(current.instruments)
+        if current is not None and same_day and (busy or not self._may_rotate(now)):
             return current
+        self._asked_at = now
         picks: Sequence[Pick] = ()
         warnings: list[str] = []
         if self.scanner is not None:
@@ -218,6 +235,8 @@ class RealtimeUniverse:
                 picks = self.scanner.today(now)
             except Exception as exc:  # el escáner no debería lanzar; si lo hace, se opera con el universo fijo
                 warnings.append(f"escáner: {type(exc).__name__}: {exc}; se usa el universo fijo")
+        if current is not None and same_day and not picks:
+            return current  # la rotación falló: sigue la lista que había, no el universo fijo
         plan = plan_lines(
             fixed=self.fixed,
             held=held_set,
@@ -229,6 +248,8 @@ class RealtimeUniverse:
         )
         if warnings:
             plan = LinePlan(plan.assets, plan.lines_used, plan.left_out, plan.warnings + tuple(warnings))
+        if current is not None and same_day and set(plan.instruments) == set(current.instruments):
+            return current  # el escáner no ha cambiado nada: ni se registra ni se reabre la sesión
         self._day, self._plan = day, plan
         self._record(now, plan)
         return plan

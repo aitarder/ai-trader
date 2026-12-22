@@ -41,6 +41,11 @@ class FakeScanner:
         return list(self.picks)
 
 
+@dataclass
+class RotatingScanner(FakeScanner):
+    rotates: bool = True
+
+
 # --- calendario
 
 
@@ -182,7 +187,10 @@ def test_config_realtime_apagada_por_defecto_y_validada() -> None:
         RealtimeConfig.from_dict({"enabled": "si"})
 
 
-def test_bucle_cambia_el_universo_al_empezar_la_sesion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("rotate", [False, True])
+def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotate: bool
+) -> None:
     import engine.live as live
 
     @dataclass
@@ -209,11 +217,12 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion(tmp_path: Path, monkeypat
         built.append(cfg.universe)
         return StubSession(cfg.universe)
 
-    scanner = FakeScanner([FakePick(stock("NVDA"))])
+    scanner = RotatingScanner([FakePick(stock("NVDA"))], rotates=rotate)
     clock_now = [datetime(2026, 3, 9, 14, 0, tzinfo=UTC)]
 
     def sleep(seconds: float) -> None:
         clock_now[0] += timedelta(seconds=seconds)
+        scanner.picks = [FakePick(stock("AMD"))]
 
     cfg = LiveConfig(
         assets=(LiveAsset(SPY, "falsa"),),
@@ -229,14 +238,45 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion(tmp_path: Path, monkeypat
     )
     monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: cfg))
     code = live.main(
-        ["--bucle", "--pasos", "2"],
+        ["--bucle", "--pasos", "12"],
         clock=lambda: clock_now[0],
         sleep=sleep,
         client_factory=object,
         scanner_factory=lambda client: scanner,
     )
     assert code == 0
-    assert built == [(SPY, stock("NVDA"))]  # arranca ya con la lista del día y no reconstruye sin cambios
+    # arranca ya con la lista del día; sin rotación no se reconstruye y con ella, una sola vez
+    assert built == [(SPY, stock("NVDA")), (SPY, stock("AMD"))][: 2 if rotate else 1]
+
+
+def test_la_rotacion_cambia_el_universo_solo_en_sesion_y_sin_ordenes_en_curso(tmp_path: Path) -> None:
+    scanner = RotatingScanner([FakePick(stock("NVDA"))])
+    rt = RealtimeUniverse(RealtimeConfig(enabled=True, record_path=tmp_path / "u.json"), [(SPY, "yahoo:1h")], scanner)
+    before = datetime(2026, 3, 9, 12, tzinfo=UTC)  # 8:00 en Nueva York
+    first = rt.assets(before, [])
+    scanner.picks = [FakePick(stock("AMD"))]
+    assert rt.assets(before + timedelta(hours=1), []) is first and len(scanner.calls) == 1  # aún sin abrir
+    noon = datetime(2026, 3, 9, 16, tzinfo=UTC)
+    assert rt.assets(noon, [], busy=True) is first  # hay una orden en curso: se deja para después
+    changed = rt.assets(noon + timedelta(minutes=5), [])
+    assert changed.instruments == (SPY, stock("AMD"))
+    asked = len(scanner.calls)
+    assert rt.assets(noon + timedelta(minutes=10), []) is changed and len(scanner.calls) == asked  # no en cada paso
+    assert rt.assets(noon + timedelta(minutes=40), []) is changed and len(scanner.calls) == asked + 1  # sin cambios
+    scanner.picks = []
+    assert rt.assets(noon + timedelta(minutes=80), []) is changed  # escáner sin lista: sigue la que había
+    scanner.picks = [FakePick(stock("TSLA"))]
+    assert rt.assets(datetime(2026, 3, 9, 19, 30, tzinfo=UTC), []) is changed  # última media hora: ya no
+
+
+def test_la_rotacion_no_suelta_una_posicion_abierta(tmp_path: Path) -> None:
+    scanner = RotatingScanner([FakePick(stock("NVDA"))])
+    rt = RealtimeUniverse(RealtimeConfig(enabled=True, record_path=tmp_path / "u.json"), [(SPY, "yahoo:1h")], scanner)
+    noon = datetime(2026, 3, 9, 16, tzinfo=UTC)
+    rt.assets(noon, [])
+    scanner.picks = [FakePick(stock("AMD"))]
+    plan = rt.assets(noon + timedelta(hours=1), [stock("NVDA")])
+    assert set(plan.instruments) == {SPY, stock("NVDA"), stock("AMD")}
 
 
 # --- cortos en IBKR
