@@ -81,6 +81,9 @@ class PendingOrder:
     # proyectar. None = desconocida (estado guardado por una versión anterior): se proyecta la orden entera.
     base_quantity: float | None = None
     partial: bool = False  # S38: salida parcial (FLAT de solo una parte): no quita el stop del resto
+    # S38: niveles de salida parcial del plan del director para esta entrada (``PartialState.to_dict``), guardados
+    # con la orden: si el motor se reinicia antes de ver la ejecución, el plan del director (en memoria) ya no está.
+    partials: dict[str, Any] | None = None
 
     def remaining(self, current_quantity: float) -> float:
         """Cantidad aún por ejecutar de una entrada, vista la posición actual (ejecuciones parciales)."""
@@ -214,6 +217,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "costs": p.costs,
         "base_quantity": p.base_quantity,
         "partial": p.partial,
+        "partials": p.partials,
     }
 
 
@@ -229,6 +233,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         costs=float(e.get("costs", 0.0)),
         base_quantity=None if base is None else float(base),
         partial=bool(e.get("partial", False)),
+        partials=e.get("partials") if isinstance(e.get("partials"), dict) else None,
     )
 
 
