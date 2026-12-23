@@ -11,8 +11,8 @@
   no se dice nada; ``t >= 2`` gana, ``t <= -2`` pierde y, entre medias, no hay ventaja clara.
 - **Validación**: último resultado de ``tools.validar_todo`` por marco (``validation_results.json``), aprobación y
   veto (``strategies_approved.json``) y banquillo (``strategy_bench.json``).
-- **Por marco** (15 min, 30 min, 1 h): resultado y comisiones en puntos básicos del dinero movido, con el marco que la
-  config actual da a cada símbolo (el reparto por símbolo es fijo; el diario no guarda el marco).
+- **Por marco** (15 min, 30 min, 1 h): resultado y comisiones en puntos básicos del dinero movido, con el marco que
+  apuntó el motor en el diario (``velas``) o, en operaciones anteriores, el que la config actual da a cada símbolo.
 """
 
 from __future__ import annotations
@@ -99,21 +99,13 @@ class PanelInputs:
 def frame_from_config() -> FrameOf:
     """Marco (``15m``, ``30m``, ``1h``) de cada símbolo según ``config/live``; sin config legible, ninguno."""
     from engine.live import LiveConfig
-    from engine.timeframes import scanner_source_for, source_frame
+    from engine.timeframes import source_frame
 
     try:
         live = LiveConfig.from_config()
     except (OSError, ValueError, KeyError):
         return lambda _instrument: None
-    fixed = {a.instrument.symbol: a.source for a in live.assets}
-
-    def frame(instrument: Instrument) -> str | None:
-        source = fixed.get(instrument.symbol)
-        if source is None:
-            source = scanner_source_for(instrument, live.realtime.scanner_source, live.realtime.scanner_timeframes)
-        return source_frame(source)
-
-    return frame
+    return lambda instrument: source_frame(live.source_of(instrument))
 
 
 def _shares(trade: Trade, decisions: Sequence[Any]) -> tuple[dict[str, float], float | None]:
@@ -207,7 +199,8 @@ def weekly_panel(
         all_time.add(t, 1.0, r)
         if this_week:
             all_week.add(t, 1.0, r)
-        frames.setdefault(inputs.frame_of(t.instrument) or "otro", _Tally()).add(t, 1.0, r)
+        frame = (journal.frame_at(t.instrument, t.opened_at) if journal else None) or inputs.frame_of(t.instrument)
+        frames.setdefault(frame or "otro", _Tally()).add(t, 1.0, r)
         age = (until - closed).days // 7
         for sid, share in (shares or {UNATTRIBUTED: 1.0}).items():
             total.setdefault(sid, _Tally()).add(t, share, r)

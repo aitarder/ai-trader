@@ -49,6 +49,14 @@ def source_frame(spec: str) -> str | None:
     return frame if frame in SESSION_TIMEFRAMES else None
 
 
+def bar_frame(spec: str) -> str | None:
+    """Velas de cualquier fuente, también diaria o cripto (``yahoo`` → ``1d``, ``ccxt:kraken:4h`` → ``4h``)."""
+    kind, _, rest = spec.partition(":")
+    if kind == "ccxt":
+        return rest.partition(":")[2] or "1d"
+    return rest or {"yahoo": "1d", "ibkr": "1h"}[kind] if kind in ("yahoo", "ibkr") else None
+
+
 def parse_timeframes(raw: object) -> tuple[str, ...]:
     """Valida ``realtime.scanner_timeframes``: lista (o texto con comas) de ``15m`` / ``30m`` / ``1h``, sin repetir."""
     if raw is None or raw == "" or raw == []:

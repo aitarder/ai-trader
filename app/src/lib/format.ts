@@ -88,6 +88,10 @@ export const VERDICT: Record<string, string> = { approve: "Aprobada", reduce: "R
 
 export const HORIZON: Record<string, string> = { short: "Horas–días", medium: "Días–semanas", long: "Semanas–meses" };
 
+/** Velas con las que opera el bot un activo: «15m» → «15 min». */
+const FRAME: Record<string, string> = { "15m": "15 min", "30m": "30 min", "1h": "1 hora", "1d": "diario", otro: "Otro" };
+export const frameName = (f: string): string => FRAME[f] ?? f;
+
 /** trend_v1 → "Trend · v1"; nombre legible sin inventar nada. */
 export function strategyName(id: string): string {
   const m = /^(.*)_v(\d+)$/.exec(id);

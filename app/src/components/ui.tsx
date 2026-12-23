@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ApiError } from "../lib/api";
+import { frameName } from "../lib/format";
 import { Icon, type IconName } from "./Icon";
 
 // Piezas comunes de la interfaz. Todo el texto con colores de texto; el color de estado va siempre con icono o
@@ -34,6 +35,16 @@ export function Card({
       ) : null}
       <div className={flush ? "card-body flush" : "card-body"}>{children}</div>
     </section>
+  );
+}
+
+/** Etiqueta «Velas de 15 min» de una operación; no pinta nada si no se sabe. */
+export function VelasPill({ velas }: { velas?: string | null }) {
+  if (!velas) return null;
+  return (
+    <span className="pill" title="Velas con las que el bot analiza este activo" style={{ whiteSpace: "nowrap" }}>
+      {velas === "1d" ? "Velas diarias" : `Velas de ${frameName(velas)}`}
+    </span>
   );
 }
 

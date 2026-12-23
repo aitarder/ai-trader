@@ -42,6 +42,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 
+from product_api.velas import frame_label
+
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
 MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se manda un resumen en vez de cien avisos
 WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
@@ -134,11 +136,13 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
         if kind == "fill":
             qty = float(e.get("quantity") or 0.0)
             side = "Compra" if qty > 0 else "Venta"
+            frame = frame_label(e.get("velas"))
             out.append(
                 Message(
                     f"fill:{at}:{symbol}:{qty}",
                     f"Operación: {side} {symbol}",
-                    f"{_fmt(abs(qty))} a {_fmt(e.get('price'))} · costes {_fmt(e.get('costs'))}",
+                    f"{_fmt(abs(qty))} a {_fmt(e.get('price'))} · costes {_fmt(e.get('costs'))}"
+                    + (f" · velas de {frame}" if frame else ""),
                     tags="moneybag",
                     at=at,
                 )

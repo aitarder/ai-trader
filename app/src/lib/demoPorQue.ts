@@ -13,7 +13,7 @@ function ago(now: number, hours: number): string {
 function events(now: number): Justificacion[] {
   return [
     {
-      at: ago(now, 3), simbolo: "MSFT", tipo: "compra", accion: "stop", resultado: null, a_favor: [], en_contra: [], probabilidad: null,
+      at: ago(now, 3), simbolo: "MSFT", velas: "1h", tipo: "compra", accion: "stop", resultado: null, a_favor: [], en_contra: [], probabilidad: null,
       que: "Recompró 4 acciones de MSFT a 431,29 $.",
       titular: "Saltó el stop en el broker: el precio llegó al límite de protección",
       puntos: [
@@ -24,7 +24,7 @@ function events(now: number): Justificacion[] {
       detalle_tecnico: "stop fixed ejecutado en el broker: +4 a 431.29",
     },
     {
-      at: ago(now, 7), simbolo: "AAPL", tipo: "compra", accion: "abrir largo", probabilidad: 0.62,
+      at: ago(now, 7), simbolo: "AAPL", velas: "1h", tipo: "compra", accion: "abrir largo", probabilidad: 0.62,
       que: "Compró 10 acciones de AAPL a unos 248,10 $ (≈2.481,00 $).",
       titular: "Apuesta a que sube: Tsmom v1, Trend v2, Multi timeframe v1 lo ven al alza",
       puntos: [
@@ -38,7 +38,7 @@ function events(now: number): Justificacion[] {
       detalle_tecnico: "long: votación +0.512 → p=0.701 [tsmom_v1+trend_v2=+0.80×0.62, multi_timeframe_v1=+0.70×1.00]; Monte Carlo medium p=0.620 (media +1.40%, stop 17% de caminos); stop 3.60%",
     },
     {
-      at: ago(now, 26), simbolo: "XOM", tipo: "venta", accion: "cambio de opinión", probabilidad: null,
+      at: ago(now, 26), simbolo: "XOM", velas: "1h", tipo: "venta", accion: "cambio de opinión", probabilidad: null,
       que: "Vendió 13 acciones de XOM a unos 152,40 $.",
       titular: "Las estrategias cambiaron de opinión: ahora votan en contra",
       puntos: ["Para mantener, el bot necesita que la votación no se gire en contra. Ahora votan en contra 2 y siguen a favor 1, así que cierra."],
@@ -46,7 +46,7 @@ function events(now: number): Justificacion[] {
       detalle_tecnico: "cerrar posición larga: la votación se vuelve en contra (puntuación -0.312, umbral de salida -0.25)",
     },
     {
-      at: ago(now, 75), simbolo: "XOM", tipo: "compra", accion: "abrir largo", probabilidad: 0.58,
+      at: ago(now, 75), simbolo: "XOM", velas: "1h", tipo: "compra", accion: "abrir largo", probabilidad: 0.58,
       que: "Compró 13 acciones de XOM a unos 145,80 $ (≈1.895,40 $).",
       titular: "Apuesta a que sube: Tsmom v1, Trend v2 lo ven al alza",
       puntos: [
@@ -59,7 +59,7 @@ function events(now: number): Justificacion[] {
       detalle_tecnico: "long: votación +0.420 → p=0.680 [tsmom_v1+trend_v2=+0.80×0.60]; Monte Carlo medium p=0.580",
     },
     {
-      at: ago(now, 80), simbolo: "NVDA", tipo: "no_entra", accion: "bloqueada", probabilidad: 0.57,
+      at: ago(now, 80), simbolo: "NVDA", velas: "15m", tipo: "no_entra", accion: "bloqueada", probabilidad: 0.57,
       que: "No compró NVDA.",
       titular: "El director quería entrar, pero el control de riesgo lo frenó",
       puntos: [
@@ -75,7 +75,7 @@ function events(now: number): Justificacion[] {
 function holds(now: number): Holdeo[] {
   return [
     {
-      simbolo: "AAPL", lado: "largo", cantidad: 10, precio_medio: 248.1, precio_actual: 251.3, stop: 239.17, cambio: 0.0129,
+      simbolo: "AAPL", velas: "1h", lado: "largo", cantidad: 10, precio_medio: 248.1, precio_actual: 251.3, stop: 239.17, cambio: 0.0129,
       titular: "Mantiene AAPL: la apuesta al alza sigue en pie",
       que: "Tiene 10 acciones de AAPL a 248,10 $ de media. Ahora 251,30 $: va +1,29 % (+32,00 $ sin contar costes).",
       puntos: ["Entró el " + new Date(now - 7 * 3_600_000).toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit" }) + " a que sube porque Tsmom v1, Trend v2, Multi timeframe v1 lo veían al alza (probabilidad 62 %)."],

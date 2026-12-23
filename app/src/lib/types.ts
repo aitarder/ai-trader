@@ -11,6 +11,8 @@ export interface Position {
   stop: number | null;
   /** «fixed» o «trailing» (sigue al precio y nunca va hacia atrás). Ausente en motores anteriores a la 0.3.25. */
   stop_kind?: "fixed" | "trailing" | null;
+  /** Velas con las que opera el activo: «15m», «30m», «1h», «1d». Ausente en motores anteriores. */
+  velas?: string | null;
 }
 
 export interface PendingOrder {
@@ -75,6 +77,8 @@ export interface SignalRecord {
 
 export interface DecisionEntry {
   tipo: "decision";
+  /** Velas con las que se hizo: «15m», «30m», «1h», «1d». Ausente en servidores anteriores. */
+  velas?: string | null;
   at: string;
   simbolo: string;
   decided_at: string;
@@ -101,6 +105,8 @@ export interface DecisionEntry {
 
 export interface FillEntry {
   tipo: "fill";
+  /** Velas con las que se hizo: «15m», «30m», «1h», «1d». Ausente en servidores anteriores. */
+  velas?: string | null;
   at: string;
   simbolo: string;
   instrument: Instrument;
@@ -196,6 +202,8 @@ export interface StrategyStats {
 }
 
 export interface ClosedTrade {
+  /** Velas con las que se hizo: «15m», «30m», «1h», «1d». Ausente en servidores anteriores. */
+  velas?: string | null;
   simbolo: string;
   direccion: string;
   abierta: string;

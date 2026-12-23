@@ -3,7 +3,7 @@ import { Icon } from "../components/Icon";
 import { ExportButton } from "../components/ExportButton";
 import { NoteButton } from "../components/Nota";
 import { useNoteCounts } from "../lib/equipo";
-import { Card, Empty, ErrorState, Segmented } from "../components/ui";
+import { Card, Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource } from "../lib/api";
 import { DIRECTION, HORIZON, VERDICT, dateTime, money, num, pct, strategyName } from "../lib/format";
 import type { DecisionEntry, Journal, JournalEntry, Strategy } from "../lib/types";
@@ -197,7 +197,10 @@ export function Diario() {
                       <span>
                         <span className={`pill ${s.tone}`}>{s.kind}</span>
                       </span>
-                      <span className="entry-title">{s.title}</span>
+                      <span className="entry-title">
+                        {s.title}{" "}
+                        {e.tipo === "fill" || e.tipo === "decision" ? <VelasPill velas={e.velas} /> : null}
+                      </span>
                       <span className="muted">
                         {e.tipo === "fill" ? `costes ${money(e.costs)}` : null}
                         {e.tipo === "decision" ? (

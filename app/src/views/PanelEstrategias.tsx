@@ -3,7 +3,7 @@ import { BarChart } from "../components/BarChart";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
-import { dateLong, dateShort, money, num, signedMoney, strategyName } from "../lib/format";
+import { dateLong, dateShort, frameName, money, num, signedMoney, strategyName } from "../lib/format";
 import type { PanelStrategy, PanelTally, StrategyState, StrategyVerdict, WeeklyPanel } from "../lib/typesFuncional";
 
 // Panel semanal: cuánto gana cada estrategia de verdad en paper, neto de costes, y cómo va su validación.
@@ -24,9 +24,6 @@ const VERDICT: Record<StrategyVerdict, { text: string; tone: string }> = {
   sin_ventaja_clara: { text: "Sin ventaja clara", tone: "warn" },
   pocos_datos: { text: "Pocos datos", tone: "" },
 };
-
-const FRAME: Record<string, string> = { "15m": "15 min", "30m": "30 min", "1h": "1 hora", "1d": "diario", otro: "Otro" };
-const frameName = (f: string) => FRAME[f] ?? f;
 
 function Net({ tally }: { tally: PanelTally }) {
   if (tally.operaciones === 0) return <span className="muted">—</span>;

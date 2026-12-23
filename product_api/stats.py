@@ -23,6 +23,7 @@ from typing import Any
 
 from core.contracts import DecisionRecord, Direction, Fill, RiskDecision
 from engine.journal import EquityPoint
+from product_api.velas import FrameAt
 from validation.metrics import (
     Trade,
     build_trade_book,
@@ -133,8 +134,11 @@ def agent_stats(
     fills: Sequence[Fill],
     equity: Sequence[EquityPoint],
     since: date | None = None,
+    frame_at: FrameAt | None = None,
 ) -> dict[str, Any]:
-    """Estadísticas completas del agente desde ``since`` (incluido) o desde el principio."""
+    """Estadísticas completas del agente desde ``since`` (incluido) o desde el principio.
+
+    ``frame_at`` dice con qué velas se abrió cada operación (``product_api.velas``)."""
 
     def keep(at: datetime) -> bool:
         return since is None or at.date() >= since
@@ -214,6 +218,7 @@ def agent_stats(
                 "costes": _num(t.costs),
                 "rentabilidad": _num(t.return_on_notional),
                 "votos": votes,
+                "velas": frame_at(t.instrument, t.opened_at) if frame_at else None,
             }
         )
 

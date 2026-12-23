@@ -20,15 +20,16 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import DecisionRecord, Direction, Fill, Instrument, RiskDecision, Signal
+from core.contracts import AssetClass, DecisionRecord, Direction, Fill, Instrument, RiskDecision, Signal
 from engine.control import read_status
 from engine.journal import Note, parse_dt, read_journal
 from product_api.funcional import parse_reason
 from product_api.stats import _entry_decision
+from product_api.velas import FrameAt, frame_lookup
 from validation.metrics import build_trade_book
 
 KINDS = ("compra", "venta", "no_entra")
@@ -387,8 +388,15 @@ def _results(decisions: Sequence[DecisionRecord], fills: Sequence[Fill]) -> dict
 # --- holdeo ---------------------------------------------------------------------------------------------------
 
 
+def _asset_class(pos: dict[str, Any]) -> AssetClass:
+    try:
+        return AssetClass(str(pos.get("asset_class")))
+    except ValueError:
+        return AssetClass.STOCK
+
+
 def _holds(
-    status: dict[str, Any] | None, decisions: Sequence[DecisionRecord], notes: Sequence[Note]
+    status: dict[str, Any] | None, decisions: Sequence[DecisionRecord], notes: Sequence[Note], frame_at: FrameAt
 ) -> list[dict[str, Any]]:
     if not status:
         return []
@@ -417,7 +425,8 @@ def _holds(
             ),
             None,
         )
-        cur = entry.verdict.proposal.instrument.currency if entry else "USD"
+        instrument = entry.verdict.proposal.instrument if entry else Instrument(symbol, _asset_class(pos))
+        cur = instrument.currency
         points: list[str] = []
         status_line = (
             f"{'Tiene' if long else 'Debe (venta en corto)'} {_shares(qty)} de {symbol} a {_money(avg, cur)} de media."
@@ -497,6 +506,7 @@ def _holds(
                 "a_favor": favor,
                 "cambios_recientes": recent,
                 "desde": entry.decided_at.isoformat() if entry else None,
+                "velas": frame_at(instrument, entry.decided_at if entry else datetime.now(UTC)),
             }
         )
     return out
@@ -513,6 +523,7 @@ def justifications(journal_path: Path, status_path: Path, kind: str | None = Non
     decisions = sorted(journal.decisions, key=lambda d: d.decided_at)
     fills = sorted(journal.fills, key=lambda f: f.filled_at)
     results = _results(decisions, fills)
+    frame_at = frame_lookup(journal)
     events: list[_Event] = []
     for d in decisions:
         p = d.verdict.proposal
@@ -537,13 +548,19 @@ def justifications(journal_path: Path, status_path: Path, kind: str | None = Non
     events.sort(key=lambda e: e.at, reverse=True)
     counts = {k: sum(1 for e in events if e.data["tipo"] == k) for k in KINDS}
     chosen = [e for e in events if kind is None or e.data["tipo"] == kind]
-    holds = _holds(read_status(status_path), decisions, journal.notes)
+    holds = _holds(read_status(status_path), decisions, journal.notes, frame_at)
     return {
         "mantener": holds,
         "conteo": counts | {"mantener": len(holds)},
         "total": len(chosen),
         "eventos": [
-            {"at": e.at.isoformat(), "simbolo": e.instrument.symbol, "resultado": None} | e.data
+            {
+                "at": e.at.isoformat(),
+                "simbolo": e.instrument.symbol,
+                "resultado": None,
+                "velas": frame_at(e.instrument, e.at),
+            }
+            | e.data
             for e in chosen[: max(1, min(limit, 500))]
         ],
     }

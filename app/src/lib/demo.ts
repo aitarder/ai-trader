@@ -74,10 +74,13 @@ function buildCurve(now: number): CurvePoint[] {
   return points;
 }
 
+/** Velas ficticias, fijas por símbolo como en el motor. */
+const demoFrame = (symbol: string): string => ["15m", "30m", "1h"][(symbol.charCodeAt(0) + symbol.length) % 3] ?? "1h";
+
 const POSITIONS: Position[] = [
-  { symbol: "SPY", asset_class: "etf", quantity: 6, avg_price: 571.2, last_price: 584.9, stop: 565.1, stop_kind: "trailing" },
-  { symbol: "QQQ", asset_class: "etf", quantity: -3, avg_price: 498.6, last_price: 492.1, stop: 510.9, stop_kind: "trailing" },
-  { symbol: "BTC", asset_class: "crypto", quantity: 0.012, avg_price: 93_400, last_price: 97_850, stop: 88_200, stop_kind: "fixed" },
+  { symbol: "SPY", asset_class: "etf", quantity: 6, avg_price: 571.2, last_price: 584.9, stop: 565.1, stop_kind: "trailing", velas: "1h" },
+  { symbol: "QQQ", asset_class: "etf", quantity: -3, avg_price: 498.6, last_price: 492.1, stop: 510.9, stop_kind: "trailing", velas: "15m" },
+  { symbol: "BTC", asset_class: "crypto", quantity: 0.012, avg_price: 93_400, last_price: 97_850, stop: 88_200, stop_kind: "fixed", velas: "30m" },
 ];
 
 const STRATEGIES: Strategy[] = [
@@ -120,6 +123,7 @@ function buildJournal(now: number): JournalEntry[] {
       const f: FillEntry = {
         tipo: "fill",
         at,
+        velas: demoFrame(symbol),
         simbolo: symbol,
         instrument: inst,
         filled_at: at,
@@ -135,6 +139,7 @@ function buildJournal(now: number): JournalEntry[] {
     const d: DecisionEntry = {
       tipo: "decision",
       at,
+      velas: demoFrame(symbol),
       simbolo: symbol,
       decided_at: at,
       mode: "paper",
@@ -255,6 +260,7 @@ function buildTrades(now: number): ClosedTrade[] {
     out.push({
       simbolo: sym,
       direccion: "long",
+      velas: demoFrame(sym),
       abierta: new Date(opened).toISOString(),
       cerrada: new Date(closed).toISOString(),
       resultado_bruto: gross,
