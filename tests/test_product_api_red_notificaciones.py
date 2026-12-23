@@ -356,3 +356,61 @@ def test_los_disparadores_no_son_avisos_de_error() -> None:
     assert nt.messages_from_entries([note(t) for t in quiet]) == []  # «disparador» lleva dentro «parado»
     loud = ["El motor se ha parado (código 4)", "Error en el paso: sin IBKR", "kill-switch activado: drawdown"]
     assert [m.title for m in nt.messages_from_entries([note(t) for t in loud])] == ["Aviso del motor"] * 3
+
+
+def _block(at: str, symbol: str, reason: str = "ya hay 5 posiciones en largo (tope 5)") -> dict[str, Any]:
+    verdict = {"decision": "block", "reasons": [reason], "proposal": {"direction": "long"}}
+    return {"tipo": "decision", "at": at, "simbolo": symbol, "verdict": verdict}
+
+
+def test_los_bloqueos_salen_juntos_como_mucho_cada_hora(tmp_path: Path) -> None:
+    # 23-12: 62 bloqueos sueltos (uno por propuesta frenada en cada paso) ayudaron a gastar el cupo de ntfy
+    now = [datetime(2026, 12, 23, 15, 0, tzinfo=UTC)]
+    data: list[dict[str, Any]] = []
+    sent: list[nt.Message] = []
+
+    def make() -> nt.Notifier:
+        return nt.Notifier(
+            CFG_ON, lambda: data, tmp_path / "n.json", lambda _c, m: sent.append(m), clock=lambda: now[0]
+        )
+
+    n = make()
+    n.prime()
+    data.append(_block("2026-12-23T15:00:00+00:00", "AAA"))
+    assert n.run_once() == 1 and sent[-1].title == "Bloqueada por riesgo: AAA"  # el primero sale al momento
+    for minute, symbol in ((5, "BBB"), (5, "CCC"), (10, "BBB"), (30, "DDD")):
+        data.append(_block(datetime(2026, 12, 23, 15, minute, tzinfo=UTC).isoformat(), symbol))
+    data.append(_block("2026-12-23T15:30:00+00:00", "EEE", "el mercado sube: no se abren cortos"))
+    data.append(_fill("2026-12-23T15:31:00+00:00", "FFF"))
+    now[0] = datetime(2026, 12, 23, 15, 31, tzinfo=UTC)
+    assert n.run_once() == 1 and sent[-1].title == "Operación: Compra FFF"  # las operaciones no esperan
+    assert n.run_once() == 0
+    n = make()  # un reinicio del servidor no pierde los bloqueos apartados
+    now[0] = datetime(2026, 12, 23, 16, 0, tzinfo=UTC)
+    assert n.run_once() == 1
+    summary = sent[-1]
+    assert summary.title == "Entradas frenadas por riesgo: 5" and summary.priority == "low"
+    assert summary.body.splitlines() == [
+        "• 4 × ya hay 5 posiciones en largo (tope 5) (BBB, CCC, DDD)",
+        "• 1 × el mercado sube: no se abren cortos (EEE)",
+    ]
+    assert n.run_once() == 0 and len(sent) == 3
+
+
+def test_si_falla_el_resumen_de_bloqueos_no_se_pierden(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 23, 15, 0, tzinfo=UTC)]
+    data = [_block("2026-12-23T15:00:00+00:00", "AAA"), _block("2026-12-23T15:00:00+00:00", "BBB")]
+    sent: list[nt.Message] = []
+    down = [True]
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        if down[0]:
+            raise OSError("sin red")
+        sent.append(m)
+
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send, clock=lambda: now[0])
+    assert n.run_once() == 0 and n.last_error and "sin red" in n.last_error
+    down[0] = False
+    now[0] += timedelta(minutes=1)
+    assert n.run_once() == 1 and [m.title for m in sent] == ["Entradas frenadas por riesgo: 2"]
+    assert n.run_once() == 0
