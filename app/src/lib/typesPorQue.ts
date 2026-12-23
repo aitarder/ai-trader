@@ -20,6 +20,8 @@ export interface Justificacion {
   en_contra: VotoSencillo[];
   probabilidad: number | null;
   detalle_tecnico: string;
+  /** Velas con las que se hizo: «15m», «30m», «1h», «1d». Ausente en servidores anteriores. */
+  velas?: string | null;
   resultado: { neto: number; cerrada: string; texto: string } | null;
 }
 
@@ -39,6 +41,8 @@ export interface Holdeo {
   a_favor: VotoSencillo[];
   cambios_recientes: string[];
   desde: string | null;
+  /** Velas con las que se hizo: «15m», «30m», «1h», «1d». Ausente en servidores anteriores. */
+  velas?: string | null;
 }
 
 export interface Justificaciones {

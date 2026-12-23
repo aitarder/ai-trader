@@ -114,6 +114,7 @@ from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
 from product_api.stats import agent_stats
 from product_api.validacion import ValidationRunner
+from product_api.velas import frame_lookup
 from risk.limits import load_risk_limits
 from validation.metrics import build_trade_book
 
@@ -367,6 +368,7 @@ def _journal_entries(settings: ApiSettings) -> list[dict[str, Any]]:
     if not settings.journal_path.exists():
         return []
     journal = read_journal(settings.journal_path)
+    frame_at = frame_lookup(journal)
     entries: list[dict[str, Any]] = []
     for d in journal.decisions:
         entries.append(
@@ -374,12 +376,19 @@ def _journal_entries(settings: ApiSettings) -> list[dict[str, Any]]:
                 "tipo": "decision",
                 "at": d.decided_at.isoformat(),
                 "simbolo": d.verdict.proposal.instrument.symbol,
+                "velas": frame_at(d.verdict.proposal.instrument, d.decided_at),
                 **decision_to_dict(d),
             }
         )
     for f in journal.fills:
         entries.append(
-            {"tipo": "fill", "at": f.filled_at.isoformat(), "simbolo": f.instrument.symbol, **fill_to_dict(f)}
+            {
+                "tipo": "fill",
+                "at": f.filled_at.isoformat(),
+                "simbolo": f.instrument.symbol,
+                "velas": frame_at(f.instrument, f.filled_at),
+                **fill_to_dict(f),
+            }
         )
     for n in journal.notes:
         entries.append(
@@ -449,9 +458,10 @@ def _strategies() -> list[dict[str, Any]]:
     ]
 
 
-def _stats(settings: ApiSettings, since: date | None) -> dict[str, Any]:
+def _stats(settings: ApiSettings, since: date | None, *, live: bool = True) -> dict[str, Any]:
     journal = read_journal(settings.journal_path)
-    return agent_stats(journal.decisions, journal.fills, journal.equity, since)
+    frame_at = frame_lookup(journal, infer=live)  # un backtest guardado no usa las velas del bot en vivo
+    return agent_stats(journal.decisions, journal.fills, journal.equity, since, frame_at)
 
 
 def _chat_context(settings: ApiSettings) -> dict[str, Any]:
@@ -674,7 +684,7 @@ def create_app(
 
     @app.get("/estadisticas", dependencies=deps)
     def estadisticas(desde: date | None = None, run: str | None = None) -> dict[str, Any]:
-        return _stats(_for_run(settings, run), desde)
+        return _stats(_for_run(settings, run), desde, live=run is None)
 
     @app.get("/activos", dependencies=deps)
     def activos() -> dict[str, Any]:

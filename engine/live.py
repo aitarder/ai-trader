@@ -70,7 +70,7 @@ from engine.market_calendar import UsMarketCalendar
 from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench
-from engine.timeframes import TimeframeRoutedBackend, source_frame
+from engine.timeframes import TimeframeRoutedBackend, bar_frame, scanner_source_for, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
@@ -137,6 +137,12 @@ class LiveConfig:
     @property
     def universe(self) -> tuple[Instrument, ...]:
         return tuple(a.instrument for a in self.assets)
+
+    def source_of(self, instrument: Instrument) -> str:
+        """Fuente de velas de un activo: la del universo fijo o, si no está, la que le toca con el escáner (#47)."""
+        fixed = next((a.source for a in self.assets if a.instrument.symbol == instrument.symbol), None)
+        rt = self.realtime
+        return fixed or scanner_source_for(instrument, rt.scanner_source, rt.scanner_timeframes)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> LiveConfig:
@@ -1173,7 +1179,7 @@ def main(
             client_factory = partial(IbAsyncClient, public_prices=public)
         journal_path = engine_config.journal_path or Path("engine_state/journal.jsonl")
         journal_path.parent.mkdir(parents=True, exist_ok=True)
-        journal = JsonlJournal(journal_path)
+        journal = JsonlJournal(journal_path, frame_of=lambda i: bar_frame(config.source_of(i)))
         settings = IbkrSettings.load()
         settings = replace(
             settings,

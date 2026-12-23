@@ -26,6 +26,7 @@ from fastapi import FastAPI
 from core.contracts import DecisionRecord
 from engine.journal import EquityPoint, read_journal
 from product_api.stats import agent_stats
+from product_api.velas import frame_label
 from risk.limits import RiskLimits
 
 BAD_DAY_QUANTILE = 0.05  # «un mal día» = el 5 % de días peores de la curva de la cuenta
@@ -102,9 +103,9 @@ def _frame_label(source: object) -> str | None:
     """Marco de las velas de un activo para la app (``yahoo:15m`` → ``15 min``); ``None`` si no se sabe."""
     if not isinstance(source, str):
         return None
-    kind, _, rest = source.partition(":")
-    frame = rest.rpartition(":")[2] if kind == "ccxt" else rest or ("1h" if kind == "ibkr" else "1d")
-    return {"15m": "15 min", "30m": "30 min", "1h": "1 h", "1d": "1 día"}.get(frame, frame or None)
+    from engine.timeframes import bar_frame
+
+    return frame_label(bar_frame(source))
 
 
 def scanner_view(record_path: Path) -> dict[str, Any]:

@@ -9,6 +9,9 @@ Tipos de entrada (campo ``type``):
 - ``equity``: foto de la cuenta al empezar un paso (para la curva de equity y el informe de ``validation/``).
 - ``note``: aviso del motor (orden caducada, stop sin datos, cambio de capital o de kill-switch...).
 
+Decisiones y ejecuciones llevan además ``velas`` (``15m``, ``30m``, ``1h``, ``1d``): con qué velas operaba el activo en
+ese momento. Es opcional (los diarios antiguos y los backtests no lo tienen) y se lee con ``MemoryJournal.frame_at``.
+
 Cumple ``core.interfaces.Journal`` (``record``) y añade ``record_fill``, ``record_equity`` y ``record_note``.
 """
 
@@ -16,6 +19,8 @@ from __future__ import annotations
 
 import json
 import os
+from bisect import bisect_right, insort
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -237,6 +242,18 @@ class MemoryJournal:
     fills: list[Fill] = field(default_factory=list)
     equity: list[EquityPoint] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
+    frames: dict[str, list[tuple[datetime, str]]] = field(default_factory=dict)  # símbolo → (momento, velas)
+
+    def frame_at(self, instrument: Instrument, at: datetime) -> str | None:
+        """Velas (``15m``, ``1h``...) apuntadas para el activo en ``at`` o lo último antes; ``None`` si no consta."""
+        noted = self.frames.get(instrument.symbol, [])
+        i = bisect_right(noted, at, key=lambda x: x[0])
+        return noted[i - 1][1] if i else None
+
+    def note_frame(self, instrument: Instrument, at: datetime, frame: object) -> None:
+        """Apunta las velas de una entrada del diario (sin ellas, nada). Siempre en orden de fecha."""
+        if frame:
+            insort(self.frames.setdefault(instrument.symbol, []), (at, str(frame)))
 
     def record(self, record: DecisionRecord) -> None:
         self.decisions.append(record)
@@ -259,8 +276,11 @@ class JsonlJournal:
     hay que llamar a ``close`` al terminar.
     """
 
-    def __init__(self, path: Path, *, durable: bool = True) -> None:
+    def __init__(
+        self, path: Path, *, durable: bool = True, frame_of: Callable[[Instrument], str | None] | None = None
+    ) -> None:
         self.path = path
+        self.frame_of = frame_of  # velas con las que opera cada activo (None = no se apuntan)
         self.durable = durable
         path.parent.mkdir(parents=True, exist_ok=True)
         self._fh: IO[str] | None = None
@@ -296,6 +316,10 @@ class JsonlJournal:
             self._fh = self.path.open("a", encoding="utf-8")
         self._fh.write(line + "\n")
 
+    def _frame(self, instrument: Instrument) -> dict[str, str]:
+        frame = self.frame_of(instrument) if self.frame_of is not None else None
+        return {"velas": frame} if frame else {}
+
     def close(self) -> None:
         """Vacía y cierra el archivo (solo hace falta con ``durable=False``, p. ej. en backtests)."""
         if self._fh is not None:
@@ -304,11 +328,25 @@ class JsonlJournal:
 
     def record(self, record: DecisionRecord) -> None:
         self._append(
-            {"type": "decision", "mode": record.mode, "at": _dt(record.decided_at), **decision_to_dict(record)}
+            {
+                "type": "decision",
+                "mode": record.mode,
+                "at": _dt(record.decided_at),
+                **decision_to_dict(record),
+                **self._frame(record.verdict.proposal.instrument),
+            }
         )
 
     def record_fill(self, fill: Fill, mode: str) -> None:
-        self._append({"type": "fill", "mode": mode, "at": _dt(fill.filled_at), **fill_to_dict(fill)})
+        self._append(
+            {
+                "type": "fill",
+                "mode": mode,
+                "at": _dt(fill.filled_at),
+                **fill_to_dict(fill),
+                **self._frame(fill.instrument),
+            }
+        )
 
     def record_equity(self, point: EquityPoint, mode: str) -> None:
         self._append(
@@ -357,9 +395,13 @@ def read_journal(path: Path) -> MemoryJournal:
             raise
         kind = entry.get("type")
         if kind == "decision":
-            out.decisions.append(decision_from_dict(entry))
+            decision = decision_from_dict(entry)
+            out.decisions.append(decision)
+            out.note_frame(decision.verdict.proposal.instrument, decision.decided_at, entry.get("velas"))
         elif kind == "fill":
-            out.fills.append(fill_from_dict(entry))
+            fill = fill_from_dict(entry)
+            out.fills.append(fill)
+            out.note_frame(fill.instrument, fill.filled_at, entry.get("velas"))
         elif kind == "equity":
             out.equity.append(
                 EquityPoint(
