@@ -44,7 +44,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
 | No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
 | No abre en días de resultados | `engine/runner.py` (`_earnings_blocks`), `engine/earnings_dates.py` | `config/engine.example.yaml` → `earnings_blackout_days` |
-| Stop que sigue al precio tras el parcial | `engine/runner.py` (`_trail_after_partial`) | `execution/ibkr_broker.py` (`trail_stop`), `backtest_and_sim/sim_broker.py`, `config/portfolio.example.yaml` → `partial_exits.trail_after_first` |
+| Stop que sigue al precio tras el parcial | `engine/runner.py` (`_trail_after_partial`) | `execution/ledger.py` (`StopSpec`: mejor nivel alcanzado, nunca retrocede al reponerlo), `execution/ibkr_broker.py` (`trail_stop`), `backtest_and_sim/sim_broker.py`, `config/portfolio.example.yaml` → `partial_exits.trail_after_first` |
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |

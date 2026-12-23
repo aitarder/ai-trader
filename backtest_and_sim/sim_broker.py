@@ -283,9 +283,13 @@ class SimBroker:
         holding = self._holdings.get(instrument)
         if stop is None or holding is None:
             return False
+        if stop.trailing:  # ya seguía al precio: conserva el mejor nivel alcanzado, nunca retrocede
+            better = max if holding.quantity > 0 else min
+            stop.extreme = better(stop.extreme, holding.last_price)
+        else:
+            stop.extreme = holding.last_price  # era fijo: sigue al precio desde ahora
         stop.trailing = True
         stop.breakeven = True
-        stop.extreme = holding.last_price  # como IBKR: sigue al precio desde ahora, no desde el mejor de antes
         return True
 
     def take_execution_records(self) -> list[ExecutionRecord]:

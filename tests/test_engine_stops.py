@@ -125,3 +125,14 @@ def test_journal_keeps_the_stop_kind_of_the_proposal() -> None:
     assert data["stop_kind"] == "trailing" and proposal_from_dict(data) == proposal
     del data["stop_kind"]  # diarios antiguos
     assert proposal_from_dict(data).stop_kind is StopKind.FIXED
+
+
+def test_breakeven_floor_keeps_the_level_at_the_entry() -> None:
+    """Tras la salida parcial el nivel que ve la app no queda por debajo de la entrada, como en el broker."""
+    long = StopInfo(LONG, 0.05, StopKind.TRAILING, 1.02, breakeven=True)
+    assert long.level(100.0) == 100.0
+    assert long.advanced(100.0, 120.0).advanced(100.0, 110.0).level(100.0) == pytest.approx(114.0)
+    assert StopInfo(SHORT, 0.05, StopKind.TRAILING, 0.98, breakeven=True).level(100.0) == 100.0
+    state = EngineState(allocated_capital=1_000.0)
+    state.stops[AAA] = long
+    assert EngineState.from_dict(state.to_dict()).stops[AAA] == long
