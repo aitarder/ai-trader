@@ -136,3 +136,13 @@ def test_breakeven_floor_keeps_the_level_at_the_entry() -> None:
     state = EngineState(allocated_capital=1_000.0)
     state.stops[AAA] = long
     assert EngineState.from_dict(state.to_dict()).stops[AAA] == long
+
+
+def test_the_engine_tells_the_broker_the_best_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float] = []
+    monkeypatch.setattr(
+        SimBroker, "note_trailing_best", lambda self, instrument, best_ratio: seen.append(best_ratio), raising=False
+    )
+    closes = [100.0] * 5 + [110.0, 120.0, 119.0]
+    engine, _, _ = run(closes, broker_stops=True, kind=StopKind.TRAILING)
+    assert seen and seen == sorted(seen) and seen[-1] == engine.stops[AAA].best_ratio

@@ -72,7 +72,13 @@ from engine.clock import GuardedReader, require_utc
 from engine.delisting import DelistingSource, describe, is_known, settlement_price
 from engine.earnings_dates import EarningsDates, near_release
 from engine.journal import EngineJournal, EquityPoint, Note, parse_dt
-from engine.partial_exits import PartialState, SupportsPartialExit, SupportsTrailAfterPartial, quantity_step
+from engine.partial_exits import (
+    PartialState,
+    SupportsPartialExit,
+    SupportsTrailAfterPartial,
+    SupportsTrailingBest,
+    quantity_step,
+)
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
 from portfolio.trade_plan import PartialExitConfig, TradePlan
@@ -1397,6 +1403,8 @@ class Engine:
             advanced = stop.advanced(position.avg_price, close)  # trailing: el mejor cierre sube el nivel
             if advanced is not stop:
                 self._state.stops[instrument] = advanced
+            if advanced.best_ratio is not None and isinstance(self.broker, SupportsTrailingBest):
+                self.broker.note_trailing_best(instrument, advanced.best_ratio)
             return None
         level = stop.level(position.avg_price)
         return TradeProposal(
