@@ -13,7 +13,10 @@ notificación. Se configura en el ``.env`` del servidor:
   guarda y llega en un solo aviso al terminar. Vacío = sin silencio. ``NTFY_ZONA``: zona horaria (``Atlantic/Canary``).
 
 Qué se avisa (lo que deja el motor en su diario): ejecuciones (operaciones), decisiones bloqueadas por ``risk/``,
-kill-switch, avisos del motor que hablan de errores o paradas y el informe diario tras el cierre. Cada aviso se manda
+kill-switch, avisos del motor que hablan de errores o paradas y el informe diario tras el cierre. Las decisiones
+bloqueadas van juntas: la primera sale al momento y las siguientes en un solo resumen como mucho cada
+:data:`BLOCK_SUMMARY_MINUTES` minutos, para no gastar el cupo diario de ntfy.sh (250 avisos, compartido con el
+vigilante de la Surface). Cada aviso se manda
 una sola vez: el punto por el que va se guarda en ``engine_state/notificaciones.json`` (solo cuenta el último día del
 diario; lo anterior ya salió o caducó). Los avisos nunca incluyen
 claves ni tokens; solo símbolo, cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta
@@ -59,6 +62,11 @@ REPORT_MAX_CHARS = 3500  # ntfy admite 4 KB por aviso
 RELAUNCH_ALERT_FROM = 3  # relanzamientos seguidos a partir de los que se avisa (luego, uno cada 10)
 WINDOW_HOURS = 24.0  # solo cuenta el último día del diario (con su propia hora): lo anterior ya salió o caducó
 RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o ráfaga): se espera sin insistir
+# Bloqueos de risk/: como mucho un aviso cada tanto. El 23-12 salieron 62 sueltos (uno por propuesta frenada por el
+# tope por sentido, en cada paso) y, con los disparadores, gastaron el cupo de ntfy a las 18:46 UTC.
+BLOCK_SUMMARY_MINUTES = 60.0
+BLOCK_KEY = "block:"
+BLOCK_TITLE = "Bloqueada por riesgo: "
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +163,7 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
             verdict = e.get("verdict") or {}
             if verdict.get("decision") == "block" and (verdict.get("proposal") or {}).get("direction") != "flat":
                 reasons = "; ".join(str(r) for r in verdict.get("reasons") or []) or "sin motivo"
-                out.append(
-                    Message(f"block:{at}:{symbol}", f"Bloqueada por riesgo: {symbol}", reasons, "low", "shield", at)
-                )
+                out.append(Message(f"{BLOCK_KEY}{at}:{symbol}", f"{BLOCK_TITLE}{symbol}", reasons, "low", "shield", at))
         elif kind == "note":
             text = str(e.get("mensaje") or "")
             if text.startswith(DAILY_REPORT_PREFIX):  # informe diario tras el cierre (engine.daily_report)
@@ -292,6 +298,31 @@ def held_summary(held: Sequence[Message]) -> Message:
     )
 
 
+def blocks_summary(blocks: Sequence[Message]) -> Message:
+    """Un solo aviso con las entradas que ``risk/`` frenó, agrupadas por motivo (el más repetido primero)."""
+    if len(blocks) == 1:
+        return blocks[0]
+    groups: dict[str, list[str]] = {}
+    for m in blocks:
+        groups.setdefault(m.body, []).append(m.title.removeprefix(BLOCK_TITLE))
+    ranked = sorted(groups.items(), key=lambda item: -len(item[1]))
+    lines = []
+    for reason, symbols in ranked[:6]:
+        names = list(dict.fromkeys(symbols))
+        shown = ", ".join(names[:6]) + (f" y {len(names) - 6} más" if len(names) > 6 else "")
+        lines.append(f"• {len(symbols)} × {reason[:160]} ({shown})")
+    if len(ranked) > 6:
+        lines.append(f"… y {sum(len(s) for _, s in ranked[6:])} más (detalle en el Diario de la app).")
+    return Message(
+        f"bloqueos:{blocks[-1].key}",
+        f"Entradas frenadas por riesgo: {len(blocks)}",
+        "\n".join(lines),
+        "low",
+        "shield",
+        blocks[-1].at,
+    )
+
+
 TAG_CATEGORY = {  # S40: qué recibir
     "moneybag": "operaciones",
     "shield": "bloqueos",
@@ -328,6 +359,9 @@ class Notifier:
         self.send = send or send_ntfy
         self.last_error: str | None = None
         self._paused_until: datetime | None = None  # tras un 429 de ntfy no se insiste hasta esta hora
+        # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
+        self._blocks: list[Message] = []
+        self._blocks_sent_at: datetime | None = None
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -339,10 +373,10 @@ class Notifier:
     def _seen(self) -> set[str]:
         return set(self._load().get("enviados", []))
 
-    def _held(self) -> list[Message]:
-        """Avisos guardados durante el silencio (sobreviven a un reinicio del servidor)."""
+    def _held(self, field: str = "pendientes") -> list[Message]:
+        """Avisos guardados durante el silencio, o bloqueos para el próximo resumen (sobreviven a un reinicio)."""
         out: list[Message] = []
-        for m in self._load().get("pendientes", []):
+        for m in self._load().get(field, []):
             try:
                 out.append(
                     Message(
@@ -367,11 +401,19 @@ class Notifier:
         """
         self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.cursor_path.with_suffix(".tmp")
-        pending = [
-            {"key": m.key, "title": m.title, "body": m.body, "priority": m.priority, "tags": m.tags, "at": m.at}
-            for m in held
-        ]
-        tmp.write_text(json.dumps({"enviados": sorted(seen), "pendientes": pending[-200:]}), encoding="utf-8")
+
+        def rows(messages: Sequence[Message]) -> list[dict[str, str]]:
+            return [
+                {"key": m.key, "title": m.title, "body": m.body, "priority": m.priority, "tags": m.tags, "at": m.at}
+                for m in messages
+            ]
+
+        data: dict[str, Any] = {"enviados": sorted(seen), "pendientes": rows(held)[-200:]}
+        if self._blocks:
+            data["bloqueos"] = rows(self._blocks)[-500:]
+        if self._blocks_sent_at is not None:
+            data["bloqueos_enviado"] = self._blocks_sent_at.isoformat()
+        tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, self.cursor_path)
 
     def prime(self) -> None:
@@ -409,6 +451,8 @@ class Notifier:
             seen = self._seen()
             every = messages_from_entries(self.entries())
             horizon = _horizon(every)
+            self._blocks = [m for m in self._held("bloqueos") if m.at and _in_window(m, horizon)]
+            self._blocks_sent_at = _parse_at(str(self._load().get("bloqueos_enviado") or ""))
             recent = [m for m in every if _in_window(m, horizon)]
             if not self._was_enabled:  # recién encendido: el diario anterior no se manda, la salud sí
                 seen.update(m.key for m in recent)
@@ -445,10 +489,20 @@ class Notifier:
                 seen.update(keys)
                 self._save(seen & live, still_held)  # apuntado al momento: un fallo después no lo repite
 
+            # Bloqueos: se apartan (vistos ya) y salen juntos, como mucho uno cada BLOCK_SUMMARY_MINUTES minutos.
+            blocks = [m for m in wanted if m.key.startswith(BLOCK_KEY)]
+            wanted = [m for m in wanted if not m.key.startswith(BLOCK_KEY)]
+            seen.update(m.key for m in blocks)
+            self._blocks = [*self._blocks, *blocks]
             if held:
                 deliver(held_summary(held), ())
             for m in urgent:  # la salud y el resumen del día van siempre sueltos: nunca se esconden en un resumen
                 deliver(m, (m.key,))
+            last = self._blocks_sent_at
+            if self._blocks and (last is None or now - last >= timedelta(minutes=BLOCK_SUMMARY_MINUTES)):
+                summary = blocks_summary(self._blocks)
+                self._blocks, self._blocks_sent_at = [], now
+                deliver(summary, ())
             if len(wanted) > MAX_PER_ROUND:
                 summary = Message(
                     "resumen",
