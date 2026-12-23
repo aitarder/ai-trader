@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -45,6 +46,9 @@ from fastapi import FastAPI, HTTPException
 from product_api.velas import frame_label
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
+# Al principio de palabra: «disparador» lleva dentro «parado» y cada disparo de los precios en directo (0.3.25)
+# salía como «Aviso del motor» urgente, decenas por hora, hasta gastar el cupo de ntfy (23-12).
+_ERROR_RE = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(w) for w in ERROR_WORDS) + ")", re.IGNORECASE)
 MAX_PER_ROUND = 10  # si se acumulan muchos (p. ej. tras horas apagado), se manda un resumen en vez de cien avisos
 WAIT_ALERT_MINUTES = 10.0  # el motor esperando a IBKR más de esto = IBKR caído o IB Gateway sin abrir
 DEFAULT_NAME = "Jordan Belfort"
@@ -163,7 +167,7 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
                 out.append(Message(f"{REPORT_KEY}{at}", "Resumen del día", body, "default", "bar_chart", at))
             elif text.startswith(QUIET_NOTES):
                 continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
-            elif any(word in text.lower() for word in ERROR_WORDS):
+            elif _ERROR_RE.search(text):
                 out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
     return out
 
