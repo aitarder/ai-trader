@@ -180,3 +180,54 @@ def test_pending_round_trip_keeps_its_partials() -> None:
     for entry in old["pending"]:
         del entry["partials"]  # estado guardado por una versión anterior
     assert EngineState.from_dict(old).pending[AAA].partials is None
+
+
+# --- 23-12: la salida parcial pendiente no borra la posición entera del estado proyectado ---------------------------
+
+
+def _portfolio(*positions: tuple[Instrument, float, float]) -> Any:
+    from core.contracts import PortfolioState, Position
+
+    return PortfolioState(
+        as_of=T0,
+        allocated_capital=10_000.0,
+        cash=5_000.0,
+        equity=10_000.0,
+        peak_equity=10_000.0,
+        day_start_equity=10_000.0,
+        positions=tuple(Position(i, q, p, p) for i, q, p in positions),
+    )
+
+
+def _partial_order(quantity: float, base: float, price: float = 135.0) -> PendingOrder:
+    return PendingOrder(T0, Direction.FLAT, quantity, price, 0.0, costs=1.0, base_quantity=base, partial=True)
+
+
+def test_la_salida_parcial_pendiente_deja_el_resto_en_el_estado_proyectado() -> None:
+    from engine.runner import Engine
+
+    dis, bac = stock("DIS"), stock("BAC")
+    state = _portfolio((dis, 9.0, 129.08), (bac, -30.0, 47.0))
+    projected = Engine._project(state, {dis: _partial_order(4, 9), bac: _partial_order(15, -30, 45.6)})
+    left = {p.instrument.symbol: p.quantity for p in projected.positions}
+    assert left == {"DIS": 5.0, "BAC": -15.0}  # antes: las dos desaparecían, como si se cerraran enteras
+    assert abs(projected.cash - (5_000.0 - 2.0 + 4 * 135.0 - 15 * 45.6)) < 1e-9
+    # con parte ya ejecutada (quedan 7 de 9), solo se proyecta lo que falta por vender
+    half_done = Engine._project(_portfolio((dis, 7.0, 129.08)), {dis: _partial_order(4, 9)})
+    assert [p.quantity for p in half_done.positions] == [5.0]
+    # un cierre de verdad (no parcial) sí quita la posición entera
+    close = PendingOrder(T0, Direction.FLAT, 9, 135.0, 0.0, base_quantity=9.0)
+    assert Engine._project(state, {dis: close}).positions == (state.positions[1],)
+
+
+def test_el_tope_por_sentido_cuenta_la_posicion_con_venta_parcial_pendiente() -> None:
+    from engine.runner import Engine
+    from risk.entry_filters import EntryFilterParams, EntryFilters
+    from tests.helpers_strategies import FakeReader
+
+    longs = [stock(s) for s in ("DIS", "SHOP", "HII", "RBLX", "RDDT")]
+    state = _portfolio(*((i, 5.0, 100.0) for i in longs))
+    projected = Engine._project(state, {longs[1]: _partial_order(4, 9, 176.0)})
+    filters = EntryFilters(FakeReader({}), longs, EntryFilterParams(min_days=2, sma_days=2, max_same_direction=5))
+    reason = filters.check(projected, stock("PLTR"), Direction.LONG, T0)
+    assert reason is not None and "ya hay 5 posiciones en largo" in reason

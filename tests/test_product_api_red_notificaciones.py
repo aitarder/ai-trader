@@ -346,3 +346,13 @@ def test_solo_cuenta_el_ultimo_dia_y_se_olvidan_los_pendientes_viejos(tmp_path: 
     assert n.run_once() == 1 and sent[0].title == "Operación: Compra NEW"
     saved = json.loads(cursor.read_text(encoding="utf-8"))
     assert saved == {"enviados": ["fill:2026-12-15T15:00:00+00:00:NEW:1.0"], "pendientes": []}
+
+
+def test_los_disparadores_no_son_avisos_de_error() -> None:
+    def note(text: str) -> dict[str, Any]:
+        return {"tipo": "note", "at": "2026-12-23T15:00:00+00:00", "mensaje": text}
+
+    quiet = ["disparador salto: salto de precio +1.20% en 5 min (46.71 → 46.15)", "decisión extra: nada que hacer"]
+    assert nt.messages_from_entries([note(t) for t in quiet]) == []  # «disparador» lleva dentro «parado»
+    loud = ["El motor se ha parado (código 4)", "Error en el paso: sin IBKR", "kill-switch activado: drawdown"]
+    assert [m.title for m in nt.messages_from_entries([note(t) for t in loud])] == ["Aviso del motor"] * 3

@@ -1436,9 +1436,25 @@ class Engine:
             current_qty = current.quantity if current is not None else 0.0
             if order.direction is Direction.FLAT:
                 cash -= order.costs
-                if current is not None:
-                    cash += current_qty * order.price
-                    del positions[instrument]
+                if current is None:
+                    continue
+                if order.partial and current_qty != 0:
+                    # S38: una salida parcial solo vende una parte. El resto sigue abierto y cuenta para el tope
+                    # por sentido: antes se borraba entera y en el mismo paso entraba una posición de más (23-12).
+                    sign = 1.0 if current_qty > 0 else -1.0
+                    done = 0.0
+                    if order.base_quantity is not None and order.base_quantity * current_qty > 0:
+                        done = max(0.0, abs(order.base_quantity) - abs(current_qty))
+                    sold = min(max(0.0, order.quantity - done), abs(current_qty))
+                    left = current_qty - sign * sold
+                    cash += sign * sold * order.price
+                    if abs(left) > 1e-9:
+                        positions[instrument] = replace(current, quantity=left, last_price=order.price)
+                    else:
+                        del positions[instrument]
+                    continue
+                cash += current_qty * order.price
+                del positions[instrument]
                 continue
             # Lo ya ejecutado (parcial, o con el Fill aún por entregar) ya está en la posición: solo el resto.
             remaining = order.remaining(current_qty)
