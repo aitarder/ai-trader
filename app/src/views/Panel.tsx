@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { LineChart, type Point } from "../components/LineChart";
-import { AnimatedNumber, Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
+import { AnimatedNumber, Card, Delta, Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource, type Resource } from "../lib/api";
 import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
 import { useSettings } from "../lib/settings";
@@ -183,7 +183,9 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
                   <div className="list-item" key={`${e.at}-${i}`} style={{ alignItems: "flex-start" }}>
                     <span className={`pill ${s.tone}`} style={{ marginTop: 1 }}>{s.kind}</span>
                     <div style={{ minWidth: 0 }}>
-                      <div className="entry-title wrap">{s.title}</div>
+                      <div className="entry-title wrap">
+                        {s.title} {e.tipo === "fill" || e.tipo === "decision" ? <VelasPill velas={e.velas} /> : null}
+                      </div>
                       <div className="muted" style={{ fontSize: 12 }}>{dateTime(e.at)}</div>
                     </div>
                   </div>

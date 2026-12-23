@@ -55,6 +55,7 @@ def _atomic_write(
 def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
     """Foto del motor tras un paso, en JSON (para la API y la app)."""
     s = result.state
+    frame_of = getattr(engine.journal, "frame_of", None)
     return {
         "as_of": result.now.isoformat(),
         "mode": engine.mode,
@@ -76,6 +77,8 @@ def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
                 "stop": (engine.stops[p.instrument].level(p.avg_price) if p.instrument in engine.stops else None),
                 # «fixed» o «trailing» (sigue al precio y nunca va hacia atrás); None = el motor no le conoce stop.
                 "stop_kind": (engine.stops[p.instrument].kind.value if p.instrument in engine.stops else None),
+                # velas con las que opera el activo («15m», «1h»...); None = el diario no las apunta.
+                "velas": frame_of(p.instrument) if frame_of else None,
             }
             for p in s.positions
         ],

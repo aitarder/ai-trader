@@ -4,7 +4,7 @@ import { ExportButton } from "../components/ExportButton";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
-import { compactNumber, dateShort, money, num, pct, signedMoney, strategyName } from "../lib/format";
+import { compactNumber, dateShort, frameName, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { StatGroup, Stats } from "../lib/types";
 import { InformeSemanal } from "./InformeSemanal";
@@ -237,6 +237,7 @@ export function Estadisticas() {
                   <tr>
                     <th>Cerrada</th>
                     <th>Activo</th>
+                    <th title="Velas con las que se hizo la operación">Velas</th>
                     <th className="num">Duración</th>
                     <th className="num">Resultado neto</th>
                     <th className="num">Rentab.</th>
@@ -252,6 +253,7 @@ export function Estadisticas() {
                       <tr key={`${t.cerrada}-${i}`}>
                         <td>{dateShort(t.cerrada)}</td>
                         <td className="symbol">{t.simbolo}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{t.velas ? <span className="pill">{frameName(t.velas)}</span> : "—"}</td>
                         <td className="num">{hours(h)}</td>
                         <td className="num">
                           <Delta value={t.resultado_neto ?? 0}>{signedMoney(t.resultado_neto)}</Delta>

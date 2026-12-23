@@ -1,6 +1,6 @@
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
 import { useResource, type Resource } from "../lib/api";
-import { ASSET_CLASS, DIRECTION, ago, money, num, pct, signedMoney } from "../lib/format";
+import { ASSET_CLASS, DIRECTION, ago, frameName, money, num, pct, signedMoney } from "../lib/format";
 import type { Position, Status } from "../lib/types";
 import type { Justificaciones } from "../lib/typesPorQue";
 
@@ -86,6 +86,7 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                 <tr>
                   <th>Activo</th>
                   <th>Operación</th>
+                  <th title="Velas con las que el bot analiza este activo">Velas</th>
                   <th className="num">Cantidad</th>
                   <th className="num">Precio medio</th>
                   <th className="num">Último</th>
@@ -104,6 +105,7 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                   const from = origen.get(r.symbol);
                   const strategies = (from?.a_favor ?? []).map((v) => v.estrategia).slice(0, 3);
                   const since = fecha(from?.desde);
+                  const velas = r.velas ?? from?.velas;
                   return (
                   <tr key={r.symbol}>
                     <td>
@@ -120,6 +122,7 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                         </div>
                       ) : null}
                     </td>
+                    <td style={{ whiteSpace: "nowrap" }}>{velas ? <span className="pill">{frameName(velas)}</span> : "—"}</td>
                     <td className="num">{num(r.quantity, 6)}</td>
                     <td className="num">{money(r.avg_price)}</td>
                     <td className="num">{money(r.last_price)}</td>
@@ -132,7 +135,7 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                     <td className="num">
                       {r.stop === null ? <span className="pill warn">Sin stop</span> : money(r.stop)}
                       {stopKind ? (
-                        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4, whiteSpace: "normal", minWidth: 110 }}>
                           {stopKind}
                         </div>
                       ) : null}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
-import { Empty, ErrorState, Segmented } from "../components/ui";
+import { Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource } from "../lib/api";
 import { dateTime, pct } from "../lib/format";
 import type { Holdeo, Justificacion, Justificaciones, VotoSencillo } from "../lib/typesPorQue";
@@ -104,6 +104,7 @@ function EventCard({ e }: { e: Justificacion }) {
           <span className={`pq-tag pq-tag-${e.tipo}`}>{t.label}</span>
           <span className="pq-symbol">{e.simbolo}</span>
           <span className="pq-action">{e.accion}</span>
+          <VelasPill velas={e.velas} />
           <time className="pq-time" dateTime={e.at}>{dateTime(e.at)}</time>
         </header>
         <h3 className="pq-title">{e.titular}</h3>
@@ -136,6 +137,7 @@ function HoldCard({ h }: { h: Holdeo }) {
         <span className="pq-tag pq-tag-mantener">Mantiene</span>
         <span className="pq-symbol">{h.simbolo}</span>
         <span className="pq-action">{h.lado === "largo" ? "apuesta al alza" : "apuesta a la baja"}</span>
+        <VelasPill velas={h.velas} />
         {h.cambio !== null ? <span className={`pq-change ${tone}`}>{pct(h.cambio, 2, true)}</span> : null}
       </header>
       <h3 className="pq-title">{h.titular}</h3>
