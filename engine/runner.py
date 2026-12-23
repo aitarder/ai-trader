@@ -1353,6 +1353,9 @@ class Engine:
         self._save()
         self.broker.submit_partial(verdict, now)
         if state.done == 0 and state.breakeven and self.broker.move_stop_to_breakeven(instrument):
+            held_stop = self._state.stops.get(instrument)
+            if held_stop is not None:  # el respaldo (y el nivel que enseña la app) lleva el mismo suelo que el broker
+                self._state.stops[instrument] = replace(held_stop, breakeven=True)
             self.journal.record_note(
                 Note(now, "stop subido a la entrada tras la primera salida parcial", instrument), self.mode
             )
@@ -1368,7 +1371,9 @@ class Engine:
         stop = self._state.stops.get(instrument)
         if stop is not None and stop.kind is not StopKind.TRAILING:
             ratio = close / avg_price if avg_price > 0 else None
-            self._state.stops[instrument] = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
+            stop = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
+        if stop is not None:
+            self._state.stops[instrument] = replace(stop, breakeven=True)
         self.journal.record_note(
             Note(now, "tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)", instrument),
             self.mode,

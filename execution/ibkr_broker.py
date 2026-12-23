@@ -340,7 +340,8 @@ class IbkrBroker:
 
     def trail_stop(self, instrument: Instrument) -> bool:
         """Decisión #50: el próximo stop del broker de esta posición (el redimensionado tras la salida parcial) es un
-        ``TRAIL`` con la misma distancia y nivel inicial en el precio medio. En cripto sigue fijo (con suelo).
+        ``TRAIL`` con la misma distancia, que arranca en el mejor nivel ya alcanzado y nunca peor que el precio
+        medio. En cripto sigue fijo (con suelo).
         ``False`` si la posición no tiene stop del broker."""
         contract = self._contract(instrument)
         spec = self._ledger.stop_specs.get(contract.key)
@@ -348,8 +349,17 @@ class IbkrBroker:
         if spec is None or position is None or abs(position.quantity) <= self._settings.quantity_tolerance:
             return False
         self._ledger.stop_specs[contract.key] = replace(spec, trailing=True, breakeven=True)
+        self._advance_trailing(contract.key, position.last_price)
         self._save()
         return True
+
+    def _advance_trailing(self, key: str, price: float) -> None:
+        """Apunta el mejor precio visto de un stop trailing, para que al reponerlo no retroceda."""
+        spec = self._ledger.stop_specs.get(key)
+        pos = self._ledger.positions.get(key)
+        if spec is None or pos is None or abs(pos.quantity) <= self._settings.quantity_tolerance or pos.avg_price <= 0:
+            return
+        self._ledger.stop_specs[key] = spec.advanced(price / pos.avg_price, long=pos.quantity > 0)
 
     def take_execution_records(self) -> list[ExecutionRecord]:
         """S31: registros de ahorro de las órdenes limitadas o al cierre ya terminadas, desde la última llamada."""
@@ -555,6 +565,7 @@ class IbkrBroker:
             price = self._client.market_price(pos.contract)
             if price is not None and _valid_number(price) and price > 0:
                 pos.last_price = price
+                self._advance_trailing(pos.contract.key, price)
                 self._price_sources[pos.instrument] = self._client.price_source(pos.contract) or "ibkr"
             else:
                 self._price_sources[pos.instrument] = "ultimo_conocido"  # se mantiene el último precio del libro
@@ -989,17 +1000,13 @@ class IbkrBroker:
     ) -> None:
         assert self._account is not None
         long = action is OrderAction.SELL  # vender para cerrar = posición larga
-        raw = avg_price * (1 - spec.distance) if long else avg_price * (1 + spec.distance)
+        # Lleva ya el suelo en la entrada (S38) y, si es trailing, el mejor nivel alcanzado: reponerlo no lo aleja.
+        raw = spec.level(avg_price, long=long)
         tick = self._client.min_tick(contract)
         if not (_valid_number(tick) and tick > 0):
             raise BrokerError(f"tick mínimo inválido para {contract.key}: {tick}")
         # Al tick, nunca más holgado que el nivel del motor: en largos hacia arriba, en cortos hacia abajo.
         level = round((math.ceil(raw / tick - 1e-9) if long else math.floor(raw / tick + 1e-9)) * tick, 10)
-        if spec.breakeven:  # S38: nunca peor que el precio medio (largo: no más abajo; corto: no más arriba)
-            even = round(
-                (math.ceil(avg_price / tick - 1e-9) if long else math.floor(avg_price / tick + 1e-9)) * tick, 10
-            )
-            level = max(level, even) if long else min(level, even)
         ref = self._ledger.next_order_ref(self._settings.order_ref_prefix)
         if contract.sec_type is SecType.CRYPTO:
             if spec.trailing:
@@ -1027,8 +1034,9 @@ class IbkrBroker:
                 "TRAIL",
                 _PROTECTIVE_TIF,
                 trailing_percent=round(spec.distance * 100, 6),
-                # S38/#50: con suelo, el TRAIL arranca como mínimo en la entrada (``level`` ya lo lleva)
-                trail_stop_price=level if spec.breakeven else None,
+                # Con suelo (S38/#50) o con recorrido ya hecho, arranca en ese nivel. Sin él (recién abierta), IBKR lo
+                # calcula desde el precio de mercado.
+                trail_stop_price=level if spec.breakeven or spec.best_ratio is not None else None,
             )
         else:
             request = OrderRequest(

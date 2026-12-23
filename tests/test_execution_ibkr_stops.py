@@ -300,3 +300,54 @@ def test_without_waiting_the_stop_comes_on_the_next_sync_as_before() -> None:
     assert live_stops(broker) == []
     broker.fills(T1)
     assert len(live_stops(broker)) == 1
+
+
+def test_a_resent_trailing_stop_never_goes_back() -> None:
+    """Largo a 100 con trailing del 5 %: sube a 120 (stop 114) y baja a 116. Reponer el stop lo deja en 114."""
+    broker, client = stop_world()
+    enter(broker, client, kind=StopKind.TRAILING)
+    client.prices[SPY_C.key] = 120.0
+    broker.state(T2)
+    client.prices[SPY_C.key] = 116.0
+    broker.state(T2)
+    client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    broker.fills(T3)
+    stop = client.placed[-1]
+    assert (stop.order_type, stop.trailing_percent, stop.trail_stop_price) == ("TRAIL", 5.0, 114.0)
+
+
+def test_a_resent_trailing_stop_of_a_short_never_goes_back() -> None:
+    broker, client = stop_world()
+    enter(broker, client, direction=Direction.SHORT, kind=StopKind.TRAILING)
+    for price in (80.0, 83.0):
+        client.prices[SPY_C.key] = price
+        broker.state(T2)
+    client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    broker.fills(T3)
+    assert client.placed[-1].trail_stop_price == 84.0
+
+
+def test_the_best_trailing_level_survives_a_restart(tmp_path: Path) -> None:
+    broker, client = stop_world(tmp=tmp_path)
+    enter(broker, client, kind=StopKind.TRAILING)
+    client.prices[SPY_C.key] = 120.0
+    broker.state(T2)
+    again, _ = stop_world(client, tmp=tmp_path)
+    client.prices[SPY_C.key] = 116.0
+    again.state(T3)
+    client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    again.fills(T3)
+    assert client.placed[-1].trail_stop_price == 114.0
+
+
+def test_a_partial_exit_keeps_the_level_a_trailing_stop_had_reached() -> None:
+    broker, client = stop_world()
+    enter(broker, client, kind=StopKind.TRAILING)
+    for price in (120.0, 116.0):
+        client.prices[SPY_C.key] = price
+        broker.state(T2)
+    broker.submit_partial(verdict(SPY, Direction.FLAT, 4), T2)
+    assert broker.trail_stop(SPY)
+    broker.fills(T3)
+    stop = client.placed[-1]
+    assert (stop.quantity, stop.trail_stop_price) == (6, 114.0)  # antes volvía a la entrada (100)

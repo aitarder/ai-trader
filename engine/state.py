@@ -40,6 +40,7 @@ class StopInfo:
     stop_distance: float  # fracción del precio (de la propuesta que abrió la posición)
     kind: StopKind = StopKind.FIXED
     best_ratio: float | None = None
+    breakeven: bool = False  # tras la primera salida parcial el stop no queda peor que el precio medio (como el broker)
 
     def level(self, avg_price: float) -> float:
         """Precio que dispara el stop."""
@@ -48,8 +49,10 @@ class StopInfo:
             ratio = max(1.0, self.best_ratio) if self.direction is Direction.LONG else min(1.0, self.best_ratio)
             base = avg_price * ratio
         if self.direction is Direction.LONG:
-            return base * (1 - self.stop_distance)
-        return base * (1 + self.stop_distance)
+            level = base * (1 - self.stop_distance)
+            return max(level, avg_price) if self.breakeven else level
+        level = base * (1 + self.stop_distance)
+        return min(level, avg_price) if self.breakeven else level
 
     def hit(self, avg_price: float, close: float) -> bool:
         """True si el cierre ha cruzado el stop."""
@@ -134,6 +137,7 @@ class EngineState:
                     "stop_distance": s.stop_distance,
                     "kind": s.kind.value,
                     "best_ratio": s.best_ratio,
+                    "breakeven": s.breakeven,
                 }
                 for i, s in self.stops.items()
             ],
@@ -174,6 +178,7 @@ class EngineState:
                     float(e["stop_distance"]),
                     StopKind(e.get("kind", StopKind.FIXED.value)),
                     None if e.get("best_ratio") is None else float(e["best_ratio"]),
+                    bool(e.get("breakeven", False)),
                 )
                 for e in data["stops"]
             },

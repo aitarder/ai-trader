@@ -38,7 +38,9 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
     const pnl = (p.last_price - p.avg_price) * p.quantity;
     const pnlPct = p.avg_price > 0 ? (p.last_price / p.avg_price - 1) * Math.sign(p.quantity) : 0;
     const toStop = p.stop !== null && p.last_price > 0 ? Math.abs(p.last_price - p.stop) / p.last_price : null;
-    return { ...p, value, pnl, pnlPct, toStop };
+    // Resultado (antes de costes) si el stop salta en su nivel actual: lo que de verdad queda asegurado o en riesgo.
+    const atStop = p.stop !== null && p.avg_price > 0 ? (p.stop / p.avg_price - 1) * Math.sign(p.quantity) : null;
+    return { ...p, value, pnl, pnlPct, toStop, atStop };
   });
   const exposure = rows.reduce((a, r) => a + Math.abs(r.value), 0);
   const openPnl = rows.reduce((a, r) => a + r.pnl, 0);
@@ -93,8 +95,8 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                   <th className="num">Valor</th>
                   <th className="num">Resultado</th>
                   <th className="num">Stop</th>
-                  <th className="num" title="Lo que tiene que moverse el precio en contra para que salte el stop">
-                    Distancia al stop
+                  <th className="num" title="Lo que tiene que moverse el precio en contra para que salte el stop. Baja cuando el precio se acerca al stop, aunque el stop no se mueva">
+                    Le falta para el stop
                   </th>
                 </tr>
               </thead>
@@ -137,6 +139,11 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                       {stopKind ? (
                         <div className="muted" style={{ fontSize: 12, marginTop: 4, whiteSpace: "normal", minWidth: 110 }}>
                           {stopKind}
+                        </div>
+                      ) : null}
+                      {r.atStop !== null ? (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 4 }} title="Resultado aproximado de la posición si el stop salta en ese nivel, antes de costes">
+                          {r.atStop >= 0 ? "asegura" : "arriesga"} {pct(r.atStop, 1, true)}
                         </div>
                       ) : null}
                     </td>

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,25 @@ class StopSpec:
     distance: float  # fracción del precio medio (0,05 = 5 %)
     trailing: bool = False
     breakeven: bool = False  # S38: tras la primera salida parcial el stop no queda peor que el precio medio
+    # Trailing: mejor precio visto / precio medio (máximo en largos, mínimo en cortos). Si hay que reponer el TRAIL,
+    # arranca desde el nivel ya alcanzado y no desde el precio de ese momento. Razón y no precio: aguanta un split.
+    best_ratio: float | None = None
+
+    def advanced(self, ratio: float, *, long: bool) -> StopSpec:
+        """La misma protección con el mejor precio actualizado (un stop fijo no cambia)."""
+        if not self.trailing:
+            return self
+        best = ratio if self.best_ratio is None else (max if long else min)(self.best_ratio, ratio)
+        return self if best == self.best_ratio else replace(self, best_ratio=best)
+
+    def level(self, avg_price: float, *, long: bool) -> float:
+        """Precio del stop, sin redondear al tick. Un trailing nunca retrocede del nivel ya alcanzado."""
+        best = 1.0 if not self.trailing or self.best_ratio is None else self.best_ratio
+        if long:
+            level = avg_price * max(1.0, best) * (1 - self.distance)
+            return max(level, avg_price) if self.breakeven else level
+        level = avg_price * min(1.0, best) * (1 + self.distance)
+        return min(level, avg_price) if self.breakeven else level
 
 
 @dataclass(slots=True)
@@ -222,7 +241,12 @@ class Ledger:
                 k: {"instrument": _inst_out(i), "quantity": q} for k, (i, q) in self.pending_partials.items()
             },
             "stop_specs": {
-                k: {"distance": v.distance, "trailing": v.trailing, "breakeven": v.breakeven}
+                k: {
+                    "distance": v.distance,
+                    "trailing": v.trailing,
+                    "breakeven": v.breakeven,
+                    "best_ratio": v.best_ratio,
+                }
                 for k, v in self.stop_specs.items()
             },
             "audit": list(self.audit),
@@ -287,7 +311,12 @@ class Ledger:
             k: (_inst_in(v["instrument"]), float(v["quantity"])) for k, v in data.get("pending_partials", {}).items()
         }
         ledger.stop_specs = {
-            k: StopSpec(float(v["distance"]), bool(v.get("trailing", False)), bool(v.get("breakeven", False)))
+            k: StopSpec(
+                float(v["distance"]),
+                bool(v.get("trailing", False)),
+                bool(v.get("breakeven", False)),
+                float(v["best_ratio"]) if v.get("best_ratio") is not None else None,
+            )
             for k, v in data.get("stop_specs", {}).items()
         }
         ledger.audit = list(data.get("audit", []))
