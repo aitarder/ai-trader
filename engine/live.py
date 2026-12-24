@@ -627,11 +627,11 @@ class LiveSession:
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
-    bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
     daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
     news_recorder: NewsRecorder | None = None  # noticias gratis de IBKR grabadas en sombra (None = apagado)
+    bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -670,12 +670,12 @@ class LiveSession:
                     source_factory=self.source_factory,
                     reported_conflicts=self.reported_conflicts,
                 )
-                missing = self.bar_watch.check(self._late_bars(now), now)
-                if missing is not None:
-                    notes.append(missing)
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
             if stale:
                 notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
+            missing = self.bar_watch.check(self._late_bars(now), now) if self.config.refresh_data else None
+            if missing is not None:
+                notes.append(missing)
             for text in notes:
                 self.journal.record_note(Note(now, text), self.engine.mode)
             result = self.engine.step(now)

@@ -159,20 +159,28 @@ def news_refresher(
     *,
     max_age: timedelta = timedelta(hours=2),
     limit: int = CLASSIFY_PER_PASS,
+    journal: EngineJournal | None = None,
+    mode: str = "",
 ) -> Callable[[datetime], int]:
-    """Pasada de consulta: graba lo nuevo de cada proveedor (los que fallan se saltan) y clasifica lo pendiente.
+    """Pasada de consulta: graba lo nuevo de cada proveedor y clasifica lo pendiente.
 
+    Lo que falla (un proveedor, la clasificación) no lanza y se apunta en ``journal``, una nota por racha: con una clave
+    caducada el bot se quedaba sin sus noticias y no lo decía en ningún sitio.
     Solo se clasifica lo llegado en los últimos ``max_age`` (lo anterior ya no puede disparar nada) y como mucho
     ``limit`` por pasada: tras semanas grabando en sombra hay miles de titulares sin clasificar, y ponerse al día con
     Claude de golpe tenía el motor parado y gastaba el saldo."""
 
+    recorder = NewsRecorder(store, clients, every=timedelta(0), journal=journal, mode=mode)  # el ritmo, quien llama
+
     def refresh(now: datetime) -> int:
-        for client in clients:
-            try:
-                record_news(client, store, now=now)
-            except Exception:  # noqa: BLE001 - se sigue con los demás proveedores
-                continue
-        return classify_pending(store, classifier, clock=lambda: now, limit=limit, since=now - max_age)
+        recorder.tick(now)
+        try:
+            done = classify_pending(store, classifier, clock=lambda: now, limit=limit, since=now - max_age)
+        except Exception as exc:  # noqa: BLE001 - sin noticias nuevas, pero el análisis en directo sigue
+            recorder.failed(now, "clasificar", exc)
+            return 0
+        recorder.worked("clasificar")
+        return done
 
     return refresh
 
@@ -195,7 +203,7 @@ class NewsRecorder:
         self._journal = journal
         self._mode = mode
         self._last: datetime | None = None
-        self._failing: set[str] = set()  # proveedores que fallaron en su última pasada (ya apuntados en el diario)
+        self._failing: set[str] = set()  # lo que falló en su última pasada (ya apuntado en el diario)
         self.recorded = 0
         self.errors: list[str] = []
 
@@ -210,17 +218,21 @@ class NewsRecorder:
             try:
                 new += record_news(client, self._store, now=now)
             except Exception as exc:  # noqa: BLE001 - un proveedor caído no para el motor
-                self._fail(now, provider, f"{provider}: {type(exc).__name__}: {exc}")
+                self.failed(now, provider, exc)
             else:
-                self._failing.discard(provider)
+                self.worked(provider)
         self.recorded += new
         return new
 
-    def _fail(self, now: datetime, provider: str, text: str) -> None:
+    def worked(self, what: str) -> None:
+        self._failing.discard(what)
+
+    def failed(self, now: datetime, what: str, exc: Exception) -> None:
         # Una nota por racha de fallos, no por texto: el error de IBKR nombra los símbolos de cada pasada y, con el
         # Gateway caído, cada 5 min salía una nota distinta (y un aviso «error» al móvil).
-        first = provider not in self._failing
-        self._failing.add(provider)
+        first = what not in self._failing
+        self._failing.add(what)
+        text = f"{what}: {type(exc).__name__}: {exc}"
         self.errors.append(text)
         del self.errors[:-20]
         if first and self._journal is not None:
@@ -403,7 +415,12 @@ def build_pro(
             clients.append(ibkr)
         if clients:
             refresh = news_refresher(
-                store, clients, classifier or _classifier(settings, llm), max_age=settings.important_max_age
+                store,
+                clients,
+                classifier or _classifier(settings, llm),
+                max_age=settings.important_max_age,
+                journal=journal,
+                mode=mode,
             )
         parts.news = StoreNewsSource(
             store,

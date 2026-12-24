@@ -23,6 +23,7 @@ from events.live.settings import MacroEventSpec, load_live_settings
 from events.news.classifier import ClassificationUnavailableError
 from events.news.store import NewsClassification, NewsItem, NewsStore
 from portfolio.trade_budget import TradeOutcome
+from product_api.notificaciones import messages_from_entries
 from risk.trade_limit import DailyEntryLimit
 from tests.helpers_engine import stock
 from tests.test_engine_live_analysis import SPY, FakeFeed, make_session
@@ -357,6 +358,54 @@ def test_si_claude_no_responde_la_noticia_queda_sin_clasificar() -> None:
     store = NewsStore()
     news_refresher(store, [FakeClient()], DownClassifier())(NOW)
     assert store.count() == 1 and len(store.unclassified()) == 1
+
+
+def test_un_proveedor_de_noticias_caido_se_apunta_una_vez_por_racha(tmp_path: Path) -> None:
+    """Con la clave de Finnhub caducada el bot se quedaba sin sus noticias y no lo decía en ningún sitio."""
+    down, broken, journal = [True], [False], MemoryJournal()
+
+    class Finnhub(FakeClient):
+        provider = "finnhub"
+
+        def fetch(self, *, since: datetime) -> list[NewsItem]:
+            if down[0]:
+                raise OSError("HTTP Error 401: Unauthorized")
+            return []
+
+    class Classifier(FakeClassifier):
+        def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
+            if broken[0]:
+                raise KeyError("sentido")
+            return super().classify(item, classified_at=classified_at)
+
+    source = build_pro(
+        LiveProConfig(news=True),
+        universe=[SPY],
+        journal=journal,
+        mode="paper",
+        state_dir=tmp_path,
+        analysis_enabled=True,
+        store=NewsStore(),
+        news_clients=[Finnhub(), FakeClient()],
+        classifier=Classifier(),
+    ).news
+    assert source is not None
+
+    def after(minutes: int) -> list[str]:
+        source.important_news(as_of=NOW + timedelta(minutes=minutes))
+        return [n.message for n in journal.notes]
+
+    first = "noticias: finnhub: OSError: HTTP Error 401: Unauthorized"
+    broken[0] = True
+    assert after(0) == [first, "noticias: clasificar: KeyError: 'sentido'"]
+    assert len(after(5)) == len(after(10)) == 2, "la misma racha no se repite en cada pasada"
+    broken[0] = False
+    assert source.important_news(as_of=NOW + timedelta(minutes=15)), "la del otro proveedor sí se usa"
+    down[0] = False
+    assert len(after(20)) == 2
+    down[0] = True
+    assert after(25)[2:] == [first]
+    assert messages_from_entries([{"tipo": "note", "at": NOW.isoformat(), "mensaje": first}]) == []  # solo al diario
 
 
 def test_encender_las_noticias_no_clasifica_los_meses_grabados_en_sombra() -> None:
