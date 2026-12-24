@@ -520,3 +520,57 @@ def test_la_ejecucion_repetida_no_cuenta_dos_veces() -> None:
     client.execs.append(replace(client.execs[-1]))  # IBKR la repite al reconectar
     broker.fills(T2)
     assert alive_stops(broker) == [(stop, 6)] and broker._ledger.orders[stop].executed == 4
+
+
+def test_una_orden_a_la_que_le_faltan_ejecuciones_por_llegar_sigue_en_curso() -> None:
+    """IBKR la daba por ejecutada entera y el motor la soltaba: lo que llegaba después era «¿orden manual?»."""
+    broker, client = world()
+    enter(broker, client)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
+    client.execute(client.last_ref(), quantity=6, price=101.0, at=T2)
+    client.execute(client.last_ref(), quantity=4, price=101.0, at=T2)
+    late = client.execs.pop()
+    assert [f.quantity for f in broker.fills(T2)] == [-6]
+    assert broker.pending_instruments() == {SPY}
+    client.execs.append(late)
+    assert [f.quantity for f in broker.fills(T2 + timedelta(seconds=5))] == [-4]
+    assert broker.pending_instruments() == frozenset()
+
+
+def test_unas_ejecuciones_que_no_llegan_nunca_no_dejan_el_activo_bloqueado() -> None:
+    broker, client = world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    client.execs.clear()
+    broker.fills(T1)
+    assert broker.pending_instruments() == {SPY}
+    broker.fills(T2)
+    assert broker.pending_instruments() == frozenset()
+
+
+def test_el_libro_olvida_las_ordenes_terminadas_hace_semanas(tmp_path: Path) -> None:
+    """Se reescribe entero en cada cambio: con todas las órdenes de tres meses, cada paso se haría más lento."""
+    broker, client = world(tmp=tmp_path)
+    client.prices[SPY_KEY] = 100.0
+    stop = enter(broker, client)
+    entry = client.placed[0].order_ref
+    for day in range(0, 14):
+        broker.state(T2 + timedelta(days=day))
+    assert set(Ledger.load(tmp_path / "ledger.json").orders) == {stop}  # la entrada ya no; el stop sigue vivo
+    broker = restart(client, tmp_path)  # IBKR aún se acuerda de las dos y repite la ejecución de la entrada
+    assert [p.quantity for p in broker.state(T2 + timedelta(days=14)).positions] == [10]
+    assert alive_stops(broker) == [(stop, 10)] and entry not in broker._ledger.orders
+
+
+def test_una_orden_que_revive_no_se_olvida() -> None:
+    contract = make_broker()[0]._contract(AAPL)
+    order = OrderRecord("aitrader-x-1", AAPL, contract, OrderAction.BUY, 10, T0, status=OrderStatus.REJECTED)
+    ledger = Ledger(orders={order.order_ref: order})
+    ledger.forget_old_orders(T0)
+    order.status = OrderStatus.SUBMITTED
+    ledger.forget_old_orders(T0 + timedelta(days=9))
+    order.status = OrderStatus.FILLED
+    ledger.forget_old_orders(T0 + timedelta(days=12))
+    assert ledger.orders and Ledger.from_dict(ledger.to_dict()).orders == ledger.orders
+    ledger.forget_old_orders(T0 + timedelta(days=30))
+    assert not ledger.orders

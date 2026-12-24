@@ -114,9 +114,13 @@ class ReportsPendingOrders(Protocol):
 @runtime_checkable
 class AcknowledgesFills(Protocol):
     """Extra opcional del broker (``IbkrBroker`` lo cumple): el motor confirma que ya apuntó y guardó el último lote
-    de ``fills``. Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del diario)."""
+    de ``fills`` (por su número). Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del
+    diario)."""
 
-    def ack_fills(self) -> None: ...
+    @property
+    def fills_batch(self) -> int: ...
+
+    def ack_fills(self, batch: int | None = None) -> None: ...
 
 
 class EntryCalendar(Protocol):
@@ -328,7 +332,7 @@ class Engine:
         self._warned_no_stop: set[Instrument] = set()
         self._warned_no_partial: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
-        self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
+        self._restarted = True  # el broker puede estar esperando la confirmación de un lote ya apuntado
 
         saved = load_state(self.config.state_path) if self.config.state_path else None
         if saved is None:
@@ -604,22 +608,16 @@ class Engine:
         return frozenset()
 
     def _collect_fills(self, now: datetime) -> list[Fill]:
-        delivered = self.broker.fills(now)
-        for fill in delivered:
+        if self._restarted:
+            # Tras un reinicio el broker repite el lote que no llegó a confirmarse, salvo que sea el último que quedó en
+            # el estado guardado (apuntado en el diario y aplicado): ese se confirma ahora.
+            if isinstance(self.broker, AcknowledgesFills) and self._state.last_batch is not None:
+                self.broker.ack_fills(self._state.last_batch)
+            self._restarted = False
+        fills = list(self.broker.fills(now))
+        for fill in fills:
             if fill.filled_at > now:
                 raise LookAheadError(f"el broker devolvió una ejecución futura ({fill.filled_at.isoformat()})")
-        fills = list(delivered)
-        if self._restarted:
-            # Tras un reinicio el broker repite el lote que no llegó a confirmarse; lo que ya está en el estado
-            # guardado (apuntado en el diario y aplicado) no se vuelve a contar.
-            already = list(self._state.last_fills)
-            fills = []
-            for fill in delivered:
-                if fill in already:
-                    already.remove(fill)
-                else:
-                    fills.append(fill)
-            self._restarted = False
         alive = self._broker_pending() if fills else frozenset()
         # IBKR reparte una misma orden en varias ejecuciones: la pendiente no se suelta hasta haber visto todo el lote.
         ended: set[Instrument] = set()
@@ -659,25 +657,26 @@ class Engine:
         for instrument in ended:
             self._state.pending.pop(instrument, None)
         self._record_execution_style(now)
-        if delivered:
+        if fills:
             # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
-            # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
-            self._state.last_fills = list(delivered)
+            # confirman al broker (si cae entre medias, se le confirman al volver: ``last_batch``).
+            if isinstance(self.broker, AcknowledgesFills):
+                self._state.last_batch = self.broker.fills_batch
             self._save()
             if isinstance(self.broker, AcknowledgesFills):
-                self.broker.ack_fills()
+                self.broker.ack_fills(self._state.last_batch)
         return fills
 
     def _apply_order_fill(self, instrument: Instrument, order: PendingOrder, *, done: bool) -> None:
-        """Stop y salidas parciales tras una ejecución de una orden del motor. ``done=False``: ejecución parcial, el
-        broker aún tiene la orden viva (o un ``Fill`` suyo por entregar); la entrada guarda ya su stop."""
-        if order.direction is not Direction.FLAT:
-            self._state.stops[instrument] = StopInfo(order.direction, order.stop_distance, order.stop_kind)
-            if done:
-                self._remember_partials(instrument, order)
-        elif done and not order.partial:  # S38: tras una salida parcial el resto sigue con su stop
-            self._state.stops.pop(instrument, None)
-            self._state.partials.pop(instrument, None)
+        """Stop y salidas parciales tras una ejecución de una entrada. ``done=False``: ejecución parcial, el broker aún
+        tiene la orden viva (o un ``Fill`` suyo por entregar), pero guarda ya su stop. Con un cierre no hay nada que
+        hacer aquí: el stop se olvida cuando ya no hay posición (``_drop_closed_stops``), no antes, porque un cierre
+        puede quedarse a medias (el resto sigue abierto y necesita su stop)."""
+        if order.direction is Direction.FLAT:
+            return
+        self._state.stops[instrument] = StopInfo(order.direction, order.stop_distance, order.stop_kind)
+        if done:
+            self._remember_partials(instrument, order)
 
     def _record_broker_stop(self, instrument: Instrument, hits: Sequence[Fill], now: datetime) -> None:
         """El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor: lo apunta y, si cerró

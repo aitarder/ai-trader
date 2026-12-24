@@ -5,7 +5,7 @@
 - Stops de las posiciones abiertas (dirección, tipo y ``stop_distance`` de la propuesta que las abrió).
 - Órdenes enviadas aún sin ejecutar (para no duplicarlas) y entradas soltadas sin ejecución (canceladas o
   anuladas por el kill-switch: si su ejecución llega tarde, recupera su stop aunque el motor se haya reiniciado).
-- Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
+- Número del último lote de ejecuciones apuntado en el diario (para que el broker no lo repita tras un reinicio).
 - Última vela evaluada de cada activo (para no volver a decidir sobre la misma vela tras reiniciar).
 - Último ``now`` (el reloj nunca retrocede).
 - S36: libro de operaciones cerradas (presupuesto diario del director) y contador del techo diario de ``risk/``.
@@ -21,9 +21,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Fill, Instrument, StopKind
+from core.contracts import Direction, Instrument, StopKind
 from core.files import write_text
-from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
+from engine.journal import instrument_from_dict, instrument_to_dict, parse_dt
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +119,7 @@ class EngineState:
     stops: dict[Instrument, StopInfo] = field(default_factory=dict)
     pending: dict[Instrument, PendingOrder] = field(default_factory=dict)
     released: dict[Instrument, PendingOrder] = field(default_factory=dict)
-    last_fills: list[Fill] = field(default_factory=list)
+    last_batch: int | None = None
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
     director: dict[str, Any] = field(default_factory=dict)  # memoria del director (salida por tiempo, S9)
@@ -156,7 +156,7 @@ class EngineState:
             ],
             "pending": [_pending_out(i, p) for i, p in self.pending.items()],
             "released": [_pending_out(i, p) for i, p in self.released.items()],
-            "last_fills": [fill_to_dict(f) for f in self.last_fills],
+            "last_batch": self.last_batch,
             "last_seen": [
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
@@ -197,7 +197,7 @@ class EngineState:
             },
             pending=dict(_pending_in(e) for e in data["pending"]),
             released=dict(_pending_in(e) for e in data.get("released", [])),
-            last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
+            last_batch=None if data.get("last_batch") is None else int(data["last_batch"]),
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
             director=dict(data.get("director") or {}),

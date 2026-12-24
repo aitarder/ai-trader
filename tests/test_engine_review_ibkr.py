@@ -238,7 +238,7 @@ def test_lote_de_fills_no_se_pierde_ni_se_duplica_tras_un_reinicio(tmp_path: Pat
     client.execute(client.last_ref(), price=100.0, at=avail(3) + timedelta(hours=2))
     broker = engine.broker
     assert isinstance(broker, IbkrBroker)
-    broker.ack_fills = lambda: None  # type: ignore[method-assign]  # cae justo después de guardar el estado
+    broker.ack_fills = lambda *_: None  # type: ignore[method-assign]  # cae justo después de guardar el estado
     engine.step(avail(4))
     assert len(journal.fills) == 1
     client.connected = False

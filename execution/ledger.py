@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,9 @@ from core.files import write_text
 from execution.ibkr_client import ContractSpec, OrderAction, OrderStatus, SecType
 
 LEDGER_VERSION = 1
+# IBKR repite al reconectar las órdenes y ejecuciones del día (TWS, si se le pide, las de una semana): pasado este
+# tiempo desde que terminó, una orden ya no hace falta.
+KEEP_ENDED_ORDERS = timedelta(days=10)
 
 
 @dataclass(slots=True)
@@ -65,6 +68,7 @@ class OrderRecord:
     # Entradas: el stop que debe llevar la posición que abran. Va con la orden para que no se pierda si la conexión
     # (o el proceso) cae justo al enviarla.
     stop: StopSpec | None = None
+    ended_at: datetime | None = None  # primer repaso (uno al día) en que estaba terminada
 
     @property
     def remaining(self) -> float:
@@ -134,6 +138,7 @@ class Ledger:
     awaiting_commission: dict[str, PendingFill] = field(default_factory=dict)
     outbox: list[Fill] = field(default_factory=list)
     inflight: list[Fill] = field(default_factory=list)  # último lote de ``fills`` aún sin confirmar por el motor
+    batch: int = 0  # número de ese lote: con él el motor dice, al volver, si llegó a apuntarlo
     halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
     pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
     # S38: salidas parciales a la espera de que IBKR confirme la cancelación del stop (que se repone más pequeño)
@@ -186,6 +191,17 @@ class Ledger:
         self.order_seq += 1
         return f"{prefix}-{self.ledger_id}-{self.order_seq}"
 
+    def forget_old_orders(self, now: datetime) -> None:
+        """Quita las órdenes terminadas hace más de ``KEEP_ENDED_ORDERS``. El libro se reescribe entero varias veces por
+        paso: con las órdenes de meses dentro, cada paso sería más lento y gastaría más disco."""
+        for ref, order in list(self.orders.items()):
+            if not order.status.is_terminal:
+                order.ended_at = None  # IBKR puede dar por viva una que parecía rechazada o perdida
+            elif order.ended_at is None:
+                order.ended_at = now
+            elif now - order.ended_at > KEEP_ENDED_ORDERS:
+                del self.orders[ref]
+
     # --- Persistencia --------------------------------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
@@ -233,6 +249,7 @@ class Ledger:
                     "reported": o.reported,
                     "executed": o.executed,
                     "stop": None if o.stop is None else _stop_out(o.stop),
+                    "ended_at": _dt_out(o.ended_at),
                 }
                 for ref, o in self.orders.items()
             },
@@ -248,6 +265,7 @@ class Ledger:
             },
             "outbox": [_fill_out(f) for f in self.outbox],
             "inflight": [_fill_out(f) for f in self.inflight],
+            "batch": self.batch,
             "halted_reason": self.halted_reason,
             "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
             "pending_partials": {
@@ -305,6 +323,7 @@ class Ledger:
                 # Libros de antes de contarlas: lo que decía IBKR (el libro las aplicaba en la misma sincronización).
                 executed=float(o.get("executed", o.get("filled", 0.0))),
                 stop=_stop_in(o["stop"]) if o.get("stop") is not None else None,
+                ended_at=_dt_in_opt(o.get("ended_at")),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():
@@ -313,6 +332,7 @@ class Ledger:
             )
         ledger.outbox = [_fill_in(f) for f in data.get("outbox", [])]
         ledger.inflight = [_fill_in(f) for f in data.get("inflight", [])]
+        ledger.batch = int(data.get("batch", 0))
         ledger.halted_reason = data.get("halted_reason")
         ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
         ledger.pending_partials = {

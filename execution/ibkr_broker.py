@@ -637,17 +637,27 @@ class IbkrBroker:
         ready = sorted((f for f in self._ledger.outbox if f.filled_at <= now), key=lambda f: f.filled_at)
         self._ledger.outbox = [f for f in self._ledger.outbox if f.filled_at > now]
         if not self._redelivered:
-            # Primera llamada de este proceso: el lote que el anterior entregó y no llegó a confirmar se repite
-            # (el motor descarta lo que ya había apuntado). Después, cada llamada confirma la anterior.
+            # Primera llamada de este proceso: el lote que el anterior entregó y no llegó a confirmar se repite.
+            # Después, cada llamada confirma la anterior.
             self._redelivered = True
             ready = sorted([*self._ledger.inflight, *ready], key=lambda f: f.filled_at)
         self._ledger.inflight = list(ready)
+        if ready:
+            self._ledger.batch += 1
         self._save()
         return ready
 
-    def ack_fills(self) -> None:
-        """El motor ya apuntó (y guardó) el último lote de ``fills``: no hace falta repetirlo tras un reinicio."""
-        if self._ledger.inflight:
+    @property
+    def fills_batch(self) -> int:
+        """Número del último lote (con ejecuciones) que entregó ``fills``."""
+        return self._ledger.batch
+
+    def ack_fills(self, batch: int | None = None) -> None:
+        """El motor ya apuntó (y guardó) el último lote de ``fills``: no hace falta repetirlo tras un reinicio.
+
+        ``batch``: solo si es ese lote. Al arrancar, el motor confirma así el último que apuntó: comparar las
+        ejecuciones no vale, porque IBKR reparte una orden en trozos idénticos (mismo segundo, cantidad y precio)."""
+        if self._ledger.inflight and batch in (None, self._ledger.batch):
             self._ledger.inflight = []
             self._save()
 
@@ -681,6 +691,7 @@ class IbkrBroker:
             recent = last_at is not None and now - last_at <= DAY_START_MAX_GAP
             ledger.day = day
             ledger.day_start_equity = ledger.last_equity if recent and ledger.last_equity is not None else equity
+            ledger.forget_old_orders(now)
         ledger.last_equity = equity
         ledger.peak_equity = equity if ledger.peak_equity is None else max(ledger.peak_equity, equity)
         ledger.last_state_at = now
@@ -724,11 +735,14 @@ class IbkrBroker:
         return [o for o in self._ledger.orders.values() if not o.status.is_terminal and o.protective]
 
     def pending_instruments(self) -> frozenset[Instrument]:
-        """Activos con alguna orden viva en IBKR o con una ejecución que ``fills`` aún no ha entregado (esperando
-        su comisión, o con hora posterior al ``now`` del último paso). Una cancelada o rechazada sin ejecuciones
-        deja de contar: así el motor sabe que no llegará su ``Fill`` y puede volver a decidir sobre el activo; y
-        mientras quede un ``Fill`` por llegar, el motor no da la orden por perdida."""
+        """Activos con alguna orden viva en IBKR o con una ejecución que ``fills`` aún no ha entregado (que IBKR ya da
+        por hecha pero no ha mandado, esperando su comisión, o con hora posterior al ``now`` del último paso). Una
+        cancelada o rechazada sin ejecuciones deja de contar: así el motor sabe que no llegará su ``Fill`` y puede
+        volver a decidir sobre el activo; y mientras quede un ``Fill`` por llegar, no da la orden por perdida."""
         undelivered = [f.instrument for f in self._ledger.outbox]
+        tol = self._settings.quantity_tolerance
+        owed = {o.contract.key: o.instrument for o in self._ledger.orders.values() if o.filled > o.executed + tol}
+        undelivered += [i for key, i in owed.items() if self._now is not None and self._lagging(key, self._now)]
         undelivered += [p.instrument for p in self._ledger.awaiting_commission.values()]
         undelivered += list(self._ledger.pending_flats.values())  # FLAT esperando a que se anulen las entradas
         undelivered += [i for i, _ in self._ledger.pending_partials.values()]  # parcial esperando al stop

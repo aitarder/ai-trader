@@ -37,8 +37,8 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Órdenes a IBKR, rechazos, fills, comisión | `execution/ibkr_broker.py` | `execution/ib_async_client.py`, `execution/ibkr_client.py` |
 | "sin conexión con IBKR", puerto, cuenta paper | `execution/settings.py` (`.env`), `execution/ib_async_client.py` | `servidor/GUIA_WINDOWS.md` → "Si algo va mal" |
 | **Motor PARADO**, descuadre de posiciones (`ReconciliationError`) | `execution/ibkr_broker.py` (reconciliación), `execution/ledger.py` | `.env` → `IBKR_IGNORAR` (lo lee `engine/live.py`) |
-| Stops en IBKR (`TRAIL`, `STP LMT`): falta, sobra o tarda un paso | `execution/ibkr_broker.py` (`_manage_protective`; `_settle` espera las cancelaciones) | `execution/ledger.py` (`OrderRecord`: `executed`, `stop`), `tools/probar_stops_ibkr.py`, `tests/test_execution_ibkr_stops.py`, `tests/test_execution_ibkr_revision.py` |
-| «¿orden manual?», pausa tras stop que no salta, órdenes en varias ejecuciones | `engine/runner.py` (`_collect_fills`, `_reconcile_pending`) | `engine/state.py` (`PendingOrder.takes`), `tests/test_engine_fills_reinicios.py` |
+| Stops en IBKR (`TRAIL`, `STP LMT`): falta, sobra o tarda un paso | `execution/ibkr_broker.py` (`_manage_protective`; `_settle` espera las cancelaciones) | `execution/ledger.py` (`OrderRecord`: `executed`, `stop`), `tools/probar_stops_ibkr.py`, `tests/test_execution_ibkr_stops.py`, `tests/test_execution_ibkr_revision.py`; mezclas al azar de cortes, rechazos y apagones: `tests/test_execution_ibkr_caos.py` |
+| «¿orden manual?», pausa tras stop que no salta, órdenes en varias ejecuciones | `engine/runner.py` (`_collect_fills`, `_reconcile_pending`) | `engine/state.py` (`PendingOrder.takes`), `tests/test_engine_fills_reinicios.py`, `tests/test_engine_caos.py` (motor entero con IBKR portándose mal) |
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
 | El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
 | «Ya hay un motor en marcha» y no lo hay (código 3) | `engine/live.py` (`process_lock`, `_abandoned_lock`) | `engine_state/live.lock`, `tests/test_engine_live_reinicios.py` |
@@ -65,7 +65,10 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
 | Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
-| Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3) |
+| Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3); sus tests en `app/tests/` (`npm test` dentro de `app/`) |
+| La app en blanco, «La app ha tenido un fallo» o «Esta pantalla ha tenido un fallo» | `app/src/Root.tsx`, `app/src/components/ErrorBoundary.tsx` | `app/src/lib/settings.tsx` (ajustes guardados), `app/tests/app.test.tsx` |
+| Una casilla de número entiende otra cosa (1,5 → 15) | `app/src/components/NumberInput.tsx`, `app/src/lib/numbers.ts` | `app/tests/numeros.test.tsx` |
+| Gráfico con la hora, el zoom o los dibujos mal en velas de menos de un día | `app/src/lib/velas.ts`, `app/src/lib/analisisPrimitive.ts` | `app/src/views/Graficos.tsx`, `app/tests/graficos.test.tsx` |
 | La app solo enseña datos de demo | `app/src/lib/api.ts`, `app/src/lib/demo*.ts` | `product_api/app.py` |
 | Asistente de primer arranque, claves | `product_api/conexiones.py`, `conexiones_routes.py` | `app/src/views/Asistente.tsx` |
 | La app no abre en el móvil / «Conectar mi móvil» | `product_api/tailscale_app.py` (`TeamListener`), `bot_local_routes.py` (`watch_team_listener`), `app.py` (`find_web_dir`) | `app/src/views/BotLocal.tsx` (`MovilSeccion`), `app/src/components/MobileNav.tsx`, `tests/test_product_api_panel_remoto.py` |
@@ -74,7 +77,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | El disco se llena de carpetas `_MEI*` en la carpeta temporal | `product_api/limpieza.py` | `product_api/sidecar.py`, `tests/test_product_api_limpieza.py` |
 | Config no se carga / clave desconocida | `core/config.py` | `config/<nombre>.example.yaml` y el `params.py`/`settings.py` del módulo |
 | Instalar o arrancar en local | `tools/instalar.py`, `tools/arrancar.py` | `Instalar.*`, `Arrancar.*`, `arrancar.sh` |
-| CI en rojo | `.github/workflows/ci.yml` | el test que falla: `tests/test_<modulo>_*.py` |
+| CI en rojo | `.github/workflows/ci.yml` | el test que falla: `tests/test_<modulo>_*.py` (trabajo `checks`) o `app/tests/*.test.tsx` (trabajo `app`) |
 
 ## 2. Surface (Windows, donde corre el paper)
 
@@ -98,7 +101,7 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 | `Validacion` | `/validacion` | `validacion.py` → `tools/validar_todo.py` |
 | `Estrategias` | `/estrategias`, `/estrategias/semanal` | `app.py`, `panel_estrategias.py` |
 | `Aprendizaje` | `/aprendizaje*` | `aprendizaje.py` |
-| `Chat` | `/chat` | `chat.py` |
+| `Chat` | `/chat` | `chat.py` (la conversación la guarda `app/src/lib/chat.ts`) |
 | `Salud`, `InformeSemanal`, `DecisionExtra` | `/salud`, `/informe-semanal`, `/diario/decision` | `funcional.py`, `funcional_routes.py` |
 | `Equipo`, `Acceso` | `/equipo/*` | `equipo.py`, `equipo_routes.py` |
 | `Asistente`, `Ajustes` | `/conexiones*`, `/capital`, `/modo` | `conexiones*.py`, `app.py` |

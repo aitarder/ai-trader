@@ -783,16 +783,16 @@ def test_capital_infinito_en_la_config_del_motor_se_rechaza() -> None:
 
 
 def test_estado_antiguo_sin_soltadas_ni_lote_ni_base_se_carga() -> None:
-    """Compatibilidad: estados guardados antes de ``released``, ``last_fills`` y ``base_quantity``."""
+    """Compatibilidad: estados guardados antes de ``released``, ``last_batch`` y ``base_quantity``."""
     from engine.state import EngineState, PendingOrder
 
     order = PendingOrder(day(1), Direction.LONG, 10, 100.0, 0.02, base_quantity=5.0)
     state = EngineState(allocated_capital=1_000, pending={AAA: order}, released={AAA: order})
     data = state.to_dict()
     assert EngineState.from_dict(data).released[AAA] == order
-    del data["released"], data["last_fills"], data["pending"][0]["base_quantity"]
+    del data["released"], data["last_batch"], data["pending"][0]["base_quantity"]
     old = EngineState.from_dict(data)
-    assert old.released == {} and old.last_fills == [] and old.pending[AAA].base_quantity is None
+    assert old.released == {} and old.last_batch is None and old.pending[AAA].base_quantity is None
     assert old.pending[AAA].remaining(15.0) == 10  # sin base conocida se proyecta la orden entera
 
 

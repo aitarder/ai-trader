@@ -462,3 +462,55 @@ def test_posicion_cerrada_por_el_stop_no_deja_restos(stop_kind: StopKind) -> Non
     w.client.execute(stop.order_ref, price=95.0, at=avail(3) + 6 * MIN)
     w.engine.step(avail(3) + 10 * MIN)
     assert w.engine.stops == {} and w.engine._state.partials == {}
+
+
+# --- apagones con las ejecuciones en la mano -------------------------------------------------------------------------
+
+
+def _reborn(w: World, script: dict[datetime, Direction], tmp: Path) -> World:
+    w.client.connected = False
+    return world(script, tmp=tmp, client=w.client)
+
+
+def test_dos_ejecuciones_identicas_con_un_reinicio_en_medio_cuentan_las_dos(tmp_path: Path) -> None:
+    """IBKR reparte una orden en trozos iguales (mismo segundo, cantidad y precio). Al volver a arrancar, el segundo
+    se tomaba por una repetición del primero: el diario y el resultado de la operación se quedaban cortos."""
+    script = {_day(3): Direction.LONG}
+    w = world(script, tmp=tmp_path)
+    w.engine.step(avail(3))
+    entry = w.client.last_ref()
+    w.client.execute(entry, quantity=5, at=avail(3) + MIN)
+    w.engine.step(avail(3) + 5 * MIN)
+    w.client.execute(entry, quantity=5, at=avail(3) + MIN)
+    again = _reborn(w, script, tmp_path)
+    again.engine.step(avail(3) + 10 * MIN)
+    assert [f.quantity for f in w.journal.fills + again.journal.fills] == [5, 5]
+    assert SPY not in again.engine.pending and again.engine.ledger.to_dict()["open"][0]["quantity"] == 10
+
+
+def test_un_lote_igual_al_anterior_que_no_llego_a_apuntarse_se_repite(tmp_path: Path) -> None:
+    script = {_day(3): Direction.LONG}
+    w = world(script, tmp=tmp_path)
+    w.engine.step(avail(3))
+    entry = w.client.last_ref()
+    w.client.execute(entry, quantity=5, at=avail(3) + MIN)
+    w.engine.step(avail(3) + 5 * MIN)
+    w.client.execute(entry, quantity=5, at=avail(3) + MIN)
+    assert len(w.broker.fills(avail(3) + 10 * MIN)) == 1  # entregado, pero se va la luz antes de apuntarlo
+    again = _reborn(w, script, tmp_path)
+    again.engine.step(avail(3) + 15 * MIN)
+    assert [f.quantity for f in again.journal.fills] == [5]
+
+
+def test_un_cierre_que_se_queda_a_medias_deja_el_resto_con_su_stop() -> None:
+    """Una venta del día ejecutada solo en parte al cerrar la bolsa: el motor olvidaba el stop de lo que quedaba."""
+    w = world({_day(3): Direction.LONG, _day(5): Direction.SHORT})
+    open_long(w)
+    w.engine.step(avail(5))
+    close = w.client.last_ref()
+    w.client.execute(close, quantity=6, at=avail(5) + MIN)
+    w.client.finish(close, OrderStatus.CANCELLED, "fin de sesión")
+    w.engine.step(avail(5) + 5 * MIN)
+    assert SPY not in w.engine.pending and w.engine.stops[SPY].direction is Direction.LONG
+    assert [o.quantity for o in w.broker.protective_orders()] == [4]
+    assert not w.notes("sin stop conocido")
