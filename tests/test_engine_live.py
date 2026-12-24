@@ -429,3 +429,39 @@ def test_candado_de_un_proceso_vivo_no_se_roba(tmp_path: Path) -> None:
     with pytest.raises(LockedError, match="ya hay un motor"), process_lock(lock, datetime(2026, 12, 16, tzinfo=UTC)):
         pass
     assert lock.exists()
+
+
+def test_si_el_proveedor_se_cae_sale_un_solo_aviso_y_otro_al_volver() -> None:
+    symbols = [f"S{i}" for i in range(9)]
+    assets = [LiveAsset(Instrument(s, AssetClass.STOCK, "USD", "NASDAQ"), "falsa") for s in symbols]
+    store, cfg = BarStore(MemoryBackend()), load_data_config()
+    reported: set[str] = set()
+    source = FakeSource(fail=True)
+
+    def run() -> list[str]:
+        return refresh_bars(
+            assets,
+            store,
+            cfg,
+            day(5),
+            refresh_days=10,
+            history_start=START,
+            source_factory=lambda s, c: source,
+            reported_failures=reported,
+        )
+
+    notes = run()
+    assert len(notes) == 1 and "no se pudo actualizar S0, S1" in notes[0] and "y 3 más" in notes[0]
+    assert run() == []  # sigue caído: no se repite en cada paso
+    source.fail = False
+    assert run() == ["datos: las velas vuelven a actualizarse en todos los activos"]
+    assert reported == set() and run() == []
+
+
+def test_un_activo_que_sale_de_la_lista_no_se_queda_como_averiado() -> None:
+    from engine.live import _failure_notes
+
+    reported = {"VIEJO", "SPY"}
+    assert _failure_notes({}, {"SPY"}, reported) == []  # SPY no tocaba: sigue averiado; VIEJO ya no está
+    assert reported == {"SPY"}
+    assert _failure_notes({}, set(), reported) == ["datos: las velas vuelven a actualizarse en todos los activos"]
