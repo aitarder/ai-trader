@@ -162,6 +162,19 @@ def test_dia_objetivo_tras_el_cierre_y_fin_de_semana() -> None:
     assert target_day(datetime(2026, 12, 20, 12, 0, tzinfo=UTC)) == DAY  # domingo → viernes
 
 
+def test_en_festivo_no_hay_informe_nuevo_ni_aviso_vacio(tmp_path: Path) -> None:
+    """El 25-12 (viernes, sin bolsa) salía un «Resumen del día» sin nada que contar."""
+    assert target_day(datetime(2026, 12, 25, 22, 0, tzinfo=UTC)) == date(2026, 12, 24)
+    assert target_day(datetime(2026, 12, 28, 15, 0, tzinfo=UTC)) == date(2026, 12, 24)  # lunes: aún el jueves
+    path = tmp_path / "journal.jsonl"
+    path.write_text(json.dumps(_equity("2026-12-24T18:00:00+00:00", 10_000.0)) + "\n", encoding="utf-8")
+    journal = MemoryJournal()
+    runner = DailyReportRunner(path, tmp_path / "informes", journal, "paper")
+    assert runner.tick(datetime(2026, 12, 24, 21, 30, tzinfo=UTC)) is not None
+    assert runner.tick(datetime(2026, 12, 25, 21, 30, tzinfo=UTC)) is None
+    assert len(journal.notes) == 1
+
+
 def test_runner_una_vez_por_dia_y_nota_para_el_movil(tmp_path: Path) -> None:
     path = tmp_path / "journal.jsonl"
     path.write_text("".join(json.dumps(e) + "\n" for e in _journal()), encoding="utf-8")

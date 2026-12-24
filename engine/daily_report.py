@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo
 from core.config import load_config
 from core.files import write_text
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
+from engine.market_calendar import UsMarketCalendar
 from engine.narrator import explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
 
@@ -406,10 +407,11 @@ def _add_decision(report: DailyReport, entry: Mapping[str, Any], at: datetime) -
 
 
 def target_day(now: datetime, after: time = DEFAULT_AFTER) -> date:
-    """Último día de bolsa (lunes a viernes) cuyo informe ya toca a la hora ``now``."""
+    """Último día con sesión en Nueva York (ni fin de semana ni festivo) cuyo informe ya toca a la hora ``now``."""
     local = now.astimezone(NY)
+    calendar = UsMarketCalendar()
     day = local.date() if local.time() >= after else local.date() - timedelta(days=1)
-    while day.weekday() >= 5:
+    while not calendar.is_trading_day(day):  # en festivo no hay nada que contar: saldría un resumen vacío al móvil
         day -= timedelta(days=1)
     return day
 

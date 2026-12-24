@@ -10,7 +10,7 @@ import io
 import os
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from core.contracts import (
+    AssetClass,
     DecisionRecord,
     Direction,
     Fill,
@@ -26,9 +27,11 @@ from core.contracts import (
     TradeProposal,
 )
 from engine.journal import EquityPoint, JsonlJournal, decision_to_dict
+from engine.live import LiveAsset, LiveConfig
 from portfolio.ml_weights import ModelStore, WeightModel
 from product_api import funcional
 from product_api.validacion import ValidationProblem, ValidationRunner
+from tests.helpers_engine import stock
 from tests.test_portfolio_ml_weights import SPY, T0, decision, signal, world
 
 NOW = T0 + timedelta(days=100)
@@ -40,6 +43,7 @@ class Paths:
 
     state_dir: Path
     journal_path: Path
+    store_path: Path | None = None
 
     @property
     def status_path(self) -> Path:
@@ -146,6 +150,41 @@ def test_salud_candado_reciente_y_atascado(tmp_path: Path) -> None:
     os.utime(lock, (old, old))
     stuck = funcional.health(s, inputs(tmp_path), now)  # type: ignore[arg-type]
     assert stuck["candado"]["atascado"] and "bórralo" in stuck["candado"]["texto"] and not stuck["ok"]
+
+
+def test_salud_el_candado_desaparece_mientras_se_lee(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """El motor quita el candado al acabar cada paso: si pasaba entre mirar y leer, la pantalla de Salud daba error."""
+    s = status_file(tmp_path, NOW - timedelta(minutes=1))
+    lock = tmp_path / "live.lock"
+    lock.write_text("pid 123", encoding="utf-8")
+    original = Path.read_text
+
+    def gone(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == lock:
+            raise FileNotFoundError(str(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    h = funcional.health(s, inputs(tmp_path), NOW)  # type: ignore[arg-type]
+    assert h["candado"]["existe"] is False and h["motor"]["estado"] == "vivo"
+
+
+def test_salud_conoce_festivos_y_cierres_a_las_13_como_el_motor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """En festivo el motor en tiempo real no da pasos y la salud decía «Parado o atascado: el mercado está abierto»."""
+    config = LiveConfig.from_config()
+    stocks = tuple(a for a in config.assets if a.instrument.asset_class is AssetClass.STOCK) or (
+        LiveAsset(stock("AAPL"), "yahoo:1h"),
+    )
+    for enabled, christmas, eve_afternoon in ((True, False, False), (False, True, True)):
+        live = replace(config, assets=stocks, realtime=replace(config.realtime, enabled=enabled))
+        monkeypatch.setattr(LiveConfig, "from_config", classmethod(lambda cls, live=live: live))
+        got = funcional.default_health_inputs(Paths(tmp_path, tmp_path / "j.jsonl", tmp_path))  # type: ignore[arg-type]
+        assert got is not None
+        assert got.market_open(datetime(2026, 12, 23, 17, 0, tzinfo=UTC)) is True  # un miércoles normal
+        assert got.market_open(datetime(2026, 12, 25, 17, 0, tzinfo=UTC)) is christmas
+        assert got.market_open(datetime(2026, 12, 24, 20, 30, tzinfo=UTC)) is eve_afternoon
 
 
 def test_salud_ultima_decision_bloqueada(tmp_path: Path) -> None:

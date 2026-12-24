@@ -81,6 +81,7 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     """Config real (``config/live``, ``execution``, ``data``). ``None`` si el motor aún no está configurado."""
     from data.config import load_data_config
     from engine.live import LiveConfig, market_open
+    from engine.market_calendar import UsMarketCalendar
     from execution.settings import IbkrSettings
 
     try:
@@ -94,6 +95,8 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     # S24: el almacén del motor; #47: con sus carpetas de 15 y 30 min
     store = AnyFrameBackend(settings.store_path or live.store_path or data_config.store_path)
     grace = 2 * timedelta(minutes=live.interval_minutes)
+    # El mismo calendario que el motor: si no, en un festivo o tras un cierre a las 13:00 la salud decía «parado».
+    calendar = UsMarketCalendar() if live.realtime.enabled else None
 
     def last_bar(instrument: Any) -> datetime | None:
         try:
@@ -109,7 +112,7 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         lock_path=live.lock_path,
         ibkr_host=ibkr.host,
         ibkr_port=ibkr.port,
-        market_open=lambda now: market_open(now, live.universe, data_config, grace=grace),
+        market_open=lambda now: market_open(now, live.universe, data_config, grace=grace, calendar=calendar),
         bars_end=last_bar,
     )
 
@@ -122,6 +125,17 @@ def _age_text(delta: timedelta) -> str:
         return f"hace {minutes} min"
     hours = minutes // 60
     return f"hace {hours} h" if hours < 48 else f"hace {hours // 24} días"
+
+
+def _read_lock(path: Path, now: datetime) -> tuple[timedelta, str] | None:
+    """``(antigüedad, dueño)`` del candado del motor, o ``None`` si no hay: lo quita al acabar cada paso."""
+    try:
+        return (
+            now - datetime.fromtimestamp(path.stat().st_mtime, UTC),
+            path.read_text(encoding="utf-8", errors="replace").strip(),
+        )
+    except OSError:
+        return None
 
 
 def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) -> dict[str, Any]:
@@ -176,9 +190,9 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
             )
 
     lock: dict[str, Any] = {"existe": False, "texto": "Sin candado: no hay un paso en curso.", "atascado": False}
-    if inputs is not None and inputs.lock_path.exists():
-        age = now - datetime.fromtimestamp(inputs.lock_path.stat().st_mtime, UTC)
-        owner = inputs.lock_path.read_text(encoding="utf-8", errors="replace").strip()
+    held = _read_lock(inputs.lock_path, now) if inputs is not None else None
+    if inputs is not None and held is not None:
+        age, owner = held
         stuck = age > max(timedelta(minutes=30), 6 * interval)
         lock = {
             "existe": True,
