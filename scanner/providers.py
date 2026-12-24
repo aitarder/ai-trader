@@ -17,6 +17,7 @@ from typing import Any
 from core.contracts import AssetClass, Instrument
 from data.exchanges import canonical_exchange
 from data.models import DataSourceUnavailableError
+from data.sources.yahoo import download_table
 from scanner.daily import NY, CandidateSource, DailyScanner, SpreadSource, SymbolSource
 from scanner.model import Candidate, ScannerConfig
 
@@ -200,23 +201,13 @@ class YahooDailyCandidates:
         self._intraday = intraday
 
     def candidates(self, instruments: Sequence[Instrument], now: datetime, config: ScannerConfig) -> list[Candidate]:
-        try:
-            yf = importlib.import_module("yfinance")
-        except ImportError as exc:
-            raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
         out: list[Candidate] = []
         for start in range(0, len(instruments), self._batch):
             chunk = list(instruments[start : start + self._batch])
             try:
-                frame = yf.download(
-                    [i.symbol for i in chunk],
-                    period="3mo",
-                    interval="1d",
-                    auto_adjust=False,
-                    group_by="ticker",
-                    progress=False,
-                    threads=True,
-                )
+                frame = download_table([i.symbol for i in chunk], period="3mo", interval="1d")
+            except DataSourceUnavailableError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 raise DataSourceUnavailableError(f"Yahoo no respondió: {exc}") from exc
             for inst in chunk:

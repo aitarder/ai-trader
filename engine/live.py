@@ -31,6 +31,7 @@ import contextlib
 import os
 import re
 import sys
+import threading
 import time as time_module
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -58,7 +59,9 @@ from data.corporate_actions import (
 from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
 from data.intraday import SESSION_TIMEFRAMES
+from data.models import DataSourceUnavailableError
 from data.sources.base import DataSource
+from data.sources.yahoo import HUNG_S
 from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.bar_watch import BarWatch, bar_late
@@ -422,6 +425,8 @@ def process_lock(path: Path, now: datetime) -> Iterator[None]:
 
 # Descargas de Yahoo a la vez en cada paso. Pocas: Yahoo corta a quien pide demasiado y la Surface va justa de RAM.
 YAHOO_WORKERS = 4
+YAHOO_SILENCE_S = 60.0  # si en este tiempo no ha contestado a nadie, no se le pide nada más en este paso
+YAHOO_MAX_S = 480.0  # y aunque conteste, lo que falte tras esto se deja para el siguiente (el vigilante da 20 min)
 # Tras cada múltiplo de ``interval_minutes`` (reloj de pared) el paso espera esto: las velas de 15/30/60 min cierran en
 # esos múltiplos y se pueden leer a partir de su cierre + ``intraday_margin``; así se recogen en cuanto salen.
 STEP_OFFSET = timedelta(seconds=20)
@@ -457,11 +462,14 @@ def refresh_bars(
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     reported_conflicts: dict[str, int] | None = None,
     workers: int = YAHOO_WORKERS,
+    clock: Callable[[], float] = time_module.monotonic,
 ) -> list[str]:
     """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
 
     Solo se descargan los activos que pueden tener una vela nueva (:func:`bar_due`), y los de Yahoo de ``workers``
-    en ``workers`` a la vez; los demás (IBKR, cripto, csv), uno tras otro como siempre.
+    en ``workers`` a la vez; los demás (IBKR, cripto, csv), uno tras otro como siempre. Si Yahoo no contesta
+    (``YAHOO_SILENCE_S``) o va muy lento (``YAHOO_MAX_S``), lo que falta se deja para el paso siguiente: recién
+    arrancado el motor, 90 valores sin respuesta son media hora, y el vigilante lo cerraba a los 20 minutos en bucle.
 
     Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
     no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
@@ -483,6 +491,7 @@ def refresh_bars(
     # Resultado de cada activo (aviso de fallo o velas retocadas), en el orden del universo aunque vayan en paralelo.
     failed: dict[Instrument, str] = {}
     retouched: dict[Instrument, int] = {}
+    began, answered = clock(), threading.Event()  # ``answered``: Yahoo ha contestado a alguien en este paso
 
     def one(source: DataSource, asset: LiveAsset, start: datetime) -> None:
         try:
@@ -494,9 +503,14 @@ def refresh_bars(
             return
         if report.write.conflicts:
             retouched[asset.instrument] = report.write.conflicts
+        if report.cleaning.received:
+            answered.set()
 
     def parallel(asset: LiveAsset, start: datetime) -> None:
+        asked = clock()
         try:
+            if asked - began > (YAHOO_MAX_S if answered.is_set() else YAHOO_SILENCE_S):
+                raise DataSourceUnavailableError("Yahoo no contesta a tiempo; se le pide en el siguiente paso")
             source = source_factory(asset.source, data_config)  # propia: la fuente guarda estado de la descarga
         except Exception as exc:
             failed[asset.instrument] = (
@@ -504,6 +518,8 @@ def refresh_bars(
             )
             return
         one(source, asset, start)
+        if clock() - asked < HUNG_S:
+            answered.set()  # también si dice que no: solo cuenta el silencio
 
     pooled = [(a, st) for a, st in due if _parallel_kind(a.source)] if workers > 1 else []
     serial = [(a, st) for a, st in due if not (workers > 1 and _parallel_kind(a.source))]

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from core.contracts import AssetClass, Instrument
+from data.models import DataSourceUnavailableError
 from engine.live_analysis import LiveAnalysis, LiveAnalysisConfig
 from execution.yahoo_quotes import YahooQuoteFeed
 from tests.helpers_yahoo import Tables, minute_bars
@@ -86,6 +87,24 @@ def test_salto_con_precios_de_yahoo() -> None:
     fake.rows = {"AAPL": (102.0, 1_200.0)}
     triggers = an.poll(T0 + timedelta(minutes=2))
     assert [t.kind for t in triggers] == ["salto"]
+
+
+def test_si_yahoo_no_contesta_no_se_le_pregunta_cada_minuto() -> None:
+    """Cada intento detiene el bucle del motor casi un minuto: preguntando cada minuto, los pasos iban al triple."""
+    calls: list[float] = []
+    clock = Clock()
+
+    def mute(symbols: Sequence[str]) -> Mapping[str, tuple[float, float, datetime]]:
+        calls.append(clock.t)
+        if clock.t < 600.0:
+            raise DataSourceUnavailableError("Yahoo no contesta")
+        return {"AAPL": (190.0, 1_000.0, T0)}
+
+    feed = YahooQuoteFeed([AAPL], fetcher=mute, monotonic=clock)
+    for minute in range(13):
+        clock.t = 60.0 * minute
+        assert (AAPL in feed.quotes(T0)) == (minute >= 11)
+    assert calls == [0.0, 660.0, 720.0]
 
 
 def test_en_la_apertura_el_cierre_de_ayer_no_es_un_precio_de_ahora(monkeypatch: pytest.MonkeyPatch) -> None:
