@@ -74,6 +74,7 @@ class FakeIbkrClient:
     drop_on_place: bool = False  # la conexión cae durante place_order (la orden SÍ llega a IBKR)
     forget_orders_on_reconnect: bool = False
     confirm_cancels: bool = True  # False = IBKR tarda en confirmar (queda PendingCancel)
+    cancel_after_pumps: int = 0  # > 0: la confirma al cabo de tantas lecturas, como IBKR (unas décimas de segundo)
     cancel_requests: list[str] = field(default_factory=list)
     prices: dict[str, float] = field(default_factory=dict)
     price_sources: dict[str, str] = field(default_factory=dict)
@@ -82,6 +83,7 @@ class FakeIbkrClient:
     execs: list[ExecutionReport] = field(default_factory=list)
     broker_positions: dict[str, BrokerPosition] = field(default_factory=dict)
     placed: list[OrderRequest] = field(default_factory=list)
+    _cancelling: dict[str, int] = field(default_factory=dict)
     _next_id: int = 100
     _exec_seq: int = 0
 
@@ -108,6 +110,17 @@ class FakeIbkrClient:
 
     def pump(self) -> None:
         self._need()
+        for ref in list(self._cancelling):
+            self._cancelling[ref] -= 1
+            if self._cancelling[ref] <= 0:
+                del self._cancelling[ref]
+                self._confirm_cancel(self.orders[ref])
+
+    @staticmethod
+    def _confirm_cancel(order: _Order) -> None:
+        if not order.status.is_terminal:  # pudo ejecutarse antes de que llegara la cancelación
+            order.status = OrderStatus.CANCELLED
+            order.message = "cancelada por el usuario"
 
     def refresh(self) -> None:
         self._need()
@@ -132,9 +145,10 @@ class FakeIbkrClient:
         if order is None or order.status.is_terminal:
             raise BrokerError(f"{order_ref} no está viva")
         self.cancel_requests.append(order_ref)
-        if self.confirm_cancels:
-            order.status = OrderStatus.CANCELLED
-            order.message = "cancelada por el usuario"
+        if self.confirm_cancels and self.cancel_after_pumps > 0:
+            self._cancelling[order_ref] = self.cancel_after_pumps
+        elif self.confirm_cancels:
+            self._confirm_cancel(order)
 
     def order_updates(self) -> Sequence[OrderUpdate]:
         self._need()

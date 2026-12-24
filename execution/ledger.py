@@ -57,8 +57,19 @@ class OrderRecord:
     ref_price: float | None = None  # precio conocido al enviar: lo que habría dado mercado
     expires_at: datetime | None = None  # una limitada sin llenar se cancela al llegar aquí
     timed_out: bool = False  # cancelada por caducar (con ``on_timeout: market`` el resto va a mercado)
-    fill_value: float = 0.0  # Σ cantidad × precio de sus ejecuciones (precio medio = fill_value / filled)
+    fill_value: float = 0.0  # Σ cantidad × precio de sus ejecuciones (precio medio = fill_value / executed)
     reported: bool = False  # su ``ExecutionRecord`` ya salió hacia el diario
+    # Σ de sus ejecuciones ya contadas en la posición. ``filled`` es lo que dice el estado de la orden en IBKR, que
+    # puede llegar antes que las ejecuciones (y al reconectar viene a 0 en las terminadas).
+    executed: float = 0.0
+    # Entradas: el stop que debe llevar la posición que abran. Va con la orden para que no se pierda si la conexión
+    # (o el proceso) cae justo al enviarla.
+    stop: StopSpec | None = None
+
+    @property
+    def remaining(self) -> float:
+        """Lo que aún puede ejecutarse, según lo ya contado en la posición."""
+        return self.quantity - self.executed
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +231,8 @@ class Ledger:
                     "timed_out": o.timed_out,
                     "fill_value": o.fill_value,
                     "reported": o.reported,
+                    "executed": o.executed,
+                    "stop": None if o.stop is None else _stop_out(o.stop),
                 }
                 for ref, o in self.orders.items()
             },
@@ -240,15 +253,7 @@ class Ledger:
             "pending_partials": {
                 k: {"instrument": _inst_out(i), "quantity": q} for k, (i, q) in self.pending_partials.items()
             },
-            "stop_specs": {
-                k: {
-                    "distance": v.distance,
-                    "trailing": v.trailing,
-                    "breakeven": v.breakeven,
-                    "best_ratio": v.best_ratio,
-                }
-                for k, v in self.stop_specs.items()
-            },
+            "stop_specs": {k: _stop_out(v) for k, v in self.stop_specs.items()},
             "audit": list(self.audit),
         }
 
@@ -297,6 +302,9 @@ class Ledger:
                 timed_out=bool(o.get("timed_out", False)),
                 fill_value=float(o.get("fill_value", 0.0)),
                 reported=bool(o.get("reported", False)),
+                # Libros de antes de contarlas: lo que decía IBKR (el libro las aplicaba en la misma sincronización).
+                executed=float(o.get("executed", o.get("filled", 0.0))),
+                stop=_stop_in(o["stop"]) if o.get("stop") is not None else None,
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():
@@ -310,15 +318,7 @@ class Ledger:
         ledger.pending_partials = {
             k: (_inst_in(v["instrument"]), float(v["quantity"])) for k, v in data.get("pending_partials", {}).items()
         }
-        ledger.stop_specs = {
-            k: StopSpec(
-                float(v["distance"]),
-                bool(v.get("trailing", False)),
-                bool(v.get("breakeven", False)),
-                float(v["best_ratio"]) if v.get("best_ratio") is not None else None,
-            )
-            for k, v in data.get("stop_specs", {}).items()
-        }
+        ledger.stop_specs = {k: _stop_in(v) for k, v in data.get("stop_specs", {}).items()}
         ledger.audit = list(data.get("audit", []))
         return ledger
 
@@ -371,6 +371,20 @@ def _fill_out(f: Fill) -> dict[str, Any]:
 
 def _fill_in(f: dict[str, Any]) -> Fill:
     return Fill(_inst_in(f["instrument"]), _dt_in(f["filled_at"]), f["quantity"], f["price"], f["costs"])
+
+
+def _stop_out(s: StopSpec) -> dict[str, Any]:
+    return {"distance": s.distance, "trailing": s.trailing, "breakeven": s.breakeven, "best_ratio": s.best_ratio}
+
+
+def _stop_in(d: dict[str, Any]) -> StopSpec:
+    best = d.get("best_ratio")
+    return StopSpec(
+        float(d["distance"]),
+        bool(d.get("trailing", False)),
+        bool(d.get("breakeven", False)),
+        float(best) if best is not None else None,
+    )
 
 
 def _inst_out(i: Instrument) -> dict[str, Any]:

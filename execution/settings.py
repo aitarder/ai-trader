@@ -65,8 +65,9 @@ class IbkrSettings:
     crypto_limit_slippage: float = 0.01
     # Decisión #29: cada posición lleva su stop VIVO en IBKR. Solo se apaga en los tests de otras piezas.
     protective_stops: bool = True
-    # Segundos que se espera tras enviar una entrada a que IBKR la ejecute para dejar su stop vivo en el mismo paso
-    # (0 = como antes: el stop sale en la siguiente sincronización, normalmente el paso siguiente).
+    # Segundos que se espera tras enviar una entrada a que IBKR la ejecute para dejar su stop vivo en el mismo paso, y
+    # tras pedir una cancelación a que la confirme para enviar lo que dependía de ella (cierre, parcial, stop nuevo).
+    # 0 = como antes: sale en la siguiente sincronización, normalmente la del paso siguiente.
     entry_fill_wait_s: float = 5.0
     ledger_path: Path | None = None  # None = libro solo en memoria (tests)
     # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper): no se concilian, no

@@ -81,6 +81,7 @@ from engine.partial_exits import (
 )
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
+from execution.ibkr_client import BrokerConnectionError, BrokerError
 from portfolio.trade_plan import PartialExitConfig, TradePlan
 from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
@@ -1174,8 +1175,23 @@ class Engine:
             # pendientes (``ReportsPendingOrders``), ``_reconcile_pending`` la suelta en el paso siguiente; si no
             # informa, queda pendiente y se avisa cuando pase ``pending_order_timeout``.
             self._save()
-            self.broker.submit(verdict, now)
+            self._submit(self.broker.submit, verdict, now)
         return record
+
+    def _submit(self, send: Callable[[RiskVerdict, datetime], None], verdict: RiskVerdict, now: datetime) -> None:
+        """Envía una orden al broker. Si rechaza ESA orden (un símbolo que no reconoce, un tick inválido...) se anota
+        y el paso sigue con los demás activos; ``_reconcile_pending`` la suelta en el paso siguiente.
+
+        Antes el paso se cortaba ahí y la vela volvía a contar como nueva, así que todos los pasos morían en el mismo
+        activo y los que van detrás se quedaban sin decisiones ni stops. Sin conexión sí se corta: afecta a todos y el
+        paso se reintenta entero."""
+        try:
+            send(verdict, now)
+        except BrokerConnectionError:
+            raise
+        except BrokerError as exc:
+            note = Note(now, f"orden no enviada, el broker no la acepta: {exc}", verdict.proposal.instrument)
+            self.journal.record_note(note, self.mode)
 
     def decide_extra(
         self,
@@ -1390,34 +1406,35 @@ class Engine:
             base_quantity=position.quantity,
             partial=True,
         )
-        self._save()
-        self.broker.submit_partial(verdict, now)
+        # El stop del resto se fija ANTES de enviar la parcial: el broker real lo repone (más pequeño) en esa llamada.
+        notes: list[str] = []
         if state.done == 0 and state.breakeven and self.broker.move_stop_to_breakeven(instrument):
             held_stop = self._state.stops.get(instrument)
             if held_stop is not None:  # el respaldo (y el nivel que enseña la app) lleva el mismo suelo que el broker
                 self._state.stops[instrument] = replace(held_stop, breakeven=True)
-            self.journal.record_note(
-                Note(now, "stop subido a la entrada tras la primera salida parcial", instrument), self.mode
-            )
-        if state.done == 0 and state.trail:
-            self._trail_after_partial(instrument, now, close, position.avg_price)
+            notes.append("stop subido a la entrada tras la primera salida parcial")
+        if state.done == 0 and state.trail and self._trail_after_partial(instrument, close, position.avg_price):
+            notes.append("tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)")
+        self._save()
+        self._submit(self.broker.submit_partial, verdict, now)
+        for note in notes:
+            self.journal.record_note(Note(now, note, instrument), self.mode)
         return record
 
-    def _trail_after_partial(self, instrument: Instrument, now: datetime, close: float, avg_price: float) -> None:
+    def _trail_after_partial(self, instrument: Instrument, close: float, avg_price: float) -> bool:
         """Decisión #50: tras la primera salida parcial, el stop del resto sigue al precio (suelo en la entrada). El
-        respaldo del motor pasa también a trailing desde este cierre."""
+        respaldo del motor pasa también a trailing desde este cierre. ``False`` si el broker no tiene stop que mover."""
         if not isinstance(self.broker, SupportsTrailAfterPartial) or not self.broker.trail_stop(instrument):
-            return
+            return False
+        ratio = close / avg_price if avg_price > 0 else None
+        if ratio is not None and isinstance(self.broker, SupportsTrailingBest):
+            self.broker.note_trailing_best(instrument, ratio)  # el stop de IBKR arranca donde el respaldo
         stop = self._state.stops.get(instrument)
         if stop is not None and stop.kind is not StopKind.TRAILING:
-            ratio = close / avg_price if avg_price > 0 else None
             stop = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
         if stop is not None:
             self._state.stops[instrument] = replace(stop, breakeven=True)
-        self.journal.record_note(
-            Note(now, "tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)", instrument),
-            self.mode,
-        )
+        return True
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float

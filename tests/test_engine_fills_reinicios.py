@@ -19,7 +19,13 @@ from engine.journal import MemoryJournal
 from engine.runner import Engine, EngineConfig
 from engine.state import EngineState, PendingOrder
 from execution.ibkr_broker import IbkrBroker
-from execution.ibkr_client import OrderAction, OrderRequest, OrderStatus
+from execution.ibkr_client import (
+    BrokerConnectionError,
+    BrokerError,
+    OrderAction,
+    OrderRequest,
+    OrderStatus,
+)
 from portfolio.trade_plan import PartialExit, TradePlan
 from tests.helpers_engine import (
     DELAY,
@@ -34,6 +40,7 @@ from tests.helpers_engine import (
 from tests.helpers_execution import FakeIbkrClient, make_broker
 
 SPY = Instrument("SPY", AssetClass.ETF)
+AAPL = Instrument("AAPL", AssetClass.STOCK)
 MIN = timedelta(minutes=1)
 
 
@@ -182,6 +189,62 @@ def test_entrada_y_su_stop_entre_dos_pasos() -> None:
     assert w.engine.stops == {} and w.engine.pending == {}
 
 
+# --- una orden que el broker rechaza ---------------------------------------------------------------------------------
+
+
+def _two_assets(client: FakeIbkrClient) -> World:
+    """AAPL (primero de la lista, IBKR la rechaza) y SPY: las dos estrategias votan largo con la vela 3."""
+    bars = [*make_bars(AAPL, [100.0] * 30), *make_bars(SPY, [100.0] * 30)]
+    reader = GuardedReader(memory_reader(bars))
+    broker, _ = make_broker(client, universe=[AAPL, SPY], protective_stops=True)
+    kill, journal = FakeKillSwitch(), MemoryJournal()
+    engine = Engine(
+        reader=reader,
+        universe=[AAPL, SPY],
+        strategies=[ScriptedStrategy("s1", {_day(i): Direction.LONG for i in range(3, 9)})],
+        director=FakeDirector(reader),
+        risk=FakeRisk(kill),
+        broker=broker,
+        journal=journal,
+        kill_switch=kill,
+        allocated_capital=10_000.0,
+        mode="paper",
+        config=EngineConfig(lookback_bars=20),
+    )
+    return World(engine, client, journal)
+
+
+class RefusesAapl(FakeIbkrClient):
+    def place_order(self, request: OrderRequest) -> int:
+        if request.contract.symbol == "AAPL":
+            raise BrokerError("IBKR no reconoce el contrato STK:AAPL:USD")
+        return super().place_order(request)
+
+
+def test_una_orden_que_el_broker_rechaza_no_deja_sin_decidir_a_los_demas() -> None:
+    """Antes el paso se cortaba en ese activo y su vela volvía a contar como nueva: todos los pasos morían ahí y los
+    activos que van detrás en la lista no recibían ni decisiones ni stops."""
+    w = _two_assets(RefusesAapl())
+    released: list[Instrument] = []
+    w.engine.director.release_entry = lambda i, now: released.append(i)  # type: ignore[attr-defined]
+    w.engine.step(avail(3))
+    assert [r.contract.symbol for r in w.client.placed] == ["SPY"]
+    assert len(w.notes("orden no enviada, el broker no la acepta")) == 1
+    w.engine.step(avail(3) + 5 * MIN)  # la misma vela no se vuelve a intentar y el hueco del día se devuelve
+    assert released == [AAPL] and AAPL not in w.engine.pending
+    assert len(w.notes("orden no enviada")) == 1
+
+
+def test_sin_conexion_el_paso_si_se_corta_y_se_reintenta() -> None:
+    client = FakeIbkrClient(drop_on_place=True)
+    w = _two_assets(client)
+    with pytest.raises(BrokerConnectionError):
+        w.engine.step(avail(3))
+    assert [r.contract.symbol for r in client.placed] == ["AAPL"]  # llegó a IBKR justo antes del corte
+    w.engine.step(avail(3) + 5 * MIN)  # al volver la conexión: SPY se decide y AAPL no se envía dos veces
+    assert [r.contract.symbol for r in client.placed] == ["AAPL", "SPY"]
+
+
 # --- una orden en varias ejecuciones ---------------------------------------------------------------------------------
 
 
@@ -221,6 +284,27 @@ def _reach_partial(w: World) -> OrderRequest:
 
 
 UP = [100.0] * 4 + [106.0] * 26
+
+
+def test_la_parcial_y_el_stop_del_resto_salen_en_el_mismo_paso() -> None:
+    """23-12, parcial de DIS: el stop se canceló en un paso y la venta salió en el siguiente, unos 3 minutos después
+    sin stop en IBKR. El stop del resto sale ya siguiendo al precio y con suelo en la entrada."""
+    w = world({_day(3): Direction.LONG}, UP, partials=True, client=FakeIbkrClient(cancel_after_pumps=3))
+    open_long(w)
+    sent = len(w.client.placed)
+    w.engine.step(avail(4))  # cierre a 106: cruza +1R
+    partial, stop = w.client.placed[sent:]
+    assert (partial.order_type, partial.action, partial.quantity) == ("MKT", OrderAction.SELL, 5)
+    assert (stop.order_type, stop.quantity, stop.trail_stop_price) == ("TRAIL", 5, 100.7)  # 106 − 5 %
+    assert w.engine.stops[SPY].breakeven and w.engine.stops[SPY].kind is StopKind.TRAILING
+
+
+def test_el_cierre_sale_en_el_mismo_paso_que_cancela_el_stop() -> None:
+    client = FakeIbkrClient(cancel_after_pumps=3)
+    w = world({_day(3): Direction.LONG, _day(4): Direction.SHORT}, client=client)
+    open_long(w)
+    w.engine.step(avail(4))  # votación en contra → FLAT
+    assert (client.placed[-1].order_type, client.placed[-1].quantity) == ("MKT", 10)
 
 
 def test_salida_parcial_en_dos_ejecuciones_deja_el_resto_con_su_stop_y_su_plan() -> None:

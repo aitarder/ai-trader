@@ -341,11 +341,13 @@ class IbAsyncClient:
     # --- Contratos ----------------------------------------------------------------------------------------
 
     def _qualified(self, spec: ContractSpec) -> Any:
+        """Contrato completo de IBKR. Las acciones van siempre por SMART: las posiciones y ejecuciones que devuelve IBKR
+        traen la bolsa concreta (NASDAQ, ARCA...) y una orden enviada directa a ella se rechaza (error 10311)."""
         if spec.key not in self._contracts:
             if spec.sec_type is SecType.CRYPTO:
                 contract = self._lib.Crypto(spec.symbol, spec.exchange, spec.currency)
             else:
-                contract = self._lib.Stock(spec.symbol, spec.exchange, spec.currency)
+                contract = self._lib.Stock(spec.symbol, "SMART", spec.currency)
             qualified = self._ib.qualifyContracts(contract)
             if not qualified or qualified[0] is None:
                 raise BrokerError(f"IBKR no reconoce el contrato {spec.key} (¿símbolo ambiguo o inexistente?)")

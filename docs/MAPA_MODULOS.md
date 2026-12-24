@@ -35,7 +35,8 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Órdenes a IBKR, rechazos, fills, comisión | `execution/ibkr_broker.py` | `execution/ib_async_client.py`, `execution/ibkr_client.py` |
 | "sin conexión con IBKR", puerto, cuenta paper | `execution/settings.py` (`.env`), `execution/ib_async_client.py` | `servidor/GUIA_WINDOWS.md` → "Si algo va mal" |
 | **Motor PARADO**, descuadre de posiciones (`ReconciliationError`) | `execution/ibkr_broker.py` (reconciliación), `execution/ledger.py` | `.env` → `IBKR_IGNORAR` (lo lee `engine/live.py`) |
-| Stops en IBKR (`TRAIL`, `STP LMT`) | `execution/ibkr_broker.py` | `tools/probar_stops_ibkr.py` |
+| Stops en IBKR (`TRAIL`, `STP LMT`): falta, sobra o tarda un paso | `execution/ibkr_broker.py` (`_manage_protective`; `_settle` espera las cancelaciones) | `execution/ledger.py` (`OrderRecord`: `executed`, `stop`), `tools/probar_stops_ibkr.py`, `tests/test_execution_ibkr_stops.py`, `tests/test_execution_ibkr_revision.py` |
+| «¿orden manual?», pausa tras stop que no salta, órdenes en varias ejecuciones | `engine/runner.py` (`_collect_fills`, `_reconcile_pending`) | `engine/state.py` (`PendingOrder.takes`), `tests/test_engine_fills_reinicios.py` |
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
 | El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |

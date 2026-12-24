@@ -25,6 +25,9 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   ejecución del stop llega como un ``Fill`` más. Un FLAT cancela primero el stop y cierra cuando IBKR confirma la
   cancelación (si no, el stop podría abrir un corto al cerrar). El kill-switch NO cancela stops (protegen) y las
   órdenes de stop no cuentan como "orden viva" (ni en ``pending_instruments`` ni al enviar entradas).
+- Lo que espera a una cancelación (cierre, salida parcial, stop nuevo) sale en la MISMA llamada: IBKR confirma en
+  décimas de segundo y se le espera hasta ``entry_fill_wait_s`` (``_settle``). Si tarda más, queda guardado y sale
+  en la siguiente sincronización. Una cancelación sin confirmar en un minuto, o de antes de reconectar, se repite.
 
 - S31 · ejecución barata (``order_style``, apagado por defecto): en acciones, ETF e índices la orden puede ir
   ``LMT`` (precio conocido × (1 ∓ margen), al tick y nunca peor que ese nivel; si no se llena en
@@ -37,7 +40,8 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   nuevo por el resto (cantidad de la posición − lo que falta de la parcial), así la suma nunca pasa de la
   posición y no puede abrir una contraria. Si la parcial se cancela, el stop vuelve a cubrir toda la posición.
   ``move_stop_to_breakeven``: el siguiente stop que se envíe (el redimensionado) no queda peor que el precio medio
-  (fijo y cripto; en un ``TRAIL`` como nivel inicial, ``trailStopPrice``). Un FLAT anula la parcial.
+  (fijo y cripto; en un ``TRAIL`` como nivel inicial, ``trailStopPrice``): se llama ANTES de ``submit_partial``, que
+  ya repone el stop. Un FLAT anula la parcial.
   ``trail_stop`` (decisión #50): ese stop redimensionado es un ``TRAIL`` con la misma distancia y nivel inicial en
   el precio medio, así sigue al precio y lo ganado no se devuelve entero (en cripto sigue fijo, con suelo).
 
@@ -91,7 +95,13 @@ DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día
 
 log = logging.getLogger(__name__)
 
-_FILL_POLL_S = 0.25  # cada cuánto se mira si la entrada ya se ejecutó para ponerle el stop en el mismo paso
+_FILL_POLL_S = 0.25  # cada cuánto se mira si IBKR ya ejecutó la entrada o confirmó una cancelación
+_CANCEL_RETRY = timedelta(seconds=60)  # una cancelación sin confirmar en este tiempo se da por perdida y se repite
+_EXECUTIONS_LAG = timedelta(seconds=30)  # máximo que se esperan unas ejecuciones que IBKR ya da por hechas
+_STOP_RETRY = timedelta(seconds=60)  # tras un stop rechazado no se manda otro antes (IBKR limita los rechazos)
+_MISMATCH_MIN_AGE = timedelta(seconds=60)  # un descuadre más corto es una carrera entre avisos de IBKR
+_RECONCILE_CHECKS = 3  # veces que se repasa un descuadre al conectar antes de darlo por bueno
+_RECONCILE_WAIT_S = 2.0
 _PROTECTIVE_TIF = "GTC"  # el stop sobrevive a la sesión (si no, caduca cada tarde y la posición queda sin protección)
 
 # IBKR usa Double.MAX_VALUE como "sin valor" en comisiones y precios.
@@ -189,6 +199,11 @@ class IbkrBroker:
         self._ready = False  # conectado, cuenta comprobada y posiciones reconciliadas
         self._ever_ready = False
         self._mismatch_strikes = 0
+        self._mismatch_since: datetime | None = None
+        self._now: datetime | None = None  # ``now`` de la última sincronización
+        self._cancel_asked_at: dict[str, datetime] = {}
+        self._waited_for: set[str] = set()  # órdenes por las que ya se esperó el máximo: no se vuelve a esperar
+        self._lagging_since: dict[str, datetime] = {}  # contrato -> desde cuándo faltan ejecuciones por llegar
         self._foreign_execs: set[str] = set()
         self._redelivered = False  # el lote sin confirmar de un proceso anterior ya se volvió a entregar
         self.last_reconciliation: ReconciliationReport | None = None
@@ -239,18 +254,24 @@ class IbkrBroker:
             if contract.key in self._ledger.pending_flats or any(o.is_exit and not o.partial for o in live):
                 log.warning("FLAT %s ignorado: ya hay un cierre en curso", instrument.symbol)
                 return
-            if live:
+            if live or self._lagging(contract.key, now):
                 # Un FLAT nunca se descarta: anula las entradas vivas (y el stop del broker) y cierra cuando IBKR
                 # confirme la cancelación (lo que se haya ejecutado entretanto también se cierra).
+                self._ledger.pending_flats[contract.key] = instrument
                 for order in live:
                     self._request_cancel(order, "anulada por un FLAT")
+                self._save()
+                log.warning("FLAT %s: anulando %d orden(es) viva(s) antes de cerrar", instrument.symbol, len(live))
+                self._finish_now(contract.key, now)
+                return
+            try:
+                self._send_close(instrument, contract, now, verdict.approved_quantity)
+            except BrokerConnectionError:
+                raise
+            except BrokerError as exc:  # un FLAT nunca se descarta: se reintenta en cada sincronización
                 self._ledger.pending_flats[contract.key] = instrument
                 self._save()
-                log.warning(
-                    "FLAT %s: anulando %d entrada(s) viva(s); se cerrará al confirmarse", instrument.symbol, len(live)
-                )
-                return
-            self._send_close(instrument, contract, now, verdict.approved_quantity)
+                log.error("cierre de %s no enviado; se reintenta en la siguiente sincronización: %s", contract.key, exc)
             return
 
         if live or contract.key in self._ledger.pending_flats or contract.key in self._ledger.pending_partials:
@@ -274,21 +295,23 @@ class IbkrBroker:
         action = OrderAction.BUY if direction is Direction.LONG else OrderAction.SELL
         quantity = verdict.approved_quantity
         _check_quantity(instrument, quantity, self._quantity_rules)
-        self._send(instrument, contract, action, quantity, now, is_exit=False)
-        # Solo si la entrada salió: el stop que llevará la posición cuando se ejecute (decisión #29).
+        stop = None
         if self._settings.protective_stops:
-            self._ledger.stop_specs[contract.key] = StopSpec(
-                proposal.stop_distance, proposal.stop_kind is StopKind.TRAILING
-            )
-        self._save()
-        if self._settings.protective_stops:
+            stop = StopSpec(proposal.stop_distance, proposal.stop_kind is StopKind.TRAILING)
+        self._send(instrument, contract, action, quantity, now, is_exit=False, stop=stop)
+        if stop is not None:
+            # Solo si la entrada salió: el stop que llevará la posición cuando se ejecute (decisión #29). Si la
+            # conexión cae al enviarla, lo recupera ``_ingest`` de la propia orden.
+            self._ledger.stop_specs[contract.key] = stop
+            self._save()
             self._protect_new_entry(contract.key, now)
 
     def submit_partial(self, verdict: RiskVerdict, now: datetime) -> None:
         """S38: cierra ``approved_quantity`` de la posición (FLAT) y redimensiona el stop del broker al resto.
 
-        Se descarta (con aviso) si hay otra orden viva o un cierre en curso en el activo, o si la cantidad no deja
-        nada abierto (para cerrar todo está el FLAT normal)."""
+        El stop del resto se repone aquí mismo: si debe quedar en la entrada o seguir al precio, hay que llamar ANTES a
+        ``move_stop_to_breakeven`` / ``trail_stop``. Se descarta (con aviso) si hay otra orden viva o un cierre en curso
+        en el activo, o si la cantidad no deja nada abierto (para cerrar todo está el FLAT normal)."""
         _require_utc(now)
         proposal = verdict.proposal
         if proposal.direction is not Direction.FLAT or not verdict.approved_quantity > 0:
@@ -316,19 +339,19 @@ class IbkrBroker:
             return
         _check_quantity(instrument, quantity, self._quantity_rules)
         stops = [o for o in self._live_orders(key, with_protective=True) if o.protective]
-        if stops:
+        if stops or self._lagging(key, now):
             # Primero se quita el stop de toda la posición; la parcial y el stop del resto salen al confirmarse.
+            self._ledger.pending_partials[key] = (instrument, quantity)
             for order in stops:
                 self._request_cancel(order, "salida parcial: se redimensiona el stop")
-            self._ledger.pending_partials[key] = (instrument, quantity)
             self._save()
+            self._finish_now(key, now)
             return
         self._send_partial(instrument, contract, quantity, held, now)
-        self._save()
 
     def move_stop_to_breakeven(self, instrument: Instrument) -> bool:
-        """S38: el próximo stop del broker de esta posición no queda peor que su precio medio. ``False`` si la
-        posición no tiene stop del broker."""
+        """S38: el próximo stop del broker de esta posición no queda peor que su precio medio (el vivo no se toca: se
+        llama justo antes de ``submit_partial``, que lo repone). ``False`` si la posición no tiene stop del broker."""
         contract = self._contract(instrument)
         spec = self._ledger.stop_specs.get(contract.key)
         position = self._ledger.positions.get(contract.key)
@@ -415,8 +438,10 @@ class IbkrBroker:
         is_exit: bool,
         partial: bool = False,
         market: bool = False,
+        stop: StopSpec | None = None,
     ) -> None:
-        """``market``: a mercado aunque haya estilo (el resto de una limitada caducada con ``on_timeout: market``)."""
+        """``market``: a mercado aunque haya estilo (el resto de una limitada caducada con ``on_timeout: market``).
+        ``stop``: en una entrada, el que debe llevar la posición."""
         style, ref_price = (MARKET, None) if market else self._plan_style(instrument, contract, is_exit)
         request = self._build_request(instrument, contract, action, quantity, style, ref_price)
         expires = now + timedelta(minutes=self._style.limit.timeout_minutes) if style == LIMIT else None
@@ -432,6 +457,7 @@ class IbkrBroker:
             style=style,
             ref_price=ref_price,
             expires_at=expires,
+            stop=stop,
         )
         # Se guarda ANTES de enviar: si el proceso cae a mitad, al volver se busca por order_ref en IBKR.
         self._ledger.orders[record.order_ref] = record
@@ -479,7 +505,66 @@ class IbkrBroker:
             log.warning("no se pudo cancelar %s: %s", order.order_ref, exc)
             return
         order.cancel_requested = True
+        self._waited_for.discard(order.order_ref)
+        if self._now is not None:
+            self._cancel_asked_at[order.order_ref] = self._now
         log.warning("cancelación pedida para %s (%s)", order.order_ref, why)
+
+    def _repeat_lost_cancellations(self, now: datetime) -> None:
+        """Una cancelación que IBKR no confirma en un minuto se da por perdida: quien la necesitaba la repite."""
+        for order in self._ledger.orders.values():
+            asked = self._cancel_asked_at.get(order.order_ref)
+            if order.status.is_terminal or not order.cancel_requested or asked is None:
+                continue
+            if now - asked >= _CANCEL_RETRY:
+                log.warning("%s sigue viva: se vuelve a pedir su cancelación", order.order_ref)
+                order.cancel_requested = False
+                del self._cancel_asked_at[order.order_ref]
+
+    def _lagging(self, key: str, now: datetime) -> bool:
+        """IBKR ya da por ejecutada (entera o en parte) una orden del activo y sus ejecuciones aún no han llegado: la
+        posición del libro está a punto de cambiar y cerrar o proteger con la de ahora sería de más. No se espera
+        más de ``_EXECUTIONS_LAG`` (si no llegan nunca, lo detecta la reconciliación)."""
+        tol = self._settings.quantity_tolerance
+        if not any(o.contract.key == key and o.filled > o.executed + tol for o in self._ledger.orders.values()):
+            self._lagging_since.pop(key, None)
+            return False
+        return now - self._lagging_since.setdefault(key, now) < _EXECUTIONS_LAG
+
+    def _owed(self) -> frozenset[str]:
+        """Órdenes de las que IBKR debe algo: confirmar su cancelación o mandar ejecuciones que ya da por hechas."""
+        tol = self._settings.quantity_tolerance
+        return frozenset(
+            o.order_ref
+            for o in self._ledger.orders.values()
+            if (not o.status.is_terminal and o.cancel_requested) or o.filled > o.executed + tol
+        ).difference(self._waited_for)
+
+    def _settle(self, now: datetime) -> None:
+        """Espera (hasta ``entry_fill_wait_s``) a que IBKR confirme lo recién cancelado y remata lo que depende de ello.
+
+        Antes el cierre, la salida parcial o el stop nuevo salían en la siguiente sincronización, que suele ser la del
+        paso siguiente: la posición pasaba unos minutos sin stop en IBKR y sin cerrar (23-12, parcial de DIS). Si
+        IBKR tarda más, salen entonces como antes, y no se vuelve a esperar por esas órdenes."""
+        wait, waited = self._settings.entry_fill_wait_s, 0.0
+        while wait > 0 and (owed := self._owed()):
+            self._read_ibkr(now)
+            if self._owed() != owed:
+                self._act(now)
+                continue
+            if waited >= wait:
+                self._waited_for |= owed
+                return
+            self._sleep(_FILL_POLL_S)
+            waited += _FILL_POLL_S
+
+    def _finish_now(self, key: str, now: datetime) -> None:
+        """Remata en esta misma llamada lo que acaba de quedar a la espera de una cancelación. Nunca lanza: está en el
+        libro y, si algo falla, sale en la siguiente sincronización."""
+        try:
+            self._settle(now)
+        except BrokerError as exc:
+            log.warning("%s: queda pendiente para la siguiente sincronización (%s)", key, exc)
 
     def _process_cancellations(self, now: datetime) -> None:
         """Kill-switch o sistema detenido → anula entradas vivas. FLAT pendientes → reintenta anular lo vivo y
@@ -498,6 +583,8 @@ class IbkrBroker:
             if live:
                 for order in live:  # reintenta si la petición anterior falló (no repite si ya se pidió)
                     self._request_cancel(order, "anulada por un FLAT")
+                continue
+            if self._lagging(key, now):
                 continue
             # El FLAT sigue pendiente hasta que el cierre se envía de verdad: "un FLAT nunca se descarta".
             try:
@@ -520,6 +607,8 @@ class IbkrBroker:
                 for order in alive:
                     if order.protective:  # reintenta si la petición anterior falló
                         self._request_cancel(order, "salida parcial: se redimensiona el stop")
+                continue
+            if self._lagging(key, now):
                 continue
             contract = self._contract(instrument)
             held = self._position_qty(contract)
@@ -679,6 +768,7 @@ class IbkrBroker:
         self._adopt(report, note)
         self._ledger.halted_reason = None
         self._mismatch_strikes = 0
+        self._mismatch_since = None
         self._ready = True
         self._ever_ready = True
         return report
@@ -697,7 +787,20 @@ class IbkrBroker:
         self._client.refresh()
         self._sync(now)
         self._mark_lost_orders()
+        for order in self._ledger.orders.values():
+            if not order.status.is_terminal:  # la petición pudo perderse con la conexión: si aún hace falta, se repite
+                order.cancel_requested = False
+        self._cancel_asked_at.clear()
+        self._waited_for.clear()
         report = self._reconcile(now)
+        for _ in range(_RECONCILE_CHECKS):
+            if report.ok:
+                break
+            # Una orden que se ejecuta justo al conectar puede mover la posición antes de que llegue su ejecución.
+            self._sleep(_RECONCILE_WAIT_S)
+            self._client.refresh()
+            self._sync(now)
+            report = self._reconcile(now)
         if not report.ok:
             if not self._ever_ready:
                 if self._settings.on_startup_mismatch == "adopt":
@@ -759,7 +862,24 @@ class IbkrBroker:
     # --- Sincronización -----------------------------------------------------------------------------------
 
     def _sync(self, now: datetime) -> None:
-        """Procesa estados de orden, ejecuciones nuevas y comisiones. Idempotente."""
+        """Pone al día el libro con IBKR y, si se puede operar, actúa en consecuencia. Idempotente."""
+        self._read_ibkr(now)
+        if self._ready:
+            self._act(now)
+            self._settle(now)
+        self._collect_execution_records(now)
+
+    def _act(self, now: datetime) -> None:
+        """Lo que el libro pide a IBKR ahora: cancelaciones, cierres y salidas parciales en espera, y los stops."""
+        self._repeat_lost_cancellations(now)
+        self._expire_limits(now)
+        self._process_cancellations(now)
+        if self._settings.protective_stops:
+            self._manage_protective(now)
+
+    def _read_ibkr(self, now: datetime) -> None:
+        """Procesa estados de orden, ejecuciones nuevas y comisiones."""
+        self._now = now
         self._client.pump()
         prefix = self._settings.order_ref_prefix + "-"
         updates = {u.order_ref: u for u in self._client.order_updates() if u.order_ref.startswith(prefix)}
@@ -768,7 +888,8 @@ class IbkrBroker:
             if update is None:
                 continue
             record.order_id = update.order_id
-            record.filled = update.filled
+            # Nunca baja: al reconectar, IBKR devuelve las órdenes terminadas sin decir cuánto se ejecutó (0).
+            record.filled = max(record.filled, update.filled)
             # Solo FILLED y CANCELLED son definitivos. REJECTED (un "Inactive" de IBKR o un envío que falló aquí) y
             # LOST pueden reabrirse si IBKR informa luego de que la orden está viva: tratarla como muerta dejaría
             # enviar otra entrada en el mismo activo.
@@ -809,12 +930,6 @@ class IbkrBroker:
                 estimate = self._costs.estimate(pending.instrument, pending.quantity, pending.price)
                 self._finalize(pending, estimate)
         self._save()
-        if self._ready:
-            self._expire_limits(now)
-            self._process_cancellations(now)
-            if self._settings.protective_stops:
-                self._manage_protective(now)
-        self._collect_execution_records(now)
 
     def _expire_limits(self, now: datetime) -> None:
         """S31: cancela las limitadas caducadas y, con ``on_timeout: market``, manda el resto a mercado cuando IBKR
@@ -855,6 +970,7 @@ class IbkrBroker:
                     is_exit=order.is_exit,
                     partial=order.partial,
                     market=True,
+                    stop=order.stop,
                 )
             except BrokerConnectionError:
                 raise
@@ -872,7 +988,7 @@ class IbkrBroker:
                 continue  # aún no ha pasado por ``_expire_limits`` (puede faltar mandar el resto a mercado)
             order.reported = True
             changed = True
-            filled = order.filled > 0 and order.fill_value > 0
+            filled = order.executed > 0 and order.fill_value > 0
             if order.style == LIMIT:
                 market_rest = order.timed_out and self._style.limit.on_timeout == "market"
                 kind = ("limit_market" if market_rest else "limit") if filled else "limit_cancelled"
@@ -887,10 +1003,10 @@ class IbkrBroker:
                     at=now,
                     instrument=order.instrument,
                     side=1 if order.action is OrderAction.BUY else -1,
-                    quantity=order.filled if filled else order.quantity,
+                    quantity=order.executed if filled else order.quantity,
                     kind=kind,
                     ref_price=order.ref_price,
-                    price=order.fill_value / order.filled if filled else None,
+                    price=order.fill_value / order.executed if filled else None,
                     waited=max(0, int((now - order.submitted_at).total_seconds() // 60)),
                 )
             )
@@ -945,25 +1061,31 @@ class IbkrBroker:
             return False
         tol = self._settings.quantity_tolerance
         return any(
-            o.protective and not o.cancel_requested and abs(o.quantity - abs(position.quantity)) <= tol
+            o.protective and not o.cancel_requested and abs(o.remaining - abs(position.quantity)) <= tol
             for o in self._live_orders(key, with_protective=True)
         )
 
     def _manage_protective(self, now: datetime) -> None:
-        """Deja una orden de stop viva por cada posición con ``StopSpec`` y la mantiene al día (decisión #29)."""
+        """Deja una orden de stop viva (y solo una) por cada posición con ``StopSpec`` y la mantiene al día (#29)."""
         ledger = self._ledger
         tol = self._settings.quantity_tolerance
-        for key, spec in list(ledger.stop_specs.items()):
+        # También los contratos con un stop vivo que ya nadie reclama: sin posición, abriría una contraria al saltar.
+        for key in dict.fromkeys([*ledger.stop_specs, *(o.contract.key for o in self.protective_orders())]):
+            if self._lagging(key, now):
+                continue  # la posición va a cambiar en cuanto lleguen las ejecuciones que faltan
+            spec = ledger.stop_specs.get(key)
             alive = self._live_orders(key, with_protective=True)
             protective = [o for o in alive if o.protective]
             position = ledger.positions.get(key)
             if position is None or abs(position.quantity) <= tol:
                 for order in protective:
                     self._request_cancel(order, "posición cerrada")
-                if not [o for o in alive if not o.protective] and key not in ledger.pending_flats:
+                if spec is not None and not alive and key not in ledger.pending_flats:
                     del ledger.stop_specs[key]
                     self._save()
                 continue
+            if spec is None:
+                continue  # posición adoptada: sin nivel conocido no se pone (ni se quita) ningún stop
             if key in ledger.pending_partials:
                 continue  # el stop se está quitando para redimensionarlo con la salida parcial
             if key in ledger.pending_flats or any(o.is_exit and not o.partial for o in alive):
@@ -975,22 +1097,28 @@ class IbkrBroker:
             action = OrderAction.SELL if position.quantity > 0 else OrderAction.BUY
             # S38: lo que aún falta de una salida parcial viva no se protege (ya se está vendiendo): la suma de
             # stop y parcial nunca pasa de la posición.
-            selling = sum(o.quantity - o.filled for o in alive if o.partial and not o.protective)
+            selling = sum(o.remaining for o in alive if o.partial and not o.protective)
             quantity = abs(position.quantity) - selling
             if quantity <= tol:
                 for order in protective:
                     self._request_cancel(order, "la salida parcial cubre la posición")
                 continue
+            # Un stop a medio ejecutar cubre lo que le queda (la posición ya ha bajado lo mismo). Si hubiera dos por
+            # toda la posición (uno que se dio por rechazado o perdido y sigue vivo), se queda solo el último: los
+            # dos juntos venderían el doble.
             current = [
                 o
                 for o in protective
-                if o.action is action and abs(o.quantity - quantity) <= tol and not o.cancel_requested
-            ]
+                if o.action is action and abs(o.remaining - quantity) <= tol and not o.cancel_requested
+            ][-1:]
             for order in protective:
                 if order not in current:
-                    self._request_cancel(order, "la posición cambió: se repone el stop")
+                    self._request_cancel(order, "stop repetido" if current else "la posición cambió: se repone el stop")
             if current or protective:
                 continue  # ya protegida, o esperando a que IBKR confirme la cancelación antes de reponer
+            last = next((o for o in reversed(ledger.orders.values()) if o.protective and o.contract.key == key), None)
+            if last is not None and last.status is OrderStatus.REJECTED and now - last.submitted_at < _STOP_RETRY:
+                continue
             try:
                 self._send_protective(
                     position.instrument, position.contract, action, quantity, position.avg_price, spec, now
@@ -1103,9 +1231,15 @@ class IbkrBroker:
         record = ledger.orders.get(execution.order_ref)
         if record is not None:
             record.fill_value += execution.shares * execution.price
+            record.executed = min(record.quantity, record.executed + execution.shares)
+            record.filled = max(record.filled, record.executed)
         instrument = record.instrument if record is not None else self._instrument_for(execution.contract)
         signed = execution.shares if execution.side is OrderAction.BUY else -execution.shares
         ledger.apply_trade(instrument, execution.contract, signed, execution.price, self._settings.quantity_tolerance)
+        key = execution.contract.key
+        if record is not None and record.stop is not None and key in ledger.positions:
+            # Entrada cuyo stop no llegó a apuntarse (la conexión cayó al enviarla) o se borró al darla por perdida.
+            ledger.stop_specs.setdefault(key, record.stop)
         ledger.seen_exec_ids.add(exec_id)
         pending = PendingFill(exec_id, instrument, execution.time, signed, execution.price)
         log.info("ejecución %s: %+g %s a %g", exec_id, signed, instrument.symbol, execution.price)
@@ -1137,13 +1271,19 @@ class IbkrBroker:
         )
 
     def _mark_lost_orders(self) -> None:
-        """Tras (re)conectar: una orden nuestra que IBKR no conoce y sin ejecuciones no llegó a enviarse."""
+        """Tras (re)conectar: una orden nuestra que IBKR no conoce ya no está viva. Sin ejecuciones, no llegó a
+        enviarse; con ellas, terminó (entera o en parte) mientras no había conexión. Dejarla viva bloquearía el activo
+        y la reconciliación."""
         known = {u.order_ref for u in self._client.order_updates()}
         for record in self._ledger.orders.values():
-            if record.status.is_terminal or record.order_ref in known or record.filled > 0:
+            if record.status.is_terminal or record.order_ref in known:
+                continue
+            if record.remaining <= self._settings.quantity_tolerance:
+                record.status = OrderStatus.FILLED
                 continue
             record.status = OrderStatus.LOST
-            record.message = "IBKR no la conoce tras reconectar"
+            done = f" (ejecutado {record.executed:g} de {record.quantity:g})" if record.executed > 0 else ""
+            record.message = f"IBKR no la conoce tras reconectar{done}"
             log.error(
                 "orden %s (%s %g %s) perdida: IBKR no la conoce",
                 record.order_ref,
@@ -1189,17 +1329,20 @@ class IbkrBroker:
 
     def _runtime_reconcile(self, now: datetime) -> None:
         """En marcha: solo sin órdenes vivas (si no, hay carreras normales entre posiciones y ejecuciones; una
-        ejecución esperando su comisión ya está aplicada a la posición). Un descuadre debe repetirse dos veces
-        seguidas para detener el sistema."""
+        ejecución esperando su comisión ya está aplicada a la posición). Un descuadre debe repetirse y durar al menos
+        ``_MISMATCH_MIN_AGE`` para detener el sistema: el motor pide el estado varias veces en el mismo paso, y un
+        stop que salta en ese instante mueve la posición de IBKR antes de que llegue su ejecución."""
         if self._ledger.halted_reason is not None or self.open_orders():
             return
         report = self._reconcile(now)
         if report.ok:
             self._mismatch_strikes = 0
+            self._mismatch_since = None
             return
         self._mismatch_strikes += 1
-        log.warning("%s (aviso %d/2)", report.describe(), self._mismatch_strikes)
-        if self._mismatch_strikes >= 2:
+        self._mismatch_since = self._mismatch_since or now
+        log.warning("%s (aviso %d)", report.describe(), self._mismatch_strikes)
+        if self._mismatch_strikes >= 2 and now - self._mismatch_since >= _MISMATCH_MIN_AGE:
             self._halt(report.describe())
 
     def _halt(self, reason: str) -> None:

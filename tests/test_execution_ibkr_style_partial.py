@@ -165,12 +165,14 @@ def enter(broker: IbkrBroker, client: FakeIbkrClient, quantity: float = 10) -> s
 
 
 def test_partial_exit_resizes_the_broker_stop_first() -> None:
-    broker, client = world(stops=True)
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, client = world(client=client, stops=True)
     old_stop = enter(broker, client)
-    broker.submit_partial(partial_verdict(4), T2)
-    assert client.cancel_requests == [old_stop]
-    assert SPY in broker.pending_instruments()  # el motor no la da por perdida mientras espera
     sent = len(client.placed)
+    broker.submit_partial(partial_verdict(4), T2)
+    assert client.cancel_requests == [old_stop] and len(client.placed) == sent  # IBKR aún no lo ha confirmado
+    assert SPY in broker.pending_instruments()  # el motor no la da por perdida mientras espera
+    client.finish(old_stop, OrderStatus.CANCELLED)
     broker.fills(T2 + timedelta(minutes=1))  # IBKR confirmó: salen la parcial y el stop del resto
     partial, stop = client.placed[sent:]
     assert (partial.order_type, partial.action, partial.quantity) == ("MKT", OrderAction.SELL, 4)
@@ -185,9 +187,8 @@ def test_partial_exit_resizes_the_broker_stop_first() -> None:
 def test_breakeven_moves_the_resized_stop_to_the_entry() -> None:
     broker, client = world(stops=True)
     enter(broker, client)
-    broker.submit_partial(partial_verdict(4), T2)
     assert broker.move_stop_to_breakeven(SPY)
-    broker.fills(T2 + timedelta(minutes=1))
+    broker.submit_partial(partial_verdict(4), T2)
     assert client.placed[-1].stop_price == 100.0
 
 
@@ -270,11 +271,10 @@ def test_trail_stop_sends_a_trail_with_its_floor_at_the_entry() -> None:
     """Decisión #50: tras el primer parcial el stop del resto es un TRAIL que arranca en la entrada."""
     broker, client = world(stops=True)
     enter(broker, client)
-    broker.submit_partial(partial_verdict(4), T2)
+    sent = len(client.placed)
     assert broker.move_stop_to_breakeven(SPY)
     assert broker.trail_stop(SPY)
-    sent = len(client.placed)
-    broker.fills(T2 + timedelta(minutes=1))
+    broker.submit_partial(partial_verdict(4), T2)
     _, stop = client.placed[sent:]
     assert (stop.order_type, stop.quantity, stop.trailing_percent, stop.trail_stop_price) == ("TRAIL", 6, 5.0, 100.0)
 

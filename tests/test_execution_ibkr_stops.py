@@ -134,12 +134,11 @@ def test_flat_cancels_the_stop_first_and_closes_after_the_confirmation() -> None
     assert live_stops(broker) == [] and len(client.placed) == 3  # ni se repone el stop ni queda la especificación
 
 
-def test_flat_with_instant_cancellation_closes_on_the_next_sync() -> None:
+def test_flat_with_instant_cancellation_closes_in_the_same_call() -> None:
     broker, client = stop_world()
     enter(broker, client)
     broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
-    broker.fills(T2)
-    assert client.placed[-1].order_type == "MKT"
+    assert (client.placed[-1].order_type, client.placed[-1].quantity) == ("MKT", 10)
 
 
 def test_a_stop_that_fires_while_the_flat_waits_leaves_nothing_to_close() -> None:
@@ -346,9 +345,8 @@ def test_a_partial_exit_keeps_the_level_a_trailing_stop_had_reached() -> None:
     for price in (120.0, 116.0):
         client.prices[SPY_C.key] = price
         broker.state(T2)
-    broker.submit_partial(verdict(SPY, Direction.FLAT, 4), T2)
     assert broker.trail_stop(SPY)
-    broker.fills(T3)
+    broker.submit_partial(verdict(SPY, Direction.FLAT, 4), T2)
     stop = client.placed[-1]
     assert (stop.quantity, stop.trail_stop_price) == (6, 114.0)  # antes volvía a la entrada (100)
 

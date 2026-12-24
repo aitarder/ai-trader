@@ -291,6 +291,18 @@ def test_cliente_envia_orden_con_order_ref(ib_client: tuple[IbAsyncClient, _Fake
     assert ib.cancelled == [order]
 
 
+def test_las_ordenes_de_una_posicion_salen_por_smart_aunque_ibkr_diga_su_bolsa(
+    ib_client: tuple[IbAsyncClient, _FakeIB],
+) -> None:
+    """IBKR da las posiciones con su bolsa (NASDAQ): un stop o un cierre enviado directo a ella se rechaza."""
+    client, ib = ib_client
+    stk = SimpleNamespace(secType="STK", symbol="AAPL", currency="USD", exchange="NASDAQ")
+    ib._positions = [SimpleNamespace(account="DU1", contract=stk, position=Decimal("5"), avgCost=Decimal("200"))]
+    (pos,) = client.positions("DU1")
+    client.place_order(OrderRequest("aitrader-1", "DU1", pos.contract, OrderAction.SELL, 5, "MKT", "DAY"))
+    assert ib.placed[0][0].exchange == "SMART"
+
+
 def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
     client, ib = ib_client
     stk = SimpleNamespace(secType="STK", symbol="SPY", currency="USD", exchange="ARCA")
