@@ -95,6 +95,11 @@ function server(times: number[]): FakeServer {
     .install();
 }
 const chart = () => charts.at(-1)!;
+/** El gráfico se crea justo después de pintar la pantalla: que se vea el texto no quiere decir que ya esté. */
+const drawn = async () => {
+  await waitFor(() => expect(charts).not.toHaveLength(0));
+  return chart();
+};
 
 describe("Gráficos", () => {
   it("el zoom no se pierde cuando llegan velas nuevas ni al quitar una capa; otro activo empieza de cero", async () => {
@@ -126,7 +131,7 @@ describe("Gráficos", () => {
     server(session(60, 20, end));
     renderWithApp(<Graficos />);
     expect(await screen.findByText("15 jul 2026, 22:00")).toBeTruthy(); // cierre de Nueva York
-    const { timeScale, localization } = chart().options;
+    const { timeScale, localization } = (await drawn()).options;
     expect(timeScale!.timeVisible).toBe(true);
     const close = (end + 21 * 3600) as Time;
     const mark = timeScale!.tickMarkFormatter as TickMarkFormatter;
@@ -141,7 +146,7 @@ describe("Gráficos", () => {
     server(session(390, 60));
     renderWithApp(<Graficos />);
     expect(await screen.findByText("23 dic 2026")).toBeTruthy();
-    expect(chart().options.timeScale!.timeVisible).toBe(false);
+    expect((await drawn()).options.timeScale!.timeVisible).toBe(false);
   });
 
   it("un análisis que llega después de cambiar de activo no se enseña en el otro", async () => {

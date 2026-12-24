@@ -818,6 +818,17 @@ textarea.input {
   border-bottom: 0;
 }
 
+/* Columna de texto largo (motivos, explicaciones): en varias líneas en vez de salirse de la tarjeta. */
+.table td.wrap {
+  white-space: normal;
+  min-width: 220px;
+}
+
+/* Si aun así la tabla no cabe, se desliza de lado dentro de su tarjeta. */
+.card-body.flush:has(> .table) {
+  overflow-x: auto;
+}
+
 .table th:first-child,
 .table td:first-child {
   padding-left: 20px;

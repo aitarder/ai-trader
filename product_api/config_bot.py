@@ -132,7 +132,8 @@ CAMPOS: tuple[Campo, ...] = (
         "bool",
         "mercado",
         "Incluir acciones europeas",
-        "Vigila Santander, Inditex, SAP, LVMH, Shell... (bolsas de Madrid, Fráncfort, París, Milán y Londres).",
+        "Aún no está conectado al motor: encenderlo no cambia nada. Servirá para vigilar también Santander, Inditex, "
+        "SAP, LVMH, Shell... (bolsas de Madrid, Fráncfort, París, Milán y Londres).",
     ),
     # --- Análisis en directo ---
     _c(
@@ -149,7 +150,7 @@ CAMPOS: tuple[Campo, ...] = (
         "int",
         "analisis",
         "Cada cuántos segundos mirar",
-        "Frecuencia con la que se miran los precios en directo.",
+        "Frecuencia con la que se miran los precios en directo. Con Yahoo (gratis), como mucho una vez por minuto.",
         5,
         600,
     ),

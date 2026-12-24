@@ -106,7 +106,7 @@ export function Estadisticas() {
               <div className="tile-value">
                 <Delta value={r.resultado_neto ?? 0}>{signedMoney(r.resultado_neto)}</Delta>
               </div>
-              <div className="tile-note">Tras {money(r.costes_totales)} de costes</div>
+              <div className="tile-note">Tras {money(r.costes)} de costes</div>
             </div>
             <div className="card tile">
               <div className="tile-label">Profit factor</div>

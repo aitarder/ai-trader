@@ -6,7 +6,7 @@ import { Asistente } from "../src/views/Asistente";
 import type { Status } from "../src/lib/types";
 import type { Resource } from "../src/lib/api";
 import { version } from "../package.json";
-import { FakeServer, Failure, renderWithApp, saveSettings, type Call } from "./helpers";
+import { FakeServer, Failure, engine, renderWithApp, saveSettings, type Call } from "./helpers";
 
 // El asistente de conexión y las tarjetas de conexión de Ajustes: guardar lo que se toca y solo eso.
 
@@ -176,6 +176,7 @@ describe("Ajustes", () => {
   it("«Conectar mi móvil»: el acceso recién creado se guarda aunque lo siguiente falle", async () => {
     saveSettings({});
     server()
+      .on("GET /bot-local/estado", engine("en_marcha", true))
       .on("GET /bot-local/tailscale", { instalado: true, sesion: true, pasos: [], panel_equipo: false, escuchando_equipo: false })
       .on("GET /equipo/estado", { hay_equipo: false })
       .on("POST /equipo/crear", { token: "t-nuevo", usuario: "ordenador" })

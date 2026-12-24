@@ -76,9 +76,7 @@ export function InformeSemanal() {
                 </p>
               ))}
             </div>
-          ) : (
-            <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>{r.aprendizaje.texto}</p>
-          )}
+          ) : null /* r.texto ya dice que no se reentrenó */}
 
           <div style={{ marginTop: 16, borderTop: "1px solid var(--hairline)", paddingTop: 14 }}>
             <button className="btn" onClick={() => void ask()} disabled={explain.busy}>

@@ -138,7 +138,7 @@ function SavedRuns() {
               <div className="card tile">
                 <div className="tile-label">Resultado neto</div>
                 <div className="tile-value">{signedMoney(r.resultado_neto)}</div>
-                <div className="tile-note">Tras {money(r.costes_totales)} de costes</div>
+                <div className="tile-note">Tras {money(r.costes)} de costes</div>
               </div>
               <div className="card tile">
                 <div className="tile-label">Sharpe</div>

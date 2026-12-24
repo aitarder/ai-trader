@@ -291,7 +291,7 @@ export function App() {
               <Card><ErrorState error={pin.error} onRetry={() => { pin.refresh(); status.refresh(); }} /></Card>
             ) : (
               <>
-            {section === "panel" && <Panel status={status} goTo={goTo} />}
+            {section === "panel" && <Panel status={status} engine={health.data?.motor.estado ?? null} goTo={goTo} />}
             {section === "posiciones" && <Posiciones status={status} />}
             {section === "riesgo" && <Riesgo />}
             {section === "paperreal" && <PaperReal />}

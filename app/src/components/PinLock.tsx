@@ -68,7 +68,7 @@ export function PinScreen({ status, onUnlock }: { status: PinStatus | null; onUn
   };
 
   return (
-    <div className="overlay" style={{ background: "var(--bg, #f6f6f4)", backdropFilter: "none" }} role="dialog" aria-label="App bloqueada">
+    <div className="overlay" style={{ background: "var(--page)", backdropFilter: "none" }} role="dialog" aria-label="App bloqueada">
       <form className="dialog" onSubmit={submit} style={{ textAlign: "center" }}>
         <div className="empty-icon" style={{ margin: "0 auto 10px" }}>
           <Icon name="info" size={18} />

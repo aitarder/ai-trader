@@ -159,8 +159,8 @@ export function PasosBot() {
       cuerpo: (
         <>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-            <input aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
-            <input aria-label="Contraseña de IBKR paper" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+            <input className="input" aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
+            <input className="input" aria-label="Contraseña de IBKR paper" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
           </div>
           <button
             className="btn primary"

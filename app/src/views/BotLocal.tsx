@@ -68,6 +68,9 @@ export function BotLocal() {
   };
   const motor = (accion: string) => run(() => api(`/bot-local/motor/${accion}`, { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }), `Motor: ${accion} enviado.`);
   const m = est.data?.motor;
+  const state = m ? processState(m.estado) : "…";
+  // Sin nada que añadir, el servidor manda «Parado.» como detalle de «parado»: no hace falta decirlo dos veces.
+  const detail = m?.detalle && m.detalle.replace(/\.$/, "").toLowerCase() !== state ? m.detalle : null;
   const gw = useResource<Gateway>("/bot-local/gateway", 5000);
   const ts = useResource<Tailscale>("/bot-local/tailscale", 15000);
   const [auto, setAuto] = useState<boolean | null>(null);
@@ -81,12 +84,13 @@ export function BotLocal() {
   return (
     <Card title={title} subtitle="El motor corre dentro de la app: se vigila y se relanza solo, y el equipo no se duerme mientras opera">
       <p>
-        Estado: <strong>{m ? processState(m.estado) : "…"}</strong> <span className="muted">{m?.detalle}</span>
+        Estado: <strong>{state}</strong>
+        {detail ? <span className="muted"> {detail}</span> : null}
       </p>
       <p className="muted">
         Evitar suspensión: {m?.mantener_despierto.activo ? `sí (${m.mantener_despierto.metodo})` : "no"}
       </p>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
         <button className="btn primary" onClick={() => void motor("arrancar")}>Arrancar</button>
         <button className="btn" onClick={() => void motor("parar")}>Parar</button>
         <button className="btn" onClick={() => void motor("reiniciar")}>Reiniciar</button>
@@ -183,8 +187,8 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
       ) : null}
       {gw.instalado && falta ? (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-          <input aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
-          <input aria-label="Contraseña de IBKR" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+          <input className="input" aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
+          <input className="input" aria-label="Contraseña de IBKR" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
         </div>
       ) : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

@@ -85,6 +85,15 @@ export class FakeServer {
   }
 }
 
+/** Lo que contesta ``GET /bot-local/estado``: cómo está el motor y si este ordenador es el del bot (``activo``). */
+export const engine = (estado: string, activo: boolean, extra: object = {}) => ({
+  activo,
+  config: { activo, mantener_despierto: true },
+  motor: { estado, detalle: "", pid: null, mantener_despierto: { activo: false, metodo: null } },
+  gateway: { instalado: true, estado: "relanzando", puerto_abierto: false },
+  ...extra,
+});
+
 /** Promesa que se resuelve a mano: para tener una respuesta «en camino». */
 export function later<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   let resolve!: (v: T) => void;

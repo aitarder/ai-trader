@@ -11,5 +11,6 @@ export default defineConfig({
     setupFiles: ["tests/setup.ts"],
     env: { TZ: "Atlantic/Canary" }, // la hora de quien la usa: que un test no dependa de dónde se ejecute
     restoreMocks: true,
+    css: { include: [/\?raw$/] }, // estilos.test.ts lee las hojas de estilo; sin esto llegan vacías
   },
 });

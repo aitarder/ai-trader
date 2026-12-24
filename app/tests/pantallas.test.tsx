@@ -3,19 +3,24 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiRequest, type Resource } from "../src/lib/api";
 import { demoRequest } from "../src/lib/demo";
-import type { BacktestJob, Position, Status } from "../src/lib/types";
-import type { Comparison } from "../src/lib/typesFuncional";
+import type { BacktestJob, Position, Stats, Status } from "../src/lib/types";
+import type { Comparison, EngineState, WeeklyReport } from "../src/lib/typesFuncional";
+import type { Escaner as EscanerData, Riesgo as RiesgoData } from "../src/lib/typesPantallas";
 import { PasosBot } from "../src/components/PasosBot";
 import { Backtests } from "../src/views/Backtests";
 import { BotLocal } from "../src/views/BotLocal";
 import { Comparar } from "../src/views/Comparar";
 import { Equipo } from "../src/views/Equipo";
+import { Escaner } from "../src/views/Escaner";
+import { Estadisticas } from "../src/views/Estadisticas";
+import { InformeSemanal } from "../src/views/InformeSemanal";
 import { Panel } from "../src/views/Panel";
 import { PaperReal } from "../src/views/PaperReal";
 import { Posiciones } from "../src/views/Posiciones";
+import { Riesgo } from "../src/views/Riesgo";
 import { Salud } from "../src/views/Salud";
 import { Seguridad } from "../src/views/Seguridad";
-import { Failure, FakeServer, advance, later, renderWithApp, saveSettings } from "./helpers";
+import { Failure, FakeServer, advance, engine, later, renderWithApp, saveSettings } from "./helpers";
 
 // El resto de pantallas: que no digan lo que no es (cargando, sin conexión y vacío son tres cosas distintas).
 
@@ -28,7 +33,7 @@ beforeEach(async () => {
 });
 const loaded = <T,>(data: T): Resource<T> => ({ data, error: null, loading: false, refresh: () => undefined });
 const card = (title: string) => within(screen.getByText(title).closest(".card") as HTMLElement);
-const panel = () => renderWithApp(<Panel status={loaded(status)} goTo={() => undefined} />);
+const panel = (state: EngineState | null = "vivo") => renderWithApp(<Panel status={loaded(status)} engine={state} goTo={() => undefined} />);
 
 describe("Panel", () => {
   it("con la app abierta varios días, el periodo cuenta desde hoy", async () => {
@@ -62,10 +67,19 @@ describe("Panel", () => {
     expect(screen.getByText("24 dic 2026, 14:40")).toBeTruthy();
   });
 
+  it("con el motor parado o la bolsa cerrada, la cuenta no está «En directo»", () => {
+    const labels: [EngineState | null, string][] = [["vivo", "En directo"], [null, "En directo"], ["esperando_mercado", "Bolsa cerrada"], ["parado", "Motor parado"]];
+    for (const [state, label] of labels) {
+      const { unmount } = panel(state);
+      expect(document.querySelector(".live-tag")!.textContent).toMatch(new RegExp(`^${label}`));
+      unmount();
+    }
+  });
+
   it("sin conexión, dice dónde busca el bot y qué hacer sin abrir una terminal", async () => {
     saveSettings({ apiUrl: "http://100.64.0.1:8765" });
     const offline = { data: null, error: new ApiError("sin_conexion", "No se puede conectar con el motor."), loading: false, refresh: () => undefined };
-    renderWithApp(<Panel status={offline} goTo={() => undefined} />);
+    renderWithApp(<Panel status={offline} engine={null} goTo={() => undefined} />);
     expect(screen.getByText("http://100.64.0.1:8765")).toBeTruthy();
     expect(document.body.textContent).not.toContain("python");
   });
@@ -80,12 +94,38 @@ it("Posiciones: un precio al otro lado del stop no es margen, es que ya lo ha to
   expect(["AAA", "BBB", "CCC", "DDD"].map(last)).toEqual(["Ya lo ha tocado", "Ya lo ha tocado", "2,0 %", "2,0 %"].map((t) => t.replace(" %", "\u00a0%")));
 });
 
-const engine = (estado: string, activo: boolean, extra: object = {}) => ({
-  activo,
-  config: { activo, mantener_despierto: true },
-  motor: { estado, detalle: "", pid: null, mantener_despierto: { activo: false, metodo: null } },
-  gateway: { instalado: true, estado: "relanzando", puerto_abierto: false },
-  ...extra,
+it("Escáner: tu NVDA no se queda fuera «por falta de líneas», y el tipo de activo va en español", async () => {
+  const data: EscanerData = await demoRequest("GET", "/escaner", undefined);
+  const left = "NVDA (escáner): ajeno al sistema (IBKR_IGNORAR)";
+  api.on("GET /escaner", { ...data, activos: [{ simbolo: "AMD", clase: "stock", motivo: "posición abierta" }], fuera: [left] });
+  renderWithApp(<Escaner />);
+  expect(await screen.findByText(left)).toBeTruthy();
+  expect(screen.queryByText(/falta de líneas/)).toBeNull();
+  expect(screen.getByText("AMD").closest("tr")!.textContent).toContain("Acción");
+});
+
+it("Riesgo: la barra de cada límite dice cuánto se ha usado", async () => {
+  const data: RiesgoData = await demoRequest("GET", "/riesgo", undefined);
+  const limit = (nombre: string, usado: number | null) => ({ nombre, usado, limite: 0.2, explicacion: "" });
+  api.on("GET /riesgo", { ...data, limites: [limit("Nada", 0), limit("Casi todo", 0.19), limit("No se sabe", null)] });
+  renderWithApp(<Riesgo />);
+  await screen.findByText("Casi todo");
+  expect(screen.getAllByRole("meter").map((m) => m.getAttribute("aria-valuenow"))).toEqual(["0", "95"]);
+});
+
+it("Estadísticas: el resultado neto va con los costes de las operaciones cerradas, no con los de las abiertas", async () => {
+  const data: Stats = await demoRequest("GET", "/estadisticas", undefined);
+  api.on("GET /estadisticas", { ...data, resumen: { ...data.resumen, resultado_neto: -42.75, costes: 2, costes_totales: 8.97 } });
+  renderWithApp(<Estadisticas />);
+  expect((await screen.findByText(/^Tras .* de costes$/)).textContent).toMatch(/^Tras 2,00/);
+});
+
+it("Informe semanal: que el modelo no se ha reentrenado se dice una vez", async () => {
+  const data: WeeklyReport = await demoRequest("GET", "/informe-semanal", undefined);
+  const none = "El modelo no se reentrenó esta semana.";
+  api.on("GET /informe-semanal", { ...data, texto: `Semana sin operaciones.\n${none}`, aprendizaje: { versiones: [], texto: none } });
+  renderWithApp(<InformeSemanal />);
+  expect(await screen.findAllByText(/no se reentrenó/)).toHaveLength(1);
 });
 
 describe("Salud", () => {
@@ -123,6 +163,17 @@ describe("Este ordenador es el bot", () => {
     renderWithApp(<BotLocal />);
     expect(await screen.findByText(/Tailscale no tiene dirección todavía\./)).toBeTruthy();
     expect(screen.getByText("en marcha")).toBeTruthy();
+  });
+
+  it("no repite «parado», y si hay un motivo lo dice", async () => {
+    const stopped = (detalle: string) => ({ ...engine("parado", true).motor, detalle });
+    api.on("GET /bot-local/estado", engine("parado", true, { motor: stopped("Parado.") }));
+    const { unmount } = renderWithApp(<BotLocal />);
+    expect((await screen.findByText("parado", { selector: "strong" })).parentElement!.textContent).toBe("Estado: parado");
+    unmount();
+    api.on("GET /bot-local/estado", engine("parado", true, { motor: stopped("Falta la cuenta de IBKR.") }));
+    renderWithApp(<BotLocal />);
+    expect((await screen.findByText("parado", { selector: "strong" })).parentElement!.textContent).toBe("Estado: parado Falta la cuenta de IBKR.");
   });
 
   it("no deja cambiar el modo bot hasta saber cómo está: lo apagado se encendía y al revés", async () => {

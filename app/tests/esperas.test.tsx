@@ -7,7 +7,7 @@ import { Chat } from "../src/views/Chat";
 import { InformeSemanal } from "../src/views/InformeSemanal";
 import { Noticias } from "../src/views/Noticias";
 import type { Settings } from "../src/lib/settings";
-import { Failure, FakeServer, advance, renderWithApp, saveSettings } from "./helpers";
+import { Failure, FakeServer, advance, engine, renderWithApp, saveSettings } from "./helpers";
 
 // La app cortaba a los 8 segundos cualquier petición. Claude tarda más que eso casi siempre, y parar el motor puede
 // tardar medio minuto: se hacía (y se cobraba), pero la pantalla decía «No se puede conectar con el motor».
@@ -54,7 +54,7 @@ describe("lo que tarda, se espera", () => {
   });
 
   it("parar el motor, que puede estar a mitad de un paso", async () => {
-    server.on("POST /bot-local/motor/parar", slow(28_000, { estado: "parado" }));
+    server.on("GET /bot-local/estado", engine("en_marcha", true)).on("POST /bot-local/motor/parar", slow(28_000, { estado: "parado" }));
     renderWithApp(<BotLocal />);
     await advance(500);
     fireEvent.click(screen.getByRole("button", { name: "Parar" }));

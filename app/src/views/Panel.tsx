@@ -6,6 +6,7 @@ import { useResource, type Resource } from "../lib/api";
 import { clock, compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { Curve, Journal, Status } from "../lib/types";
+import type { EngineState } from "../lib/typesFuncional";
 import { entrySummary } from "./Diario";
 import { Salud } from "./Salud";
 
@@ -19,7 +20,17 @@ const RANGES: { value: Range; label: string; days: number | null }[] = [
   { value: "todo", label: "Todo", days: null },
 ];
 
-export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "diario" | "posiciones" | "ajustes") => void }) {
+/** Lo que dice la etiqueta de la cabecera: con el motor parado o la bolsa cerrada, el valor no es «en directo». */
+const LIVE_LABEL: Partial<Record<EngineState, string>> = { parado: "Motor parado", esperando_mercado: "Bolsa cerrada" };
+
+interface PanelProps {
+  status: Resource<Status>;
+  /** Estado del motor según la Salud; ``null`` si aún no se sabe. */
+  engine: EngineState | null;
+  goTo: (s: "diario" | "posiciones" | "ajustes") => void;
+}
+
+export function Panel({ status, engine, goTo }: PanelProps) {
   const { settings, update } = useSettings();
   const [range, setRange] = useState<Range>("3m");
   const [table, setTable] = useState(false);
@@ -84,9 +95,9 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
           </div>
         </div>
         <span className="live-tag" role="status">
-          <span className={`dot ${settings.demo ? "warn" : status.error ? "bad" : "ok"}`} />
+          <span className={`dot ${settings.demo ? "warn" : status.error ? "bad" : engine === "parado" ? "warn" : "ok"}`} />
           <span>
-            {settings.demo ? "Demostración" : status.error ? "Sin conexión" : "En directo"}
+            {settings.demo ? "Demostración" : status.error ? "Sin conexión" : ((engine && LIVE_LABEL[engine]) ?? "En directo")}
             <Since at={motor.as_of} />
           </span>
         </span>
