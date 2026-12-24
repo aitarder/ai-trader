@@ -5,8 +5,9 @@ gratis velas de 1 minuto casi al momento para las acciones de EE. UU.: aquí se 
 UNA llamada (``yfinance.download``) y se toma el último cierre y la suma del volumen del día. Cumple el mismo
 ``QuoteFeed`` que ``IbkrQuoteFeed``, así que ``LiveAnalysis`` no cambia.
 
-- Como mucho una descarga cada ``min_interval_s`` (60 s por defecto): entre medias devuelve lo último que tiene, con
-  su hora real (``at``), para no inventar movimiento.
+- Como mucho una descarga cada ``min_interval_s`` (60 s por defecto): entre medias devuelve lo último que tiene.
+- ``at`` es la hora real del precio (el final de su vela), no la de la descarga: a veces Yahoo contesta con las velas
+  paradas en un minuto, y hasta la primera vela del día da la sesión ANTERIOR entera. ``LiveAnalysis`` no usa lo viejo.
 - Un fallo nunca lanza: el activo se queda sin precio ese ciclo y el motor sigue con sus velas.
 - ``fetcher`` se puede cambiar en los tests (sin red).
 """
@@ -17,7 +18,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from core.contracts import AssetClass, Instrument
@@ -25,15 +26,12 @@ from execution.live_quotes import LiveQuote
 
 log = logging.getLogger(__name__)
 
-# (símbolos, ahora) → símbolo → (último precio, volumen del día); los que no vengan se quedan sin precio.
-Fetcher = Callable[[Sequence[str], datetime], Mapping[str, tuple[float, float]]]
+# símbolos → símbolo → (último precio, volumen de su día, final de su vela); los que no vengan se quedan sin precio.
+Fetcher = Callable[[Sequence[str]], Mapping[str, tuple[float, float, datetime]]]
 
 
-def yahoo_last_minute(symbols: Sequence[str], now: datetime) -> dict[str, tuple[float, float]]:
-    """Última vela de 1 min de hoy y volumen del día de cada símbolo, en una sola descarga de ``yfinance``.
-
-    Hasta la primera vela de hoy, Yahoo devuelve la sesión ANTERIOR entera: ese símbolo se queda sin precio (con el
-    cierre de ayer como precio de ahora, cada hueco de apertura parecía un salto de un minuto a otro)."""
+def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float, datetime]]:
+    """Última vela de 1 min y volumen de su día de cada símbolo, en una sola descarga de ``yfinance``."""
     import yfinance
 
     frame: Any = yfinance.download(
@@ -46,7 +44,7 @@ def yahoo_last_minute(symbols: Sequence[str], now: datetime) -> dict[str, tuple[
         threads=True,
         progress=False,
     )
-    out: dict[str, tuple[float, float]] = {}
+    out: dict[str, tuple[float, float, datetime]] = {}
     if frame is None or getattr(frame, "empty", True):
         return out
     for symbol in symbols:
@@ -60,11 +58,8 @@ def yahoo_last_minute(symbols: Sequence[str], now: datetime) -> dict[str, tuple[
             closes = part["Close"].dropna()
             if closes.empty:
                 continue
-            last = closes.index[-1]
-            if last.date() != now.astimezone(last.tzinfo).date():
-                continue
-            volume = float(part["Volume"].fillna(0).sum())
-            out[symbol] = (float(closes.iloc[-1]), volume)
+            until = datetime.fromtimestamp(closes.index[-1].timestamp(), UTC) + timedelta(minutes=1)
+            out[symbol] = (float(closes.iloc[-1]), float(part["Volume"].fillna(0).sum()), until)
         except (KeyError, IndexError, ValueError, TypeError):
             continue
     return out
@@ -99,7 +94,7 @@ class YahooQuoteFeed:
         if not self.instruments:
             return {}
         try:
-            rows = self._fetch([i.symbol for i in self.instruments], now)
+            rows = self._fetch([i.symbol for i in self.instruments])
         except Exception as exc:  # sin red o Yahoo caído: se sigue con lo último y se reintenta al siguiente minuto
             log.debug("Yahoo no dio precios: %s", exc)
             return dict(self._cache)
@@ -107,11 +102,11 @@ class YahooQuoteFeed:
             row = rows.get(instrument.symbol)
             if row is None:
                 continue
-            price, volume = row
+            price, volume, until = row
             if not (math.isfinite(price) and price > 0):
                 continue
             volume = volume if math.isfinite(volume) and volume >= 0 else 0.0
-            self._cache[instrument] = LiveQuote(instrument, price, volume, now, "yahoo")
+            self._cache[instrument] = LiveQuote(instrument, price, volume, min(until, now), "yahoo")
         return dict(self._cache)
 
     def close(self) -> None:
