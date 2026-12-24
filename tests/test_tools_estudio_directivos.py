@@ -122,12 +122,11 @@ def test_senales() -> None:
         _buy("CCC", value=MIN_VALUE - 1),
         *(Trade("DDD", MONDAY + timedelta(days=i), MONDAY, str(i), False, "S", 1e6) for i in range(3)),
     ]
-    found = signals(trades, ["AAA", "BBB"])
+    found = signals(trades)
     assert found["compra"] == [("AAA", MONDAY), ("BBB", MONDAY), ("BBB", LATER)]
     assert found["varios"] == [("AAA", MONDAY)]
     assert found["jefe"] == [("BBB", MONDAY)]
     assert found["ventas"] == [("DDD", MONDAY + timedelta(days=2))]
-    assert {day for _, day in found["control"]} == {MONDAY, LATER}
 
 
 def test_entra_en_la_apertura_siguiente_y_resta_la_media_y_el_coste() -> None:
@@ -185,4 +184,4 @@ def test_informe_de_principio_a_fin(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "**No pasa ninguna.**" in text
     assert "Tramo precintado (desde 2023), compra:5" in text
     assert text.strip() in capsys.readouterr().out
-    assert "precintado" not in report(load_market(backend), signals([_buy()], ["AAA"]), 55.0)
+    assert "precintado" not in report(load_market(backend), signals([_buy()]), 55.0)

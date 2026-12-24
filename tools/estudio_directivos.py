@@ -7,7 +7,7 @@ hábiles lo que compran o venden de su propia empresa. Gratis y desde 2006. Se l
 Dos pasos:
 
 1. ``--bajar``: guarda en ``--datos`` las compras y ventas en bolsa (códigos P y S) de las acciones de
-   ``config/scanner`` y sus velas diarias (Yahoo, con ``data.ingest``). Lo que ya está no se vuelve a bajar.
+   ``config/scanner`` y sus velas diarias (Yahoo, con ``data.ingest``). Las velas que ya están no se vuelven a bajar.
 2. Sin ``--bajar``: mide qué hizo cada acción después, frente a la media de todas las demás.
 
 Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería buscar el que salga bien):
@@ -27,7 +27,8 @@ Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería busca
 - PASA si en el tramo de diseño (hasta 2016) gana tras costes con t ≥ 3 y en el de comprobación (2017-2022) vuelve a
   ganar con t ≥ 2. Desde 2023 está PRECINTADO, como el tramo OOS de ``config/data``: solo se abre con ``--final
   señal:plazo`` y una vez, para la que haya pasado.
-- ``control``: las mismas fechas con otra acción al azar. Tiene que dar ~0; si no, el método está mal.
+- Control: ``DRAWS`` sorteos con las fechas de ``compra`` y acciones al azar. Su ``t`` tiene que salir con media ~0 y
+  desviación ~1; si no, el método está mal.
 
 Límites: las acciones son las grandes de HOY. Las empresas que se hundieron después de que sus directivos compraran no
 están, y eso favorece a las compras: un resultado bueno aquí es necesario, no suficiente. Sin dividendos. Una empresa
@@ -42,6 +43,7 @@ import argparse
 import bisect
 import math
 import random
+import statistics
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -71,6 +73,8 @@ HORIZONS = (5, 20, 60)
 DESIGN_END = date(2016, 12, 31)
 CHECK_END = date(2022, 12, 31)
 LAGS = 10
+DRAWS = 200
+JUMP = 0.5  # un cambio diario mayor se enseña en el informe: puede ser un split sin ajustar
 MIN_STOCKS = 50  # sesiones con menos acciones no sirven para calcular la media del mercado
 
 _BOSS = r"(?i)chief exec|\bceo\b|chief financ|\bcfo\b"
@@ -209,18 +213,14 @@ def _clusters(trades: Iterable[Trade], people: int) -> list[Event]:
     return sorted(out)
 
 
-def signals(trades: Sequence[Trade], symbols: Sequence[str], seed: int = 7) -> dict[str, list[Event]]:
-    """Las cuatro señales y el control."""
+def signals(trades: Sequence[Trade]) -> dict[str, list[Event]]:
     useful = without_routine(trades)
     buys = [t for t in useful if t.code == "P"]
-    chosen = _daily(buys)
-    rng = random.Random(seed)
     return {
-        "compra": chosen,
+        "compra": _daily(buys),
         "varios": _clusters(buys, 2),
         "jefe": _daily(t for t in buys if t.boss),
         "ventas": _clusters([t for t in useful if t.code == "S"], 3),
-        "control": sorted({(rng.choice(symbols), day) for _, day in chosen}),
     }
 
 
@@ -241,6 +241,7 @@ class Market:
         size = len(self.days)
         self.full: dict[str, list[float]] = {}  # de cierre a cierre
         self.entry: dict[str, list[float]] = {}  # de apertura a cierre: el día que se entra
+        self.jumps: list[str] = []
         for symbol, own in bars.items():
             rows = [own.get(d) for d in self.days]
             full, entry = [math.nan] * size, [math.nan] * size
@@ -251,6 +252,8 @@ class Market:
                 before = rows[i - 1] if i else None
                 if before is not None:
                     full[i] = row[1] / before[1] - 1.0
+                    if abs(full[i]) > JUMP:
+                        self.jumps.append(f"{symbol} {self.days[i]} {full[i]:+.0%}")
             self.full[symbol], self.entry[symbol] = full, entry
         for table in (self.full, self.entry):
             for i in range(size):
@@ -337,6 +340,24 @@ def _cells(r: Result) -> str:
     return f"{r.trades} | {r.gross:+.0f} | {r.net:+.0f} | {r.t:+.2f}" if r.trades else "0 | - | - | -"
 
 
+def _periods(market: Market) -> tuple[tuple[date, date], tuple[date, date]]:
+    """Diseño y comprobación."""
+    return (market.days[0], DESIGN_END), (DESIGN_END + timedelta(days=1), CHECK_END)
+
+
+def control(market: Market, events: Sequence[Event], sessions: int, seed: int = 7) -> list[tuple[float, float]]:
+    """Media y desviación del ``t`` en cada tramo con las mismas fechas y acciones al azar."""
+    rng, symbols = random.Random(seed), sorted(market.full)
+    found: list[list[float]] = [[], []]
+    for _ in range(DRAWS):
+        drawn = sorted({(rng.choice(symbols), day) for _, day in events})
+        for values, (start, end) in zip(found, _periods(market), strict=True):
+            r = market.measure(drawn, sessions, start, end, 0.0)
+            if not math.isnan(r.t):
+                values.append(r.t)
+    return [(statistics.fmean(v), statistics.pstdev(v)) if v else (math.nan, math.nan) for v in found]
+
+
 def report(market: Market, chosen: Mapping[str, Sequence[Event]], cost_bp: float, final: Sequence[str] = ()) -> str:
     text = [
         "# ¿Anticipan algo las compras de los directivos?",
@@ -349,16 +370,19 @@ def report(market: Market, chosen: Mapping[str, Sequence[Event]], cost_bp: float
     ]
     passed: list[str] = []
     for name, events in chosen.items():
-        sign, cost = (-1, 0.0) if name == "ventas" else (1, 0.0 if name == "control" else cost_bp)
+        sign, cost = (-1, 0.0) if name == "ventas" else (1, cost_bp)
         for sessions in HORIZONS:
-            design = market.measure(events, sessions, market.days[0], DESIGN_END, cost, sign)
-            check = market.measure(events, sessions, DESIGN_END + timedelta(days=1), CHECK_END, cost, sign)
-            ok = name != "control" and passes(design, check)
+            design, check = (market.measure(events, sessions, a, b, cost, sign) for a, b in _periods(market))
+            ok = passes(design, check)
             if ok:
                 passed.append(f"{name}:{sessions}")
-            verdict = "-" if name == "control" else ("**sí**" if ok else "no")
-            text.append(f"| {name} | {sessions} | {_cells(design)} | {_cells(check)} | {verdict} |")
-    text += ["", f"Pasan: {', '.join(passed)}." if passed else "**No pasa ninguna.**"]
+            text.append(f"| {name} | {sessions} | {_cells(design)} | {_cells(check)} | {'**sí**' if ok else 'no'} |")
+    text += ["", f"Pasan: {', '.join(passed)}." if passed else "**No pasa ninguna.**", ""]
+    text.append(f"Control ({DRAWS} sorteos de acciones al azar en las mismas fechas), t medio ± desviación:")
+    for sessions in HORIZONS:
+        cells = [f"{mean:+.2f} ± {deviation:.2f}" for mean, deviation in control(market, chosen["compra"], sessions)]
+        text.append(f"- {sessions} sesiones: {cells[0]} en 2006-16 y {cells[1]} en 2017-22")
+    text += ["", f"Cambios diarios de más del {JUMP:.0%}: {len(market.jumps)}. {'; '.join(market.jumps[:40])}"]
     for spec in final:
         name, _, sessions_text = spec.partition(":")
         sign, cost = (-1, 0.0) if name == "ventas" else (1, cost_bp)
@@ -379,9 +403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     symbols = [str(s) for s in load_config("scanner")["fallback"]["stocks"]]
     if args.bajar:
         args.datos.mkdir(parents=True, exist_ok=True)
-        path = args.datos / TRADES_FILE
-        if not path.exists():
-            read_trades(symbols).write_parquet(path)
+        read_trades(symbols).write_parquet(args.datos / TRADES_FILE)
         failures = download_prices(BarStore(backend), symbols, datetime.now(UTC))
         print(summary(load_trades(args.datos)))
         print(f"Acciones sin velas: {len(failures)}" + "".join(f"\n- {f[:160]}" for f in failures))
@@ -391,7 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not trades or not market.days:
         print(f"No hay datos en {args.datos}: ejecuta antes con --bajar", file=sys.stderr)
         return 2
-    text = report(market, signals(trades, sorted(market.full)), args.coste, args.final)
+    text = report(market, signals(trades), args.coste, args.final)
     if args.salida:
         args.salida.write_text(text + "\n", encoding="utf-8")
     print(text)

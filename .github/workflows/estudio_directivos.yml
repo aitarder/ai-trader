@@ -31,12 +31,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[data,sources]"
-      # Lo ya bajado no cambia: se guarda para no pedírselo otra vez a Yahoo.
+      # Las velas ya bajadas se guardan para no pedírselas otra vez a Yahoo.
       - uses: actions/cache@v4
         with:
           path: datos
-          key: directivos-${{ hashFiles('tools/estudio_directivos.py') }}-${{ github.run_id }}
-          restore-keys: directivos-${{ hashFiles('tools/estudio_directivos.py') }}-
+          key: directivos-${{ github.run_id }}
+          restore-keys: directivos-
       - run: python -m tools.estudio_directivos --datos datos --bajar
       - run: |
           python -m tools.estudio_directivos --datos datos --salida informe.md ${FINAL:+--final "$FINAL"}
