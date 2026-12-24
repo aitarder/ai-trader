@@ -8,13 +8,15 @@ Puntuación (0-1): suma ponderada de cuatro factores. ``momentum``, ``gap`` y ``
 absoluto entre los candidatos líquidos (los cortos están permitidos: caer fuerte también es oportunidad);
 ``volatility`` es 1 cuando el ATR% es el objetivo y baja hacia 0 al alejarse.
 
-Point-in-time: un candidato con ``as_of > now`` lanza ``LookAheadError``. Sin red o con IBKR caído, ``today`` no
-revienta: devuelve la última lista guardada marcada ``stale``.
+Point-in-time: un candidato con ``as_of > now`` lanza ``LookAheadError``. Sin red, con IBKR caído o con la descarga a
+medias, ``today`` no revienta: devuelve la última lista guardada (marcada ``stale`` si no es la de hoy) y deja el motivo
+en el log.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
@@ -33,6 +35,8 @@ from scanner.model import (
     ScannerConfig,
     ScannerPick,
 )
+
+log = logging.getLogger(__name__)
 
 NY = ZoneInfo("America/New_York")
 # Horas de Nueva York en las que se rota: con media hora de sesión ya hay volumen que comparar, y en la última hora un
@@ -242,7 +246,7 @@ class DailyScanner:
                 picks = self._rotate(now, session, state, picks)
             return self._with_held(picks)
         except (DataSourceUnavailableError, OSError) as exc:
-            return self._stale(state, f"{type(exc).__name__}: {exc}")
+            return self._last_good(state, session, exc)
 
     # --- escaneo de la mañana
     def _gather(self) -> tuple[list[Instrument], str]:
@@ -268,6 +272,11 @@ class DailyScanner:
         picks = list(result.picks)
         if not picks:
             raise DataSourceUnavailableError("ningún candidato pasó el filtro (¿sin datos del día anterior?)")
+        # Descarga a medias (Yahoo corta tras muchas peticiones): la lista de todo el día saldría de unos pocos valores.
+        # Se compara con la última vez, no con los pedidos: hay listas con muchos símbolos que nunca tienen datos.
+        usual = min(int((previous or {}).get("with_data") or 0), result.reviewed)
+        if result.with_data * 2 < usual:
+            raise DataSourceUnavailableError(f"datos de solo {result.with_data} valores (la última vez, {usual})")
         self._save(result, picks, now, "scan", previous)
         return self._with_held(picks)
 
@@ -349,10 +358,18 @@ class DailyScanner:
             return None
         return data
 
-    def _stale(self, state: dict[str, Any] | None, why: str) -> list[ScannerPick]:
+    def _last_good(self, state: dict[str, Any] | None, session: str, exc: Exception) -> list[ScannerPick]:
+        """La última lista guardada: la de hoy si solo ha fallado la rotación; si no, la de otro día, ``stale``."""
+        why = f"{type(exc).__name__}: {exc}"
         if state is None:
+            log.warning("escáner: sin lista del día ni ninguna guardada (%s)", why)
             return self._with_held([])
-        picks = [replace(ScannerPick.from_json(p), kind=PICK_STALE) for p in state["picks"]]
+        picks = [ScannerPick.from_json(p) for p in state["picks"]]
+        if state["session"] == session:
+            log.warning("escáner: la lista de hoy no se renueva esta vez (%s)", why)
+        else:
+            log.warning("escáner: sin lista del día, sigue la del %s (%s)", state["session"], why)
+            picks = [replace(p, kind=PICK_STALE) for p in picks]
         return self._with_held(picks)
 
     def _save(

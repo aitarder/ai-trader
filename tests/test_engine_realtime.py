@@ -16,7 +16,10 @@ from engine.live import LiveAsset, LiveConfig, market_open
 from engine.realtime import RealtimeConfig, RealtimeUniverse, plan_lines
 from engine.runner import EngineConfig
 from execution.ibkr_client import ContractSpec, OrderAction, SecType
+from scanner import DailyScanner
 from tests.helpers_execution import BTC, SPY, T0, FakeIbkrClient, make_broker, verdict
+from tests.helpers_scanner import FakeCandidates, FakeSymbols, cand
+from tests.helpers_scanner import config as scanner_config
 
 CAL = UsMarketCalendar()
 
@@ -29,6 +32,7 @@ def stock(symbol: str) -> Instrument:
 class FakePick:
     instrument: Instrument
     reason: str = "volumen alto"
+    kind: str = "scan"
 
 
 @dataclass
@@ -293,6 +297,84 @@ def test_la_rotacion_no_suelta_una_posicion_abierta(tmp_path: Path) -> None:
     scanner.picks = [FakePick(stock("AMD"))]
     plan = rt.assets(noon + timedelta(hours=1), [stock("NVDA")])
     assert set(plan.instruments) == {SPY, stock("NVDA"), stock("AMD")}
+
+
+def _universe(tmp_path: Path, scanner: FakeScanner | DailyScanner) -> RealtimeUniverse:
+    config = RealtimeConfig(enabled=True, record_path=tmp_path / "u.json")
+    return RealtimeUniverse(config, [(SPY, "yahoo:1h")], scanner)
+
+
+def _recorded(tmp_path: Path) -> list[str]:
+    return list(json.loads((tmp_path / "u.json").read_text(encoding="utf-8"))["warnings"])
+
+
+MIDNIGHT = datetime(2026, 3, 9, 4, 5, tzinfo=UTC)  # lunes, 0:05 en Nueva York: el primer paso del día
+
+
+def test_sin_la_lista_de_hoy_se_vuelve_a_pedir_y_se_dice(tmp_path: Path) -> None:
+    """Un corte al pedir la lista a medianoche dejaba la de otro día hasta la apertura (o todo el día, sin rotación)."""
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    old = rt.assets(MIDNIGHT, [])
+    assert old.instruments == (SPY, stock("NVDA"))
+    assert "otro día" in _recorded(tmp_path)[0]
+    assert rt.assets(MIDNIGHT + timedelta(minutes=5), []) is old and len(scanner.calls) == 1  # no en cada paso
+    assert rt.assets(MIDNIGHT + timedelta(minutes=30), [], busy=True) is old and len(scanner.calls) == 1
+    scanner.picks = [FakePick(stock("AMD"))]
+    assert rt.assets(MIDNIGHT + timedelta(minutes=35), []).instruments == (SPY, stock("AMD"))
+    assert _recorded(tmp_path) == []
+    rt.assets(MIDNIGHT + timedelta(hours=12), [])  # con la de hoy ya no se pide más
+    assert len(scanner.calls) == 2
+
+
+def test_si_la_lista_de_hoy_sale_igual_que_la_de_ayer_se_quita_el_aviso(tmp_path: Path) -> None:
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    rt.assets(MIDNIGHT, [])
+    scanner.picks = [FakePick(stock("NVDA"))]
+    rt.assets(MIDNIGHT + timedelta(minutes=30), [])
+    assert _recorded(tmp_path) == []
+
+
+def test_sin_ninguna_lista_solo_operan_los_fijos_y_se_vuelve_a_pedir(tmp_path: Path) -> None:
+    held = FakePick(stock("XOM"), kind="held")  # lo que ya está abierto no es la lista de hoy
+    scanner = FakeScanner([held])
+    rt = _universe(tmp_path, scanner)
+    assert rt.assets(MIDNIGHT, [stock("XOM")]).instruments == (stock("XOM"), SPY)
+    assert len(_recorded(tmp_path)) == 1
+    scanner.picks = [held, FakePick(stock("AMD"))]
+    assert stock("AMD") in rt.assets(MIDNIGHT + timedelta(minutes=30), [stock("XOM")]).instruments
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2026, 3, 9, 19, 30, tzinfo=UTC),  # última media hora de la sesión
+        datetime(2026, 3, 9, 21, 0, tzinfo=UTC),  # ya ha cerrado
+        datetime(2026, 3, 7, 16, 0, tzinfo=UTC),  # sábado
+    ],
+)
+def test_la_lista_que_ya_no_sirve_no_se_vuelve_a_pedir(tmp_path: Path, now: datetime) -> None:
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    rt.assets(now, [])
+    rt.assets(now + timedelta(minutes=35), [])
+    assert len(scanner.calls) == 1
+
+
+def test_un_corte_de_yahoo_a_medianoche_con_el_escaner_de_verdad(tmp_path: Path) -> None:
+    source = FakeCandidates([cand("A"), cand("B")])
+    scanner = DailyScanner(scanner_config(tmp_path), [("fake", FakeSymbols(["A", "B"]))], source)
+    rt = _universe(tmp_path, scanner)
+    midnight = datetime(2026, 12, 14, 5, 5, tzinfo=UTC)
+    assert rt.assets(midnight, []).instruments == (SPY, stock("A"), stock("B"))
+    source.fail = True
+    tomorrow = midnight + timedelta(days=1)
+    rt.assets(tomorrow, [])
+    assert len(_recorded(tmp_path)) == 1
+    source.fail, source.cands = False, [cand("B"), cand("A", price=1.0)]  # A ya no pasa el filtro
+    assert rt.assets(tomorrow + timedelta(minutes=30), []).instruments == (SPY, stock("B"))
+    assert _recorded(tmp_path) == []
 
 
 # --- cortos en IBKR
