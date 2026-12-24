@@ -4,6 +4,8 @@ Lógica:
 - Rentabilidad de cada activo en ``lookback`` velas, saltándose las ``skip`` más recientes (momentum 12-1 clásico,
   aquí 6-1 por defecto).
 - La del activo propio sale de ``bars``; la de los demás, del ``BarReader`` con ``as_of=now`` (point-in-time).
+- Solo se compara con activos cuyas velas duran lo mismo: con marcos mezclados (#47), 126 velas son 5 días en 15 min y
+  18 en 1 h, y tras una subida general los de 1 h salían siempre entre los mejores y los de 15 min entre los peores.
 - Se ordena el universo: en el ``top_fraction`` mejor → LONG; en el ``bottom_fraction`` peor → SHORT; si no, FLAT.
 - Si el activo no está en el universo, o hay menos de ``min_universe`` activos con datos suficientes → FLAT.
 - ``strength`` = 0,5 en el borde del grupo y 1 en el extremo (el mejor o el peor del universo).
@@ -13,8 +15,9 @@ Lógica:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from core.bars import usual_spacing
 from core.contracts import Bar, Direction, Horizon, Instrument, LookAheadError, Signal
 from core.interfaces import BarReader
 from strategies.base_strategy import BaseStrategy, StrategyMetadata
@@ -22,6 +25,7 @@ from strategies.indicators import clip01
 from strategies.params import require_window, resolve_params
 
 STRATEGY_ID = "momentum_v1"
+SPACING_BARS = 40  # velas con las que se mide cuánto duran (varios días también con velas de 1 h)
 
 
 class MomentumStrategy(BaseStrategy):
@@ -68,11 +72,12 @@ class MomentumStrategy(BaseStrategy):
         start = bars[-1 - self.skip - self.lookback].close
         return end / start - 1
 
-    def _peer_momentum(self, peer: Instrument, now: datetime) -> float | None:
+    def _peer_momentum(self, peer: Instrument, now: datetime, spacing: timedelta) -> float | None:
+        """Rentabilidad de ``peer``, o ``None`` si no tiene historia o sus velas no duran ``spacing``."""
         bars = self.reader.latest(peer, as_of=now, count=self.lookback + self.skip + 1)
         if any(b.available_at > now for b in bars):
             raise LookAheadError(f"{self.strategy_id}: el lector devolvió velas futuras de {peer.symbol}")
-        return self._momentum(bars)
+        return self._momentum(bars) if usual_spacing(bars[-SPACING_BARS:]) == spacing else None
 
     def _generate(self, instrument: Instrument, bars: Sequence[Bar], now: datetime) -> Signal:
         if instrument not in self.universe:
@@ -81,7 +86,8 @@ class MomentumStrategy(BaseStrategy):
         if own is None:  # pragma: no cover - lo impide min_history
             return self._flat(instrument, now, "historia insuficiente")
 
-        peers = [m for p in self.universe if p != instrument if (m := self._peer_momentum(p, now)) is not None]
+        spacing = usual_spacing(bars[-SPACING_BARS:])
+        peers = [m for p in self.universe if p != instrument if (m := self._peer_momentum(p, now, spacing)) is not None]
         n = len(peers) + 1
         if n < self.min_universe:
             return self._flat(instrument, now, f"solo {n} activos con datos (mínimo {self.min_universe})")
