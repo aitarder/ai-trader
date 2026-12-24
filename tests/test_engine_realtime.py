@@ -209,6 +209,9 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
         def has_commands(self) -> bool:
             return False
 
+        def continue_from(self, previous: StubSession) -> None:
+            pass
+
         def run_once(self, now: datetime) -> object:
             raise RuntimeError("sin IBKR en el test")
 

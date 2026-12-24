@@ -629,6 +629,13 @@ class LiveSession:
         inbox = self.inbox
         return inbox is not None and inbox.pending()
 
+    def continue_from(self, previous: LiveSession) -> None:
+        """Al rotar la lista del día: lo que la sesión anterior ya avisó no se vuelve a avisar."""
+        self.price_sources = previous.price_sources
+        self.reported_conflicts = previous.reported_conflicts
+        if self.analysis is not None and previous.analysis is not None:
+            self.analysis.continue_from(previous.analysis)
+
     def run_once(self, now: datetime) -> StepResult:
         """Un paso completo (con candado). Los errores quedan en el diario y se relanzan."""
         require_utc("now", now)
@@ -877,6 +884,7 @@ def _build_analysis(
     config: LiveConfig,
     settings: IbkrSettings,
     journal: EngineJournal,
+    now: datetime,
     news: ImportantNewsSource | None = None,
     mode: str = MODE,
 ) -> LiveAnalysis | None:
@@ -898,7 +906,6 @@ def _build_analysis(
         feed = IbkrQuoteFeed(
             client, config.universe, base_currency=settings.base_currency, max_lines=config.analysis.max_lines
         )
-    now = datetime.now(UTC)
     names = ", ".join(i.symbol for i in feed.instruments)
     journal.record_note(
         Note(now, f"análisis en directo activado ({config.analysis.source}): {len(feed.instruments)} líneas ({names})"),
@@ -1097,6 +1104,7 @@ def _open_session(
     journal: EngineJournal,
     engine_config: EngineConfig,
     capital: float | None,
+    now: datetime,
     mode: str = MODE,
     strategy_ids: frozenset[str] | None = None,
 ) -> LiveSession:
@@ -1136,7 +1144,7 @@ def _open_session(
         session.news_recorder = parts.recorder
         news = parts.news
     if config.analysis.enabled:
-        session.analysis = _build_analysis(client, config, settings, session.journal, news, mode)
+        session.analysis = _build_analysis(client, config, settings, session.journal, now, news, mode)
     return session
 
 
@@ -1182,8 +1190,9 @@ def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: date
             frames[frame] = frames.get(frame, 0) + 1
     if len(frames) > 1:  # #47: cuántos activos opera en cada marco
         text += "; velas: " + ", ".join(f"{frames[f]} de {f}" for f in SESSION_TIMEFRAMES if f in frames)
-    if plan.left_out:
-        text += f"; fuera por falta de líneas: {len(plan.left_out)}"
+    if plan.left_out:  # sin líneas libres o ajenos al sistema: cada uno lleva su motivo
+        rest = len(plan.left_out) - 3
+        text += "; fuera: " + ", ".join(plan.left_out[:3]) + (f" y {rest} más" if rest > 0 else "")
     journal.record_note(Note(now, text), mode)
     for warning in plan.warnings:
         journal.record_note(Note(now, f"motor en tiempo real: {warning}"), mode)
@@ -1358,6 +1367,7 @@ def main(
                 journal,
                 engine_config,
                 real_gate.capital if real_gate is not None else args.capital,
+                clock(),
                 mode=mode,
                 strategy_ids=frozenset(real.config.approved_strategies) if real is not None else None,
             )
@@ -1405,7 +1415,8 @@ def main(
                         route_assets(routes, new_config.assets, store, store_path, previous=config.assets)
                         _close_session(session)
                         client = client_factory()
-                        session = open_session(new_config, client)
+                        previous, session = session, open_session(new_config, client)
+                        session.continue_from(previous)
                         config = new_config
                         print(f"{now.isoformat(timespec='minutes')}: universo del día: {len(config.assets)} activos")
                     except (ValueError, OSError) as exc:

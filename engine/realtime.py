@@ -105,7 +105,7 @@ class PlannedAsset:
 
 @dataclass(frozen=True, slots=True)
 class LinePlan:
-    """Universo del día y lo que se quedó fuera por falta de líneas."""
+    """Universo del día y lo que se quedó fuera (sin líneas libres o ajeno al sistema)."""
 
     assets: tuple[PlannedAsset, ...]
     lines_used: int

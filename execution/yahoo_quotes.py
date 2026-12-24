@@ -25,12 +25,15 @@ from execution.live_quotes import LiveQuote
 
 log = logging.getLogger(__name__)
 
-# símbolo → (último precio, volumen del día); los que no vengan se quedan sin precio.
-Fetcher = Callable[[Sequence[str]], Mapping[str, tuple[float, float]]]
+# (símbolos, ahora) → símbolo → (último precio, volumen del día); los que no vengan se quedan sin precio.
+Fetcher = Callable[[Sequence[str], datetime], Mapping[str, tuple[float, float]]]
 
 
-def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float]]:
-    """Última vela de 1 min de hoy y volumen del día de cada símbolo, en una sola descarga de ``yfinance``."""
+def yahoo_last_minute(symbols: Sequence[str], now: datetime) -> dict[str, tuple[float, float]]:
+    """Última vela de 1 min de hoy y volumen del día de cada símbolo, en una sola descarga de ``yfinance``.
+
+    Hasta la primera vela de hoy, Yahoo devuelve la sesión ANTERIOR entera: ese símbolo se queda sin precio (con el
+    cierre de ayer como precio de ahora, cada hueco de apertura parecía un salto de un minuto a otro)."""
     import yfinance
 
     frame: Any = yfinance.download(
@@ -56,6 +59,9 @@ def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float]]:
                 part = frame  # un solo símbolo: algunas versiones de yfinance no lo agrupan
             closes = part["Close"].dropna()
             if closes.empty:
+                continue
+            last = closes.index[-1]
+            if last.date() != now.astimezone(last.tzinfo).date():
                 continue
             volume = float(part["Volume"].fillna(0).sum())
             out[symbol] = (float(closes.iloc[-1]), volume)
@@ -93,7 +99,7 @@ class YahooQuoteFeed:
         if not self.instruments:
             return {}
         try:
-            rows = self._fetch([i.symbol for i in self.instruments])
+            rows = self._fetch([i.symbol for i in self.instruments], now)
         except Exception as exc:  # sin red o Yahoo caído: se sigue con lo último y se reintenta al siguiente minuto
             log.debug("Yahoo no dio precios: %s", exc)
             return dict(self._cache)
