@@ -187,6 +187,29 @@ def test_salud_conoce_festivos_y_cierres_a_las_13_como_el_motor(
         assert got.market_open(datetime(2026, 12, 24, 20, 30, tzinfo=UTC)) is eve_afternoon
 
 
+def test_salud_ve_que_no_llegan_velas_con_la_bolsa_abierta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Yahoo puede dejar de dar velas sin dar ningún error: el bot no decidía nada y la salud decía «Todo en orden»
+    hasta que pasaban de ``max_bar_age_hours`` (4 días)."""
+    config = replace(LiveConfig.from_config(), assets=(LiveAsset(stock("AAPL"), "yahoo:1h"),))
+    monkeypatch.setattr(LiveConfig, "from_config", classmethod(lambda cls: config))
+    got = funcional.default_health_inputs(Paths(tmp_path, tmp_path / "j.jsonl", tmp_path))  # type: ignore[arg-type]
+    assert got is not None
+
+    def problems(now: datetime, last_bar: datetime) -> list[str]:
+        s = status_file(tmp_path, now - timedelta(minutes=3))
+        there = replace(got, bars_end=lambda _: last_bar, probe=lambda *_: True)
+        return funcional.health(s, there, now)["problemas"]  # type: ignore[arg-type, no-any-return]
+
+    yesterday = datetime(2026, 12, 22, 21, 0, tzinfo=UTC)
+    opens = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
+    assert problems(opens + timedelta(minutes=70), yesterday) == []  # la primera vela del día acaba de cerrar
+    assert problems(opens + timedelta(hours=2), yesterday) == ["Vela atrasada: AAPL."]
+    assert problems(opens + timedelta(hours=2), opens + timedelta(hours=1)) == []
+    assert problems(opens + timedelta(hours=9), opens + timedelta(hours=1)) == []  # ya cerró: no se puede saber
+    christmas = datetime(2026, 12, 25, 17, 0, tzinfo=UTC)
+    assert problems(christmas, datetime(2026, 12, 24, 18, 0, tzinfo=UTC)) == []
+
+
 def test_salud_ultima_decision_bloqueada(tmp_path: Path) -> None:
     at = NOW - timedelta(minutes=10)
     p = TradeProposal(SPY, at, Direction.LONG, 0.6, 0.01, 0.05, (signal("a", Direction.LONG, at),), "t")

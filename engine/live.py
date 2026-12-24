@@ -61,6 +61,7 @@ from data.intraday import SESSION_TIMEFRAMES
 from data.sources.base import DataSource
 from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
+from engine.bar_watch import BarWatch, bar_late
 from engine.clock import GuardedReader, require_utc
 from engine.control import KILL_SWITCH_DONE, CommandInbox, take_commands, write_status
 from engine.daily_report import DailyReportRunner
@@ -217,6 +218,11 @@ def source_timeframe(spec: str) -> timedelta | None:
         return None
     unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[match.group(2)]
     return timedelta(**{unit: int(match.group(1))})
+
+
+def bar_grace(config: LiveConfig, data_config: DataConfig) -> timedelta:
+    """Lo que puede tardar una vela en estar guardada tras su cierre sin que sea un fallo (``engine.bar_watch``)."""
+    return data_config.intraday_margin + 3 * timedelta(minutes=config.interval_minutes)
 
 
 def stored_spacing(bars: Sequence[Bar]) -> timedelta | None:
@@ -621,6 +627,7 @@ class LiveSession:
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
+    bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
     daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
@@ -638,6 +645,7 @@ class LiveSession:
         """Al rotar la lista del día: lo que la sesión anterior ya avisó no se vuelve a avisar."""
         self.price_sources = previous.price_sources
         self.reported_conflicts = previous.reported_conflicts
+        self.bar_watch = previous.bar_watch
         if self.analysis is not None and previous.analysis is not None:
             self.analysis.continue_from(previous.analysis)
 
@@ -662,6 +670,9 @@ class LiveSession:
                     source_factory=self.source_factory,
                     reported_conflicts=self.reported_conflicts,
                 )
+                missing = self.bar_watch.check(self._late_bars(now), now)
+                if missing is not None:
+                    notes.append(missing)
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
             if stale:
                 notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
@@ -672,6 +683,19 @@ class LiveSession:
             if self.state_dir is not None:
                 write_status(self.state_dir / "status.json", self.engine, result)
             return result
+
+    def _late_bars(self, now: datetime) -> dict[str, bool]:
+        """Símbolo → si le falta la vela que ya debería tener, de los activos en los que se puede saber ahora."""
+        grace = bar_grace(self.config, self.data_config)
+        out: dict[str, bool] = {}
+        for asset in self.config.assets:
+            bars = self.raw_reader.latest(asset.instrument, as_of=now, count=1)
+            last = bars[-1].timestamp if bars else None
+            spacing = source_timeframe(asset.source)
+            late = bar_late(asset.instrument, spacing, last, now, self.data_config.sessions, grace)
+            if late is not None:
+                out[asset.instrument.symbol] = late
+        return out
 
     def analyze(self, now: datetime) -> list[Trigger]:
         """S34: un ciclo de análisis entre velas. Cada disparador pide una decisión extra (mismo director y ``risk/``).

@@ -77,12 +77,15 @@ class HealthInputs:
     market_open: Callable[[datetime], bool]
     bars_end: Callable[[Any], datetime | None]  # Instrument → timestamp de su última vela
     probe: Callable[[str, int], bool] = tcp_probe
+    # (activo, su última vela, ahora) → si, con su bolsa abierta, le falta la vela que ya debería tener
+    bar_missing: Callable[[Any, datetime | None, datetime], bool] = lambda *_: False
 
 
 def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     """Config real (``config/live``, ``execution``, ``data``). ``None`` si el motor aún no está configurado."""
     from data.config import load_data_config
-    from engine.live import LiveConfig, market_open
+    from engine.bar_watch import PATIENCE, bar_late
+    from engine.live import LiveConfig, bar_grace, market_open, source_timeframe
     from execution.settings import IbkrSettings
 
     try:
@@ -96,6 +99,11 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     # S24: el almacén del motor; #47: con sus carpetas de 15 y 30 min
     store = AnyFrameBackend(settings.store_path or live.store_path or data_config.store_path)
     grace = 2 * timedelta(minutes=live.interval_minutes)
+    spacing = {asset.instrument: source_timeframe(asset.source) for asset in live.assets}
+    late_after = bar_grace(live, data_config) + PATIENCE  # como el aviso del motor
+
+    def bar_missing(instrument: Any, last: datetime | None, now: datetime) -> bool:
+        return bool(bar_late(instrument, spacing.get(instrument), last, now, data_config.sessions, late_after))
 
     def last_bar(instrument: Any) -> datetime | None:
         try:
@@ -114,6 +122,7 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         # El mismo calendario que el motor: si no, en un festivo o tras un cierre a las 13:00 la salud decía «parado».
         market_open=lambda now: market_open(now, live.universe, data_config, grace=grace, calendar=live.us_calendar),
         bars_end=last_bar,
+        bar_missing=bar_missing,
     )
 
 
@@ -178,7 +187,7 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
     if inputs is not None:
         for instrument in inputs.universe:
             last = inputs.bars_end(instrument)
-            late = last is None or now - last > inputs.max_bar_age
+            late = last is None or now - last > inputs.max_bar_age or inputs.bar_missing(instrument, last, now)
             bars.append(
                 {
                     "simbolo": instrument.symbol,

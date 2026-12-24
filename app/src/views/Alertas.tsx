@@ -70,7 +70,7 @@ export function Alertas() {
       <Row label="Precio cerca del stop" hint="Cuando una posición está a menos de este porcentaje de su stop" on={a.stop.on} onChange={(on) => set({ stop: { ...a.stop, on } })}>
         <NumberBox label="Porcentaje de distancia al stop" value={a.stop.pct} min={0.1} max={20} step={0.1} unit="%" onChange={(pct) => set({ stop: { ...a.stop, pct } })} />
       </Row>
-      <Row label="Vela atrasada" hint="Cuando la última vela de un activo es más vieja de lo que permite la configuración del motor" on={a.staleBars.on} onChange={(on) => set({ staleBars: { on } })} />
+      <Row label="Vela atrasada" hint="Cuando a un activo le falta la vela que ya debería tener, o la última es demasiado vieja" on={a.staleBars.on} onChange={(on) => set({ staleBars: { on } })} />
       <Row label="Decisión bloqueada por riesgo" hint="Cuando el control de riesgo bloquea una decisión del director" on={a.blocked.on} onChange={(on) => set({ blocked: { on } })} />
       <Row label="Motor sin dar pasos" hint="Con el mercado abierto, cuando pasa este tiempo sin ningún paso del motor" on={a.silent.on} onChange={(on) => set({ silent: { ...a.silent, on } })}>
         <NumberBox label="Minutos sin pasos" value={a.silent.minutes} min={5} max={1440} step={5} unit="min" onChange={(minutes) => set({ silent: { ...a.silent, minutes } })} />
