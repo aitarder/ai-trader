@@ -25,7 +25,8 @@ Qué hace, sin duplicar lógica (todo lo importante vive en ``data/``, ``engine/
    dentro del tramo de desarrollo (el tramo OOS de ``config/data`` NO se lee), CPCV, Sharpe deflactado con el registro
    de pruebas (cada variante cuenta), PBO y robustez con la rejilla de I3 (pasos relativos, absolutos y en espejo).
 3. **Stop fijo frente a trailing**: solo si ``EngineConfig`` lo admite (hoy no; ver ``trailing_stop_field``).
-4. **Informe** ``reports/validacion_<fecha>.md``: una línea por estrategia (pasa / no pasa y por qué).
+4. **Informe** ``reports/validacion_<fecha>.md`` (con la hora si ya hay otro de ese día): una línea por estrategia
+   (pasa / no pasa y por qué).
 
 Las estrategias no tienen nada que entrenar (reglas con parámetros fijos), así que cada ventana de prueba del
 walk-forward es un backtest nuevo que empieza en ``test_start`` (con las velas anteriores solo como calentamiento).
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import math
 import re
 import sys
@@ -475,6 +477,7 @@ class WalkForwardRunner:
     capital: float
     actions: MemoryCorporateActions
     engine_config: EngineConfig
+    dataset: str = ""  # qué activos y qué velas (``dataset_id``): dos universos distintos son dos pruebas distintas
     cache: dict[tuple[str, str, tuple[tuple[str, float], ...]], WalkForwardResult] = field(default_factory=dict)
 
     def run(self, spec: StrategySpec, params: Mapping[str, float], *, stop: str = STOP_FIXED) -> WalkForwardResult:
@@ -625,6 +628,7 @@ def _validate(
                 data_end=data_end,
                 notes=f"V1 {options.params_mode}",
                 store_returns=False,
+                dataset=runner.dataset,
             )
             variants_returns[key] = outcome.stitched_returns
         return outcome
@@ -801,6 +805,12 @@ def render_report(
 # ------------------------------------------------------------------------------------------- orquestación
 
 
+def dataset_id(universe: Sequence[Instrument], timeframe: str) -> str:
+    """Nombre corto y estable de los datos de una validación: marco, nº de activos y huella de la lista."""
+    names = ",".join(sorted(f"{i.symbol}/{i.asset_class.value}/{i.exchange}/{i.currency}" for i in universe))
+    return f"{timeframe}:{len(universe)}:{hashlib.sha256(names.encode()).hexdigest()[:12]}"
+
+
 def development_range(
     first_bar: datetime, config: DataConfig, requested_start: datetime | None, requested_end: datetime | None
 ) -> tuple[datetime, datetime]:
@@ -831,6 +841,7 @@ def run_validation(
     requested_end: datetime | None = None,
     capital: float | None = None,
     actions: MemoryCorporateActions | None = None,
+    timeframe: str = "1d",
     log: Callable[[str], None] = print,
 ) -> tuple[str, list[StrategyOutcome]]:
     """Valida las estrategias pedidas con lo que hay en ``store`` y devuelve ``(informe en Markdown, resultados)``."""
@@ -884,6 +895,7 @@ def run_validation(
         capital=capital or engine_cfg.allocated_capital or limits.allocated_capital,
         actions=actions or MemoryCorporateActions(),
         engine_config=engine_cfg,
+        dataset=dataset_id(tradable, timeframe),
     )
     jumps = suspicious_jumps(AdjustedReader(raw_reader, runner.actions), tradable, dev_end, data_config.max_abs_return)
     if jumps:
@@ -1012,6 +1024,7 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
             requested_end=args.hasta,
             capital=args.capital,
             actions=actions,
+            timeframe=args.marco,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"No se pudo validar: {exc}", file=sys.stderr)
@@ -1034,13 +1047,15 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
             for o in outcomes
             if o.status == "ok" and o.report is not None
         }
+        # Con qué parámetros se ha validado: la que pase votará con ESOS (los de I3 no son los de config/strategies).
+        params = {s.strategy_id: base_params(s, args.parametros) for s in catalog() if s.strategy_id in results}
         approvals_path, _ = roster_settings()
         record_validation_results(
-            validation_results_path(approvals_path), results, datetime.now(UTC), timeframe=args.marco
+            validation_results_path(approvals_path), results, datetime.now(UTC), timeframe=args.marco, params=params
         )
         hourly = args.marco == HOURLY
         votable = {sid: r for sid, r in results.items() if (sid in INTRADAY_ONLY_IDS) == hourly}
-        notices = record_validation(approvals_path, votable, datetime.now(UTC))
+        notices = record_validation(approvals_path, votable, datetime.now(UTC), params=params)
         append_notices(notices, datetime.now(UTC))
         for line in notices:
             print(line)
@@ -1049,7 +1064,10 @@ def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = 
         text = header.rstrip() + "\n\n" + text
     args.salida.mkdir(parents=True, exist_ok=True)
     suffix = "_1h" if args.marco == HOURLY else ""
-    path = args.salida / f"validacion{suffix}_{datetime.now(UTC).date().isoformat()}.md"
+    now = datetime.now(UTC)
+    path = args.salida / f"validacion{suffix}_{now.date().isoformat()}.md"
+    if path.exists():  # p. ej. una estrategia por proceso, en cadena: el segundo informe del día no pisa el primero
+        path = path.with_stem(f"{path.stem}_{now:%H%M%S}")
     path.write_text(text, encoding="utf-8")
     print(f"\nInforme: {path}")
     return 0

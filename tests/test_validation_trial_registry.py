@@ -210,6 +210,25 @@ def test_empty_registry_and_corrupt_file(tmp_path: Path) -> None:
         TrialRegistry(tmp_path / "t.jsonl")
 
 
+def test_the_same_window_with_other_assets_or_bars_is_another_trial(tmp_path: Path) -> None:
+    """Validar en ETF y luego en acciones (mismas fechas y parámetros) pasaba por repetir la misma prueba."""
+    reg = TrialRegistry(tmp_path / "t.jsonl")
+    returns = {"1d:etf": noise(1), "1d:acciones": noise(2), "1h:acciones": noise(3)}
+    for dataset, rets in returns.items():
+        record(reg, "trend_v2", {"slow_ma": 100.0}, rets, dataset=dataset)
+        record(reg, "trend_v2", {"slow_ma": 100.0}, rets, dataset=dataset)  # repetida de verdad: cuenta una vez
+    stats = TrialRegistry(tmp_path / "t.jsonl").stats("trend_v2")
+    assert stats.n_trials == 3
+    assert stats.sharpe_variance == pytest.approx(variance(sharpe_ratio(r, 1.0) for r in returns.values()))
+    # Un registro anterior, sin ``dataset``, se sigue leyendo y conserva su huella.
+    old = record(reg, "trend_v2", {"slow_ma": 100.0}, noise(4))
+    assert old.fingerprint == fingerprint("trend_v2", {"slow_ma": 100.0}, START, END, 252)
+    lines = [json.loads(x) for x in reg.path.read_text(encoding="utf-8").splitlines()]
+    del lines[-1]["dataset"]
+    reg.path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    assert TrialRegistry(reg.path).trials()[-1] == old and reg.n_trials() == 4
+
+
 def test_a_cut_last_line_does_not_block_every_later_validation(tmp_path: Path) -> None:
     """Un apagón (o actualizar la app) a mitad de una prueba: esa se repite y las demás siguen contando."""
     path = tmp_path / "t.jsonl"

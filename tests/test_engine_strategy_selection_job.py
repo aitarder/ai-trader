@@ -25,6 +25,7 @@ from engine.journal import JsonlJournal, MemoryJournal
 from engine.strategy_bench_job import run_weekly_selection, validated_ids
 from engine.strategy_roster import record_validation, record_validation_results
 from portfolio.strategy_selection import SelectionConfig, load_multipliers
+from strategies.params import resolve_params
 from tests.test_engine_live import FakeSource, session
 
 SPY = Instrument("SPY", AssetClass.ETF)
@@ -84,9 +85,16 @@ def test_sin_validar_no_sube_aunque_gane(tmp_path: Path, journal_path: Path, mon
     assert load_multipliers(tmp_path / "pesos.json") == {"trend_v1": 1.0, "momentum_v1": 0.75}
     good, bad = (True, "ok"), (False, "PF 0,69")
     record_validation(approvals, {"breakout_v1": good, "trend_v2": bad}, NOW - timedelta(days=2))
-    record_validation_results(
-        approvals.with_name("validation_results.json"), {"trend_v1": good, "momentum_v1": bad}, NOW, timeframe="1d"
-    )
+    results = approvals.with_name("validation_results.json")
+    votes_with = resolve_params("trend_v1", None)
+
+    def validate_stars(params: dict[str, float]) -> None:
+        stars = {"trend_v1": good, "momentum_v1": bad}
+        record_validation_results(results, stars, NOW, timeframe="1d", params={"trend_v1": params})
+
+    validate_stars({**votes_with, "slow_ma": 100.0})  # pasó con las medias de I3, que no son las que votan
+    assert validated_ids(NOW) == {"breakout_v1"}
+    validate_stars(votes_with)
     assert validated_ids(NOW) == {"breakout_v1", "trend_v1"}
 
 

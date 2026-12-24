@@ -163,4 +163,4 @@ def test_gap_drift_con_velas_intradia() -> None:
 
 def test_las_nuevas_se_pueden_aprobar_y_montar() -> None:
     for sid in ("pullback_trend_v1", "opening_range_v1", "gap_drift_v1"):
-        assert BUILDERS[sid](None, []).strategy_id == sid  # type: ignore[arg-type]
+        assert BUILDERS[sid](None, [], None).strategy_id == sid  # type: ignore[arg-type]

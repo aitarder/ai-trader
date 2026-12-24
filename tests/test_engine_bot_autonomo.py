@@ -8,6 +8,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from engine.backtest import run_backtest, summary
 from engine.narrator import daily_summary, explain, read_entries, sync_notices
 from engine.runner import EngineConfig
@@ -87,6 +89,26 @@ def test_estrategias_aprobadas_con_plazo_de_veto(tmp_path: Path) -> None:
     record_validation(path, {"tsmom_v1": (False, "ya no pasa")}, now)
     assert active_ids(path, now + timedelta(days=9), 24) == []
     assert default_strategies(reader, UNIVERSE, now=now, path=tmp_path / "no-hay.json", veto_hours=24)
+
+
+def test_aprobada_con_parametros_que_ya_no_existen_no_para_el_motor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, now = tmp_path / "aprobadas.json", datetime(2026, 12, 14, tzinfo=UTC)
+    good = {"trend_v2": (True, "PASA"), "tsmom_v1": (True, "PASA"), "breakout_v1": (True, "PASA")}
+    record_validation(path, good, now, params={"trend_v2": {"slow_ma": 100.0}, "tsmom_v1": {"ya_no_existe": 1.0}})
+
+    def voting() -> dict[str, object]:
+        chosen = default_strategies(memory_reader(_bars()), UNIVERSE, now=now + timedelta(days=2), path=path)
+        return {s.strategy_id: s.metadata.params.get("slow_ma") for s in chosen[3:]}
+
+    assert voting() == {"breakout_v1": None, "trend_v2": 100.0}
+    assert "tsmom_v1 no se puede montar como se validó" in capsys.readouterr().err
+    # Una aprobación anterior a este cambio no dice con qué se validó: sigue votando con la config.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trend_v2"]["params"], data["tsmom_v1"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert voting() == {"breakout_v1": None, "trend_v2": 50.0}
 
 
 def test_avisos_en_lenguaje_llano(tmp_path: Path) -> None:

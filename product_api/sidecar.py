@@ -28,6 +28,7 @@ el servidor para el motor y se cierra (así no quedan procesos huérfanos).
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import runpy
 import shutil
@@ -98,6 +99,11 @@ def run_module(argv: Sequence[str]) -> int:
         return 2
     module = argv[1]
     sys.argv = [module, *argv[2:]]
+    for stream in (sys.stdout, sys.stderr):
+        # Hacia un archivo o hacia la app, Python retiene lo escrito hasta juntar 8 KB: una validación de horas no
+        # enseñaba ningún progreso hasta acabar (y empaquetado, PyInstaller no atiende a PYTHONUNBUFFERED).
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(line_buffering=True)
     try:
         runpy.run_module(module, run_name="__main__", alter_sys=True)
     except SystemExit as exc:

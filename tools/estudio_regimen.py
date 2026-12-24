@@ -250,7 +250,7 @@ def _find(instruments: Sequence[Instrument], symbol: str) -> Instrument:
 
 
 def build_strategies(reader: BarReader, universe: Sequence[Instrument], wanted: set[str] | None) -> list[BaseStrategy]:
-    out = list(core_strategies(reader, universe)) + [b(reader, universe) for b in BUILDERS.values()]
+    out = list(core_strategies(reader, universe)) + [b(reader, universe, None) for b in BUILDERS.values()]
     seen: set[str] = set()
     unique = []
     for s in out:

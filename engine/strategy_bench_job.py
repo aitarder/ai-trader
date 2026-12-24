@@ -29,6 +29,7 @@ from engine.journal import EngineJournal, MemoryJournal, Note, read_journal
 from engine.strategy_roster import (
     CORE_IDS,
     active_ids,
+    approved_params,
     build_strategy,
     read_validation_results,
     roster_settings,
@@ -39,6 +40,7 @@ from portfolio.strategy_bench import BenchConfig, BenchState, Simulator, describ
 from portfolio.strategy_selection import SelectionConfig, SelectionState, run_selection
 from portfolio.strategy_selection import is_due as selection_is_due
 from strategies.base_strategy import BaseStrategy
+from strategies.params import resolve_params
 
 
 def backtest_simulator(
@@ -56,7 +58,7 @@ def backtest_simulator(
             beat()
 
         def build(reader: BarReader, uni: Sequence[Instrument]) -> list[BaseStrategy]:
-            strategy = build_strategy(strategy_id, reader, uni)
+            strategy = build_strategy(strategy_id, reader, uni, approved_params(roster_settings()[0], strategy_id))
             if strategy is None:
                 raise ValueError(f"estrategia {strategy_id} desconocida: no se puede simular")
             return [strategy]
@@ -108,10 +110,17 @@ def run_weekly_bench(
 
 
 def validated_ids(now: datetime) -> set[str]:
-    """Estrategias que han pasado la validación: las aprobadas en vigor y las ★ con algún último resultado bueno."""
+    """Estrategias que han pasado la validación: las aprobadas en vigor y las ★ con algún último resultado bueno.
+
+    El de una ★ solo cuenta si se validó con los parámetros con los que vota (``config/strategies``): la validación
+    prueba por defecto otros (los de I3), y que pasen esos no dice nada de los que están operando."""
     path, veto_hours = roster_settings()
     results = read_validation_results(validation_results_path(path))
-    stars = {sid for sid in CORE_IDS if any(r["passed"] for r in results.get(sid, {}).values())}
+    stars = {
+        sid
+        for sid in CORE_IDS
+        if any(r["passed"] and r.get("params") == resolve_params(sid, None) for r in results.get(sid, {}).values())
+    }
     return stars | set(active_ids(path, now, veto_hours))
 
 

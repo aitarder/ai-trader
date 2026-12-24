@@ -6,6 +6,7 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,6 +23,26 @@ def test_project_root_por_defecto_es_el_repo() -> None:
 
 def test_project_root_con_variable(tmp_path: Path) -> None:
     assert project_root({HOME_ENV: str(tmp_path)}) == tmp_path.resolve()
+
+
+def test_lo_que_escribe_un_modulo_llega_linea_a_linea(tmp_path: Path) -> None:
+    """Una validación de horas lanzada desde la app no enseñaba ningún progreso hasta terminar."""
+    slow = "import sys\nprint('Validando trend_v1...')\nsys.stdin.readline()\n"
+    (tmp_path / "modulo_largo.py").write_text(slow, encoding="utf-8")
+    code = "from product_api.sidecar import run_module; raise SystemExit(run_module(['-m', 'modulo_largo']))"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(REPO_DIR)])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    first: list[str] = []
+    reading = threading.Thread(target=lambda out=proc.stdout: first.append(out.readline()), daemon=True)
+    reading.start()
+    reading.join(timeout=15)
+    seen, running = list(first), proc.poll() is None
+    proc.communicate("\n", timeout=20)
+    assert seen == ["Validando trend_v1...\n"] and running
 
 
 def test_carpeta_de_usuario_por_sistema() -> None:
