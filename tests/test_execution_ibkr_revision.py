@@ -473,6 +473,72 @@ def test_un_descuadre_real_al_arrancar_sigue_sin_dejar_operar() -> None:
     assert 0 < sum(sleeps) <= 10
 
 
+# --- Detenido por un descuadre ---------------------------------------------------------------------------------------
+# El libro dice una cosa e IBKR otra hasta que lo mire una persona. Cerrar o proteger lo que decía el libro vendía
+# acciones que ya no estaban: una posición corta que nadie había decidido, y sin stop.
+
+
+def halted(kept: float, tmp: Path | None = None) -> tuple[IbkrBroker, FakeIbkrClient, str]:
+    """De las 10 compradas, alguien vende a mano en TWS todas menos ``kept``: el sistema se detiene."""
+    broker, client = world(tmp=tmp)
+    stop = enter(broker, client)
+    client.manual_trade(client.placed[-1].contract, kept - 10, 101.0)
+    for now in (T2, T3):
+        broker.state(now)
+    assert broker.halted_reason is not None
+    return broker, client, stop
+
+
+def test_detenido_se_quita_el_stop_de_lo_que_ibkr_ya_no_tiene() -> None:
+    broker, client, stop = halted(kept=0)
+    broker.fills(T3)
+    assert client.cancel_requests == [stop] and broker.protective_orders() == []
+    broker.fills(T3)
+    assert client.last_ref() == stop  # y no se manda otro
+
+
+def test_detenido_el_stop_y_el_cierre_son_por_lo_que_queda_en_ibkr() -> None:
+    broker, client, _ = halted(kept=4)
+    broker.fills(T3)
+    assert [q for _, q in alive_stops(broker)] == [4]
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T3)
+    close = client.placed[-1]
+    assert (close.order_type, close.action, close.quantity) == ("MKT", OrderAction.SELL, 4)
+
+
+def test_detenido_no_se_vende_lo_que_ibkr_ya_no_tiene() -> None:
+    broker, client, stop = halted(kept=0)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T3)
+    assert client.last_ref() == stop
+
+
+def test_que_esta_detenido_se_cuenta_en_el_diario_y_otra_vez_en_cada_arranque(tmp_path: Path) -> None:
+    """Solo salía en el log: el bot dejaba de abrir posiciones para siempre y nadie se enteraba."""
+    broker, client, _ = halted(kept=0, tmp=tmp_path)
+    ((instrument, note),) = broker.take_notes()
+    assert instrument is None and note.startswith("sistema detenido, no abre posiciones")
+    assert "libro 10 vs IBKR 0" in note and str(broker.account) not in note  # el aviso sale al móvil
+    broker.state(T3)
+    assert broker.take_notes() == []
+    client.manual_trade(client.placed[-1].contract, 10, 101.0)  # vuelve a cuadrar, pero lo tiene que decir una persona
+    again = restart(client, tmp_path)
+    again.connect(T3)
+    assert again.halted_reason is not None and [n for _, n in again.take_notes()] == [note]
+
+
+def test_arrancar_adoptando_las_posiciones_de_ibkr_reanuda_un_sistema_detenido(tmp_path: Path) -> None:
+    """``--adoptar-posiciones`` tomaba las posiciones pero lo dejaba detenido, y no había otra forma de reanudarlo."""
+    _, client, _ = halted(kept=0, tmp=tmp_path)
+    settings = make_settings(tmp_path, protective_stops=True, on_startup_mismatch="adopt")
+    broker = IbkrBroker(client, FakeCosts(), settings, sleep=lambda _: None)
+    broker.configure(allocated_capital=10_000.0, kill_switch_active=False)
+    assert broker.state(T3).positions == ()
+    assert broker.halted_reason is None and broker.take_notes() == []
+    broker.submit(verdict(AAPL, Direction.LONG, 1), T3)
+    assert client.placed[-1].contract.symbol == "AAPL"
+    assert Ledger.load(tmp_path / "ledger.json").halted_reason is None
+
+
 # --- Libro -----------------------------------------------------------------------------------------------------------
 
 

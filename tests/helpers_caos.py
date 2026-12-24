@@ -31,10 +31,17 @@ class ChaoticIbkr(FakeIbkrClient):
     now: datetime = T0
     calm: bool = False
     power_cuts: float = 0.0  # probabilidad de que se vaya la luz en cada petición a IBKR
+    nights: float = 0.0  # probabilidad de que, al volver a conectar, ya sea otro día
     late: dict[str, int] = field(default_factory=dict)  # ejecución -> lecturas que faltan para que se vea
     best: dict[str, float] = field(default_factory=dict)  # stop -> mejor precio desde que está puesto
 
     # --- lo que ve el programa ---
+
+    def connect(self, host: str, port: int, client_id: int, timeout: float) -> None:
+        if self.nights and self.rng.random() < self.nights:
+            self.trade()
+            self.midnight()
+        super().connect(host, port, client_id, timeout)
 
     def pump(self) -> None:
         super().pump()

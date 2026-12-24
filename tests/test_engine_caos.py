@@ -37,7 +37,7 @@ from execution.ibkr_client import BrokerError
 from portfolio.trade_plan import PartialExit, TradePlan
 from tests.helpers_caos import STOPS, ChaoticIbkr, PowerCutError
 from tests.helpers_engine import T0, FakeCosts, FakeDirector, FakeKillSwitch, ScriptedStrategy, memory_reader
-from tests.helpers_execution import make_broker
+from tests.helpers_execution import IGNORED, make_broker, surface_account
 
 SPY = Instrument("SPY", AssetClass.ETF)
 AAPL = Instrument("AAPL", AssetClass.STOCK)
@@ -113,6 +113,7 @@ class World:
 
     seed: int
     path: Path
+    nights: float = 0.0  # probabilidad de que, al volver a conectar, ya sea otro día
     bars: int = 70
     warmup: int = 20
     client: ChaoticIbkr = field(init=False)
@@ -132,7 +133,9 @@ class World:
             for i in UNIVERSE
             for n in range(self.warmup + self.bars + 1)
         }
-        self.client = ChaoticIbkr(rng=rng, prices={key(i): 100.0 for i in UNIVERSE}, power_cuts=0.002)
+        prices = {key(i): 100.0 for i in UNIVERSE}
+        self.client = ChaoticIbkr(rng=rng, prices=prices, power_cuts=0.002, nights=self.nights)
+        surface_account(self.client)
         self.start()
 
     def _bars(self, instrument: Instrument) -> list[Bar]:
@@ -148,7 +151,13 @@ class World:
         """Arranca el motor desde lo que haya en disco, con una conexión nueva."""
         self.client.connected = False
         broker, _ = make_broker(
-            self.client, tmp=self.path, universe=UNIVERSE, protective_stops=True, entry_fill_wait_s=2.0, configure=False
+            self.client,
+            tmp=self.path,
+            universe=UNIVERSE,
+            protective_stops=True,
+            entry_fill_wait_s=2.0,
+            ignore_symbols=IGNORED,
+            configure=False,
         )
         broker._sleep = self.client.wait
         broker._save = self._cut_after(broker._save)  # type: ignore[method-assign]
@@ -270,5 +279,12 @@ class _Votes(ScriptedStrategy):
 @pytest.mark.parametrize("seed", range(20))
 def test_pase_lo_que_pase_el_motor_el_diario_y_ibkr_acaban_contando_lo_mismo(seed: int, tmp_path: Path) -> None:
     world = World(seed, tmp_path)
+    world.run()
+    assert world.journal.fills
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_y_aunque_vuelva_otro_dia_e_ibkr_ya_no_cuente_lo_que_se_ejecuto(seed: int, tmp_path: Path) -> None:
+    world = World(seed, tmp_path, nights=0.7)
     world.run()
     assert world.journal.fills

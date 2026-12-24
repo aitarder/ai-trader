@@ -19,7 +19,7 @@ from core.contracts import Direction, StopKind
 from execution.ibkr_broker import IbkrBroker
 from execution.ibkr_client import BrokerError
 from tests.helpers_caos import STOPS, ChaoticIbkr, PowerCutError
-from tests.helpers_execution import SPY, T0, make_broker, verdict
+from tests.helpers_execution import IGNORED, SPY, T0, make_broker, surface_account, verdict
 
 STEP = timedelta(minutes=5)  # como el motor
 KEY = "STK:SPY:USD"
@@ -43,7 +43,9 @@ class Session:
 
     def start(self) -> None:
         self.client.connected = False  # la conexión muere con el proceso
-        self.broker, _ = make_broker(self.client, tmp=self.path, protective_stops=True, entry_fill_wait_s=2.0)
+        self.broker, _ = make_broker(
+            self.client, tmp=self.path, protective_stops=True, entry_fill_wait_s=2.0, ignore_symbols=IGNORED
+        )
         self.broker._sleep = self.client.wait
 
     def step(self, action: str) -> None:
@@ -94,9 +96,19 @@ class Session:
 
 @pytest.mark.parametrize("seed", range(25))
 def test_pase_lo_que_pase_hay_un_stop_por_toda_la_posicion_y_solo_uno(seed: int, tmp_path: Path) -> None:
+    _live(seed, tmp_path)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_y_aunque_vuelva_otro_dia_e_ibkr_ya_no_cuente_lo_que_se_ejecuto(seed: int, tmp_path: Path) -> None:
+    _live(seed, tmp_path, nights=0.5)
+
+
+def _live(seed: int, path: Path, nights: float = 0.0) -> None:
     rng = random.Random(seed)
-    client = ChaoticIbkr(rng=rng, prices={KEY: 100.0}, power_cuts=0.005)
-    run = Session(client, tmp_path)
+    client = ChaoticIbkr(rng=rng, prices={KEY: 100.0}, power_cuts=0.005, nights=nights)
+    surface_account(client)
+    run = Session(client, path)
     for _ in range(80):
         run.step(rng.choice(ACTIONS))
         if rng.random() < 0.9:

@@ -502,6 +502,7 @@ class Engine:
         if kill_active:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
+        self._record_broker_notes(now)
         invalid = _non_finite_fields(state)
         if invalid:
             return self._halt_invalid_state(state, fills, invalid, now)
@@ -1285,6 +1286,13 @@ class Engine:
             return
         for item in take():
             self.journal.record_note(Note(now, f"ejecución: {item.to_note()}", item.instrument), self.mode)
+
+    def _record_broker_notes(self, now: datetime) -> None:
+        """Lo que cuenta el broker: que el precio de una ejecución es estimado, o que está detenido y por qué."""
+        take = getattr(self.broker, "take_notes", None)
+        if callable(take):
+            for instrument, text in take():
+                self.journal.record_note(Note(now, text, instrument), self.mode)
 
     def _plan_partials(self, instrument: Instrument, direction: Direction, quantity: float) -> dict[str, Any] | None:
         """S38: niveles de salida parcial del plan del director para una entrada (``None`` si no hay o es un FLAT)."""

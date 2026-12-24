@@ -35,7 +35,17 @@ CURSOR_NAME = "avisos_estado.json"
 _SIDE_VERB = {"long": "Compro", "short": "Vendo en corto"}
 _SIDE_NAME = {"long": "largo", "short": "corto"}
 _PRICE = re.compile(r"@ ~([0-9.eE+-]+)")
-_IMPORTANT_NOTES = ("stop ", "pausa tras", "kill-switch", "salida parcial", "ejecución sin orden", "posición abierta")
+_IMPORTANT_NOTES = (
+    "stop ",
+    "pausa tras",
+    "kill-switch",
+    "salida parcial",
+    "ejecución sin orden",
+    "posición abierta",
+    "sistema detenido",
+    "el stop saltó",
+    "la orden se ejecutó",
+)
 
 
 def _num(value: float, decimals: int = 2) -> str:

@@ -135,3 +135,16 @@ def test_avisos_en_lenguaje_llano(tmp_path: Path) -> None:
     }
     assert explain(blocked) == "No abro XOM largo: kill-switch activo (prueba): no se abren posiciones."
     assert explain({"type": "equity"}) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "symbol"),
+    [
+        ("sistema detenido, no abre posiciones (sí las cierra) hasta que lo mire una persona: descuadre", None),
+        ("el stop saltó en IBKR sin el bot conectado: -10", "SPY"),
+        ("la orden se ejecutó en IBKR sin el bot conectado: +10", "SPY"),
+    ],
+)
+def test_lo_que_cuenta_el_broker_sale_en_el_resumen_del_dia(message: str, symbol: str | None) -> None:
+    entry = {"type": "note", "message": message, "instrument": {"symbol": symbol} if symbol else None}
+    assert explain(entry) == (f"{symbol}: {message}" if symbol else message)

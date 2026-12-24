@@ -27,6 +27,7 @@ from execution.ibkr_client import (
     OrderStatus,
 )
 from portfolio.trade_plan import PartialExit, TradePlan
+from product_api.notificaciones import messages_from_entries
 from tests.helpers_engine import (
     DELAY,
     T0,
@@ -37,7 +38,7 @@ from tests.helpers_engine import (
     make_bars,
     memory_reader,
 )
-from tests.helpers_execution import FakeIbkrClient, make_broker
+from tests.helpers_execution import IGNORED, FakeIbkrClient, make_broker, surface_account
 
 SPY = Instrument("SPY", AssetClass.ETF)
 AAPL = Instrument("AAPL", AssetClass.STOCK)
@@ -83,7 +84,9 @@ def world(
     """Un activo (SPY), entradas de 10 a 100 con stop del 5 % vivo en IBKR y, con ``partials``, la mitad fuera a +1R."""
     bars = make_bars(SPY, closes or [100.0] * 30)
     reader = GuardedReader(memory_reader(bars))
-    broker, client = make_broker(client, tmp=tmp, cash=10_000.0, universe=[SPY], protective_stops=True)
+    broker, client = make_broker(
+        client, tmp=tmp, cash=10_000.0, universe=[SPY], protective_stops=True, ignore_symbols=IGNORED
+    )
     if not client.connected:
         client.connect("h", 1, 1, 1.0)
     client.prices.setdefault(broker._contract(SPY).key, 100.0)
@@ -500,6 +503,43 @@ def test_un_lote_igual_al_anterior_que_no_llego_a_apuntarse_se_repite(tmp_path: 
     again = _reborn(w, script, tmp_path)
     again.engine.step(avail(3) + 15 * MIN)
     assert [f.quantity for f in again.journal.fills] == [5]
+
+
+def test_un_stop_que_salta_con_el_ordenador_apagado_hasta_otro_dia(tmp_path: Path) -> None:
+    """IB Gateway ya no repite esa ejecución. El motor no arrancaba («descuadre de posiciones») hasta que una persona lo
+    mirase; ahora sigue como si hubiera visto saltar el stop: lo apunta, hace la pausa y no manda nada."""
+    script = {_day(i): Direction.LONG for i in range(3, 9)}
+    w = world(script, tmp=tmp_path, client=surface_account())
+    open_long(w)
+    w.client.execute(w.last(OrderAction.SELL, "STP").order_ref, price=94.8, at=avail(3) + 60 * MIN)
+    sent = len(w.client.placed)
+    w.client.midnight()
+    again = _reborn(w, script, tmp_path)
+    again.engine.step(avail(4))
+    assert [(f.instrument, f.quantity, f.price) for f in again.journal.fills] == [(SPY, -10, 95.0)]
+    assert again.notes("stop fixed ejecutado en el broker") == ["stop fixed ejecutado en el broker: -10 a 95"]
+    assert len(again.notes("los costes son estimados")) == 1 and again.notes("orden manual") == []
+    assert SPY not in again.engine.stops and SPY in again.engine._state.stopped_out
+    again.engine.step(avail(5))
+    assert len(again.notes("pausa tras el stop")) >= 1 and len(w.client.placed) == sent
+
+
+def test_una_posicion_vendida_a_mano_en_ibkr_detiene_el_bot_y_se_avisa(tmp_path: Path) -> None:
+    """El bot dejaba de abrir posiciones sin decirlo en ningún sitio, con el stop de lo vendido aún vivo; y si el precio
+    llegaba al nivel del stop, vendía otra vez: un corto que nadie había decidido."""
+    w = world({_day(3): Direction.LONG}, [100.0] * 5 + [90.0] * 10, tmp=tmp_path, client=surface_account())
+    open_long(w)
+    stop, sent = w.last(OrderAction.SELL, "STP").order_ref, len(w.client.placed)
+    w.client.manual_trade(w.broker._contract(SPY), -10, 101.0)
+    for minutes in (0, 5, 10):
+        w.engine.step(avail(4) + minutes * MIN)
+    (note,) = w.notes("sistema detenido")
+    assert "libro 10 vs IBKR 0" in note and w.client.cancel_requests == [stop]
+    (alert,) = messages_from_entries([{"tipo": "note", "at": avail(4).isoformat(), "mensaje": note}])
+    assert (alert.title, alert.priority) == ("Aviso del motor", "high")
+    for i in (5, 6, 7):  # el precio cae por debajo del stop
+        w.engine.step(avail(i))
+    assert len(w.client.placed) == sent and len(w.notes("sistema detenido")) == 1
 
 
 def test_un_cierre_que_se_queda_a_medias_deja_el_resto_con_su_stop() -> None:

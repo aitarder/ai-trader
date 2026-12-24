@@ -27,6 +27,7 @@ from execution.ibkr_client import (
     OrderRequest,
     OrderStatus,
     OrderUpdate,
+    SecType,
 )
 from execution.settings import IbkrSettings
 from risk.quantity import QuantityRules
@@ -36,6 +37,8 @@ ACCOUNT = "DU1234567"
 SPY = Instrument("SPY", AssetClass.ETF)
 AAPL = Instrument("AAPL", AssetClass.STOCK)
 BTC = Instrument("BTC/USD", AssetClass.CRYPTO)
+NVDA = Instrument("NVDA", AssetClass.STOCK)
+IGNORED = frozenset({NVDA.symbol})
 
 
 class FakeCosts:
@@ -83,6 +86,8 @@ class FakeIbkrClient:
     execs: list[ExecutionReport] = field(default_factory=list)
     broker_positions: dict[str, BrokerPosition] = field(default_factory=dict)
     placed: list[OrderRequest] = field(default_factory=list)
+    keeps_past: bool = False  # ¿da las ejecuciones de otros días si se le piden? (IB Gateway, según su versión, no)
+    past: list[ExecutionReport] = field(default_factory=list)  # las de otros días
     _cancelling: dict[str, int] = field(default_factory=dict)
     _next_id: int = 100
     _exec_seq: int = 0
@@ -124,6 +129,11 @@ class FakeIbkrClient:
 
     def refresh(self) -> None:
         self._need()
+
+    def request_past_executions(self, days: int) -> None:
+        self._need()
+        if self.keeps_past:
+            self.execs, self.past = [*self.past, *self.execs], []
 
     def place_order(self, request: OrderRequest) -> int:
         self._need()
@@ -232,6 +242,12 @@ class FakeIbkrClient:
         self.orders[ref].status = status
         self.orders[ref].message = message
 
+    def midnight(self) -> None:
+        """Cambia el día: IBKR deja de repetir las ejecuciones y las órdenes terminadas del anterior."""
+        self.past, self.execs = [*self.past, *self.execs], []
+        self.orders = {ref: o for ref, o in self.orders.items() if not o.status.is_terminal}
+        self._cancelling = {ref: n for ref, n in self._cancelling.items() if ref in self.orders}
+
     def manual_trade(self, contract: ContractSpec, quantity: float, price: float, account: str = ACCOUNT) -> None:
         """Alguien opera a mano en TWS: cambia la posición de IBKR sin orden nuestra."""
         self._move_position(account, contract, quantity, price)
@@ -244,6 +260,13 @@ class FakeIbkrClient:
         else:
             avg = price if old is None else old.avg_cost
             self.broker_positions[contract.key] = BrokerPosition(account, contract, qty, avg)
+
+
+def surface_account(client: FakeIbkrClient | None = None) -> FakeIbkrClient:
+    """La cuenta de la Surface: 1.000 NVDA que ya estaban y no son del bot (``ignore_symbols=IGNORED``)."""
+    client = client or FakeIbkrClient()
+    client.manual_trade(ContractSpec(SecType.STOCK, NVDA.symbol, "USD", "SMART"), 1000, 180.0)
+    return client
 
 
 def make_settings(tmp: Path | None = None, **overrides: object) -> IbkrSettings:

@@ -69,11 +69,23 @@ class OrderRecord:
     # (o el proceso) cae justo al enviarla.
     stop: StopSpec | None = None
     ended_at: datetime | None = None  # primer repaso (uno al día) en que estaba terminada
+    # Ya estaba terminada la última vez que las posiciones cuadraron con IBKR: lo que no conste que ejecutó, no lo
+    # ejecutó, y no puede ser la causa de un descuadre posterior.
+    settled: bool = False
+    # Lo que ejecutó antes de este instante ya está contado, a un precio estimado: si IBKR da luego el detalle, sobra.
+    inferred_at: datetime | None = None
 
     @property
     def remaining(self) -> float:
         """Lo que aún puede ejecutarse, según lo ya contado en la posición."""
         return self.quantity - self.executed
+
+    @property
+    def unseen(self) -> float:
+        """Lo que ha podido ejecutar sin que haya llegado el detalle: si IBKR ya no la tiene, todo lo que le faltaba;
+        si la tiene, lo que IBKR dice que lleva."""
+        gone = self.status in (OrderStatus.LOST, OrderStatus.FILLED)
+        return (self.quantity if gone else self.filled) - self.executed
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +262,8 @@ class Ledger:
                     "executed": o.executed,
                     "stop": None if o.stop is None else _stop_out(o.stop),
                     "ended_at": _dt_out(o.ended_at),
+                    "settled": o.settled,
+                    "inferred_at": _dt_out(o.inferred_at),
                 }
                 for ref, o in self.orders.items()
             },
@@ -324,6 +338,8 @@ class Ledger:
                 executed=float(o.get("executed", o.get("filled", 0.0))),
                 stop=_stop_in(o["stop"]) if o.get("stop") is not None else None,
                 ended_at=_dt_in_opt(o.get("ended_at")),
+                settled=bool(o.get("settled", False)),
+                inferred_at=_dt_in_opt(o.get("inferred_at")),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():

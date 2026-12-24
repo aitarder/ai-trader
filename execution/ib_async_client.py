@@ -41,6 +41,9 @@ _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
 _HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
 _NEWS_TIMEOUT_S = 10.0  # noticias (solo lectura): tampoco deben bloquear el paso
+# IB Gateway ha recuperado su conexión con IBKR: «data lost» (olvida lo que se le había pedido) y «data maintained».
+_DATA_LOST, _DATA_MAINTAINED = 1101, 1102
+_PAST_EXECUTIONS_TIMEOUT_S = 10.0  # ejecuciones de otros días: puede que esta versión de IB Gateway no conteste
 
 # Fuente del último precio de cada contrato (se apunta en el diario). ``Ticker.marketDataType`` de IBKR:
 # 1 en vivo, 2 congelado (último en vivo con el mercado cerrado), 3 diferido, 4 diferido congelado.
@@ -91,6 +94,8 @@ class IbAsyncClient:
         self._public = public_prices
         self._sources: dict[str, str] = {}
         self._streams: dict[str, Any] = {}
+        self._restored = False  # IB Gateway ha estado sin conexión con IBKR y ya la tiene
+        self._ib.errorEvent += self._on_message
 
     # --- Conexión -----------------------------------------------------------------------------------------
 
@@ -101,6 +106,7 @@ class IbAsyncClient:
             raise BrokerConnectionError(f"no se pudo conectar a {host}:{port}: {exc}") from exc
         self._ib.reqMarketDataType(_DELAYED_FROZEN)
         self._streams.clear()  # las líneas de la conexión anterior ya no existen: hay que volver a abrirlas
+        self._restored = False  # al conectar se pide todo
 
     def disconnect(self) -> None:
         self._ib.disconnect()
@@ -113,12 +119,31 @@ class IbAsyncClient:
 
     def pump(self) -> None:
         self._ib.sleep(0)
+        if self._restored:
+            # Lo que se ejecutó durante el corte puede no llegar solo, y tras un «data lost» IBKR deja de avisar de las
+            # posiciones: con las de antes, la siguiente operación parecería un descuadre y pararía las entradas.
+            self.refresh()
+            self._restored = False
+
+    def _on_message(self, _req_id: int, code: int, _text: str, _contract: Any) -> None:
+        """Avisos de IB Gateway. Aquí solo se apuntan: preguntarle algo desde su propio aviso lo bloquearía."""
+        if code == _DATA_LOST:
+            self._streams.clear()  # las líneas de precio hay que volver a abrirlas
+        if code in (_DATA_LOST, _DATA_MAINTAINED):
+            self._restored = True
 
     def refresh(self) -> None:
         self._ib.reqAllOpenOrders()
         self._ib.reqCompletedOrders(True)
         self._ib.reqExecutions()
         self._ib.reqPositions()
+
+    def request_past_executions(self, days: int) -> None:
+        try:
+            wanted = self._lib.ExecutionFilter(lastNDays=days)
+        except TypeError:  # ib_async anterior a la 3.0
+            raise BrokerError("esta versión de ib_async no sabe pedir ejecuciones de otros días") from None
+        self._lib.util.run(asyncio.wait_for(self._ib.reqExecutionsAsync(wanted), _PAST_EXECUTIONS_TIMEOUT_S))
 
     # --- Órdenes ------------------------------------------------------------------------------------------
 

@@ -38,9 +38,14 @@ una cuenta paper dedicada al sistema (cualquier posición que no venga de nuestr
 - **Costes**: `Fill.price` es el precio real (ya lleva spread y slippage reales); `Fill.costs` es la comisión
   real de IBKR. Si no llega en `commission_timeout_s`, se usa el `CostEstimator`.
 - **Reconciliación**: al arrancar, un descuadre de posiciones impide operar (`ReconciliationError`) hasta que una
-  persona llame a `adopt_broker_positions(now, motivo)`. En marcha, un descuadre que se repite (o una corrección de
-  ejecución de IBKR) **detiene** el sistema: anula las entradas vivas, no abre nada nuevo, sí deja cerrar, y `state().kill_switch_active`
-  vale True para que `risk/` bloquee entradas. La detención se guarda y sobrevive a reinicios.
+  persona lo revise y arranque con `--adoptar-posiciones` (o llame a `adopt_broker_positions(now, motivo)`). En marcha,
+  un descuadre que se repite, también tras conectar de nuevo y volver a preguntarlo todo (o una corrección de ejecución
+  de IBKR), **detiene** el sistema: anula las entradas vivas, no abre nada nuevo, sí deja cerrar y proteger (nunca más
+  de lo que IBKR dice que hay) y `state().kill_switch_active` vale True para que `risk/` bloquee entradas. La detención
+  se guarda, sobrevive a reinicios, sale en el diario (y al móvil) y se reanuda igual que un descuadre al arrancar.
+- **Ejecuciones de otro día**: IB Gateway solo repite las de hoy. Si el descuadre es justo lo que le faltaba a una orden
+  nuestra (un stop que saltó ayer con el ordenador apagado), se da por ejecutada a un precio estimado (el nivel del
+  stop), se dice en el diario y se sigue (`_settle_past_executions`).
 - **Sin duplicados**: cada orden lleva `orderRef` único (`prefijo-<id del libro>-<n>`) guardado ANTES de enviarla;
   solo cuentan las ejecuciones de órdenes de ESTE libro (las de otro libro con el mismo prefijo se ignoran y, si
   dejan posición, las detecta la reconciliación); cada ejecución se cuenta una vez por `execId`; no se envía una

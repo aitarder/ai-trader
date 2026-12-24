@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import types
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 
 from core.contracts import AssetClass, Fill, Instrument
+from execution import ib_async_client
 from execution.ib_async_client import IbAsyncClient, _num
 from execution.ibkr_client import (
     BrokerConnectionError,
@@ -214,6 +216,21 @@ def test_num(raw: object, expected: float | None) -> None:
     assert _num(raw) == expected
 
 
+class _Event:
+    """Como los eventos de ``ib_async``: se apuntan funciones con ``+=``."""
+
+    def __init__(self) -> None:
+        self.listeners: list[Any] = []
+
+    def __iadd__(self, listener: Any) -> _Event:
+        self.listeners.append(listener)
+        return self
+
+    def emit(self, *args: Any) -> None:
+        for listener in self.listeners:
+            listener(*args)
+
+
 class _FakeIB:
     def __init__(self) -> None:
         self.placed: list[tuple[Any, Any]] = []
@@ -227,6 +244,8 @@ class _FakeIB:
         self.lines: list[Any] = []  # líneas de datos abiertas
         self.min_ticks: list[Any] = [Decimal("0.01")]  # lo que contesta IBKR a cada consulta del contrato
         self.unknown_symbols: set[str] = set()
+        self.errorEvent = _Event()
+        self.filters: list[Any] = []
 
     def connect(self, *a: Any, **k: Any) -> None:
         if self.connect_error is not None:
@@ -248,6 +267,10 @@ class _FakeIB:
 
     def reqExecutions(self) -> None:  # noqa: N802
         self.refreshed.append("ejecuciones")
+
+    async def reqExecutionsAsync(self, wanted: Any) -> list[Any]:  # noqa: N802
+        self.filters.append(wanted)
+        return []
 
     def reqPositions(self) -> None:  # noqa: N802
         self.refreshed.append("posiciones")
@@ -300,6 +323,8 @@ def _fake_lib() -> types.ModuleType:
 
     mod.IB = _FakeIB  # type: ignore[attr-defined]
     mod.Order = Order  # type: ignore[attr-defined]
+    mod.ExecutionFilter = lambda lastNDays: SimpleNamespace(lastNDays=lastNDays)  # type: ignore[attr-defined]  # noqa: N803
+    mod.util = SimpleNamespace(run=asyncio.run)  # type: ignore[attr-defined]
     mod.Stock = contract("STK")  # type: ignore[attr-defined]
     mod.Crypto = contract("CRYPTO")  # type: ignore[attr-defined]
     return mod
@@ -392,6 +417,60 @@ def test_al_reconectar_se_pide_todo_lo_que_pudo_cambiar(ib_client: tuple[IbAsync
     client, ib = ib_client
     client.refresh()
     assert sorted(ib.refreshed) == ["ejecuciones", "posiciones", "órdenes abiertas", "órdenes terminadas"]
+
+
+@pytest.mark.parametrize(("code", "lines_lost"), [(1101, True), (1102, False)])
+def test_cuando_el_gateway_recupera_su_conexion_con_ibkr_se_pide_todo_otra_vez(
+    ib_client: tuple[IbAsyncClient, _FakeIB], code: int, lines_lost: bool
+) -> None:
+    """Un corte de internet no cierra la conexión del motor con IB Gateway, así que no hay reconexión que lo pida: sin
+    esto, tras un «data lost» las posiciones se quedaban como estaban y la siguiente operación parecía un descuadre."""
+    client, ib = ib_client
+    client.subscribe_quote(SPY_C)
+    ib.errorEvent.emit(-1, 1100, "Connectivity between IB and the TWS has been lost.", None)
+    client.pump()
+    assert ib.refreshed == []  # sin conexión no hay nada que preguntar
+    ib.errorEvent.emit(-1, code, "Connectivity between IB and TWS has been restored", None)
+    assert ib.refreshed == []  # nunca desde el propio aviso
+    client.pump()
+    client.pump()
+    assert sorted(ib.refreshed) == ["ejecuciones", "posiciones", "órdenes abiertas", "órdenes terminadas"]
+    assert (client.read_tick(SPY_C) is None) is lines_lost
+
+
+def test_si_vuelve_a_caerse_al_pedirlo_se_pide_en_la_lectura_siguiente(
+    ib_client: tuple[IbAsyncClient, _FakeIB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ib = ib_client
+    ib.errorEvent.emit(-1, 1102, "Connectivity between IB and TWS has been restored", None)
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(ib, "reqAllOpenOrders", lambda: (_ for _ in ()).throw(ConnectionError("Not connected")))
+        client.pump()
+    client.pump()
+    assert len(ib.refreshed) == 4
+
+
+def test_las_ejecuciones_de_otros_dias_se_piden_con_su_filtro(
+    ib_client: tuple[IbAsyncClient, _FakeIB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ib = ib_client
+    client.request_past_executions(7)
+    assert [f.lastNDays for f in ib.filters] == [7]
+
+    async def never(_filter: Any) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(ib, "reqExecutionsAsync", never)
+    monkeypatch.setattr(ib_async_client, "_PAST_EXECUTIONS_TIMEOUT_S", 0.01)
+    with pytest.raises(TimeoutError):  # un Gateway que no contesta no deja colgado el motor
+        client.request_past_executions(7)
+
+
+def test_una_version_vieja_de_ib_async_no_sabe_pedirlas(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, _ = ib_client
+    client._lib.ExecutionFilter = lambda clientId=0, acctCode="": None  # noqa: N803
+    with pytest.raises(BrokerError, match="ib_async"):
+        client.request_past_executions(7)
 
 
 def test_las_lineas_de_precio_se_abren_una_vez_y_de_nuevo_tras_reconectar(
