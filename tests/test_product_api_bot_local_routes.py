@@ -18,6 +18,7 @@ from product_api.bot_local import BotLocalService, KeepAwake  # noqa: E402
 from product_api.bot_local_routes import BotLocalHub  # noqa: E402
 from product_api.conexiones import ConexionesService  # noqa: E402
 from product_api.gateway_local import GatewayManager  # noqa: E402
+from product_api.notificaciones import NtfyConfig  # noqa: E402
 from tests.helpers_bot_local import FakePopen, wait_until  # noqa: E402
 
 H = {"Authorization": "Bearer " + "t" * 20}
@@ -89,6 +90,18 @@ def test_config_persistente_y_validada(tmp_path: Path) -> None:
     assert r.json()["config"]["activo"] is True
     assert c.get("/bot-local/estado", headers=H).json()["activo"] is True
     assert c.put("/bot-local/config", json={"activo": "quizá"}, headers=H).status_code == 422
+
+
+def test_solo_late_el_ordenador_que_lleva_el_bot(tmp_path: Path) -> None:
+    """Otro ordenador con la app y el mismo tema de ntfy taparía que el del bot se ha apagado."""
+    c, _ = make(tmp_path, FakePopen([]))
+    notifier = c.app.state.notifier  # type: ignore[attr-defined]
+    sent: list[str] = []
+    notifier.config = NtfyConfig(topic="ai-trader-test-123456")
+    notifier.send = lambda _config, message: sent.append(message.title)
+    assert not notifier.beat()
+    c.put("/bot-local/config", json={"activo": True}, headers=H)
+    assert notifier.beat() and sent == ["El ordenador del bot no da señal"]
 
 
 def test_gateway_sin_instalar_da_enlace_y_no_arranca(tmp_path: Path) -> None:

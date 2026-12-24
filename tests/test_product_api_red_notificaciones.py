@@ -456,3 +456,73 @@ def test_si_falla_el_resumen_de_bloqueos_no_se_pierden(tmp_path: Path) -> None:
     now[0] += timedelta(minutes=1)
     assert n.run_once() == 1 and [m.title for m in sent] == ["Entradas frenadas por riesgo: 2"]
     assert n.run_once() == 0
+
+
+# --- latido: avisa ntfy si el ordenador se apaga ------------------------------------------------------------------
+
+BOT: dict[str, Any] = {"motor": {"estado": "en_marcha"}}  # «este ordenador es el bot»
+
+
+def test_latido_se_renueva_cada_media_hora_con_el_mismo_identificador(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 24, 16, 0, tzinfo=UTC)]
+    n, sent = _notifier(tmp_path, BOT, now)
+    assert n.beat() and not n.beat()  # no gasta cupo en cada vuelta de 30 s
+    now[0] += timedelta(minutes=30)
+    assert n.beat() and len(sent) == 2
+    assert {m.sequence for m in sent} == {nt.HEARTBEAT_ID}  # el segundo sustituye al primero en ntfy
+    assert sent[1].deliver_at == now[0] + timedelta(minutes=90)
+    assert "16:30" in sent[1].body
+
+
+def test_latido_no_cae_en_horas_de_silencio(tmp_path: Path) -> None:
+    cfg = nt.NtfyConfig(topic="ai-trader-test-123456", quiet=(time(8, 0), time(14, 30)))
+    thursday = datetime(2026, 12, 24, 7, 0, tzinfo=UTC)
+    assert nt.heartbeat_message(cfg, thursday).deliver_at == datetime(2026, 12, 24, 14, 30, tzinfo=UTC)
+    saturday = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
+    assert nt.heartbeat_message(cfg, saturday).deliver_at == datetime(2026, 12, 26, 8, 30, tzinfo=UTC)
+
+
+def test_latido_apagado_sin_tema_y_un_fallo_se_reintenta(tmp_path: Path) -> None:
+    now = [datetime(2026, 12, 24, 16, 0, tzinfo=UTC)]
+    off, sent = _notifier(tmp_path, BOT, now, nt.NtfyConfig())
+    assert not off.beat() and sent == []
+
+    other, sent = _notifier(tmp_path, {}, now)
+    assert not other.beat() and sent == []  # otro ordenador con el mismo tema taparía que el del bot se apagó
+
+    muted, sent = _notifier(tmp_path, BOT, now)
+    muted.allowed = lambda: ["operaciones"]  # sin avisos de errores no hay latido
+    assert not muted.beat() and sent == []
+
+    n, sent = _notifier(tmp_path, BOT, now)
+    good = n.send
+
+    def full(_c: nt.NtfyConfig, _m: nt.Message) -> None:
+        raise _http_error(429)
+
+    n.send = full
+    assert not n.beat() and "latido" in n.last_error
+    n.send = good
+    assert not n.beat()  # cupo agotado: se espera
+    now[0] += timedelta(minutes=16)
+    assert n.beat() and len(sent) == 1
+
+
+def test_latido_va_a_ntfy_programado(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    class Response:
+        def __enter__(self) -> None: ...
+        def __exit__(self, *_: object) -> None: ...
+
+    def fake_open(req: Any, timeout: float) -> Response:
+        seen.append(req)
+        return Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_open)
+    now = datetime(2026, 12, 24, 16, 0, tzinfo=UTC)
+    nt.send_ntfy(CFG_ON, nt.heartbeat_message(CFG_ON, now))
+    assert seen[0].full_url == f"https://ntfy.sh/{CFG_ON.topic}/{nt.HEARTBEAT_ID}"
+    assert seen[0].get_header("Delay") == str(int((now + timedelta(minutes=90)).timestamp()))
+    nt.send_ntfy(CFG_ON, nt.Message("k", "t", "b"))
+    assert seen[1].full_url == f"https://ntfy.sh/{CFG_ON.topic}" and seen[1].get_header("Delay") is None

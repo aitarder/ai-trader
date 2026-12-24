@@ -1,0 +1,25 @@
+# Universo de acciones para validar en GitHub (.github/workflows/validar.yml): solo Yahoo, gratis y sin claves.
+# El bot opera solo acciones de EE. UU. (los ETF de EE. UU. los rechaza IBKR por falta de KID), así que se valida con
+# acciones y no con los ETF y la cripto de config/validation_universe.example.yaml.
+# Ojo con el sesgo de supervivencia: son empresas grandes que existen HOY, y eso favorece a las compras.
+download_start: 2012-01-01
+instruments:
+  - {symbol: AAPL, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: MSFT, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: AMZN, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: GOOGL, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: COST, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: AVGO, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: INTC, asset: stock, exchange: NASDAQ, source: yahoo}
+  - {symbol: JPM, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: BAC, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: XOM, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: UNH, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: JNJ, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: PG, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: KO, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: DIS, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: CAT, asset: stock, exchange: NYSE, source: yahoo}
+  - {symbol: "^GSPC", asset: index, source: yahoo}
+reference:
+  - {symbol: "^VIX", asset: index, source: yahoo}

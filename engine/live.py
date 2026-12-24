@@ -451,6 +451,24 @@ def _parallel_kind(spec: str) -> bool:
     return spec.partition(":")[0] == "yahoo"
 
 
+def _failure_notes(failed: Mapping[str, str], not_updated: set[str], reported: set[str]) -> list[str]:
+    """Avisos de descarga: los activos que empiezan a fallar, juntos, y la recuperación. Actualiza ``reported``.
+
+    ``not_updated``: activos de la lista sin descarga buena en este paso. Uno que no tocaba descargar no cuenta como
+    recuperado (sigue en ``reported``); uno que ya no está en la lista (rotación) se olvida.
+    """
+    fresh = [symbol for symbol in failed if symbol not in reported]
+    was_failing = bool(reported)
+    reported &= not_updated
+    reported |= set(failed)
+    if fresh:
+        names = ", ".join(fresh[:6]) + (f" y {len(fresh) - 6} más" if len(fresh) > 6 else "")
+        return [f"datos: no se pudo actualizar {names}: {failed[fresh[0]]}"]
+    if was_failing and not reported:
+        return ["datos: las velas vuelven a actualizarse en todos los activos"]
+    return []
+
+
 def refresh_bars(
     assets: Sequence[LiveAsset],
     store: BarStore,
@@ -461,6 +479,7 @@ def refresh_bars(
     history_start: datetime,
     source_factory: Callable[[str, DataConfig], DataSource] = build_source,
     reported_conflicts: dict[str, int] | None = None,
+    reported_failures: set[str] | None = None,
     workers: int = YAHOO_WORKERS,
     clock: Callable[[], float] = time_module.monotonic,
 ) -> list[str]:
@@ -475,6 +494,10 @@ def refresh_bars(
     no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
     resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
     conflictos nuevos, no en cada paso de 5 min.
+
+    Los fallos de descarga van en UN aviso, no uno por activo. Con ``reported_failures`` (símbolos ya avisados, lo
+    guarda el motor en bucle) solo se avisa de los que empiezan a fallar y, una vez, cuando se recuperan todos: si
+    Yahoo se cae toda la tarde, antes salían ~90 notas cada paso y vaciaban el cupo de avisos del móvil.
     """
     notes: list[str] = []
     conflicts: dict[str, int] = {}
@@ -497,9 +520,7 @@ def refresh_bars(
         try:
             report = ingest(source, asset.instrument, start, now, store, data_config, retrieved_at=now)
         except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
-            failed[asset.instrument] = (
-                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
-            )
+            failed[asset.instrument] = f"{type(exc).__name__}: {exc}"
             return
         if report.write.conflicts:
             retouched[asset.instrument] = report.write.conflicts
@@ -513,9 +534,7 @@ def refresh_bars(
                 raise DataSourceUnavailableError("Yahoo no contesta a tiempo; se le pide en el siguiente paso")
             source = source_factory(asset.source, data_config)  # propia: la fuente guarda estado de la descarga
         except Exception as exc:
-            failed[asset.instrument] = (
-                f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
-            )
+            failed[asset.instrument] = f"{type(exc).__name__}: {exc}"
             return
         one(source, asset, start)
         if clock() - asked < HUNG_S:
@@ -535,9 +554,7 @@ def refresh_bars(
                 if asset.source not in sources:
                     sources[asset.source] = source_factory(asset.source, data_config)
             except Exception as exc:
-                failed[asset.instrument] = (
-                    f"datos: no se pudo actualizar {asset.instrument.symbol}: {type(exc).__name__}: {exc}"
-                )
+                failed[asset.instrument] = f"{type(exc).__name__}: {exc}"
                 continue
             one(sources[asset.source], asset, start)
     finally:
@@ -547,10 +564,13 @@ def refresh_bars(
                 with contextlib.suppress(Exception):  # cerrar nunca debe tumbar el paso
                     close()
     for asset in assets:
-        if asset.instrument in failed:
-            notes.append(failed[asset.instrument])
         if asset.instrument in retouched:
             conflicts[asset.instrument.symbol] = retouched[asset.instrument]
+    notes += _failure_notes(
+        {a.instrument.symbol: failed[a.instrument] for a in assets if a.instrument in failed},
+        {a.instrument.symbol for a in assets} - {a.instrument.symbol for a, _ in due if a.instrument not in failed},
+        set() if reported_failures is None else reported_failures,
+    )
     seen = {} if reported_conflicts is None else reported_conflicts
     if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
         detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
@@ -643,6 +663,7 @@ class LiveSession:
     state_dir: Path | None = None  # S6: foto de estado y buzón de órdenes de la API (None = sin API)
     price_sources: dict[Instrument, str] = field(default_factory=dict)  # última fuente apuntada en el diario
     reported_conflicts: dict[str, int] = field(default_factory=dict)  # velas retocadas ya avisadas (por símbolo)
+    reported_failures: set[str] = field(default_factory=set)  # símbolos sin poder actualizar ya avisados
     analysis: LiveAnalysis | None = None  # S34: precios en directo y disparadores (None = apagado)
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
     daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
@@ -661,6 +682,7 @@ class LiveSession:
         """Al rotar la lista del día: lo que la sesión anterior ya avisó no se vuelve a avisar."""
         self.price_sources = previous.price_sources
         self.reported_conflicts = previous.reported_conflicts
+        self.reported_failures = previous.reported_failures
         self.bar_watch = previous.bar_watch
         if self.engine.earnings is not None and previous.engine.earnings is not None:
             self.engine.earnings = previous.engine.earnings  # si no, a media sesión se volvían a pedir una a una
@@ -687,6 +709,7 @@ class LiveSession:
                     history_start=self.config.history_start,
                     source_factory=self.source_factory,
                     reported_conflicts=self.reported_conflicts,
+                    reported_failures=self.reported_failures,
                 )
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
             if stale:

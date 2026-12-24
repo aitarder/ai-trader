@@ -37,28 +37,55 @@ def _http_get(url: str) -> str:  # pragma: no cover - red real, nunca en tests
         return str(response.read().decode("utf-8"))
 
 
+def _next_batch(symbols: tuple[str, ...], cursor: int, size: int) -> tuple[tuple[str, ...], int]:
+    """Los ``size`` símbolos que tocan desde ``cursor`` (dando la vuelta) y el cursor de la siguiente pasada."""
+    n = len(symbols)
+    if n <= size:
+        return symbols, 0
+    return tuple(symbols[(cursor + i) % n] for i in range(size)), (cursor + size) % n
+
+
 class FinnhubNewsClient:
     """Noticias de empresa de Finnhub (nivel gratuito). La clave se lee SOLO de la variable de entorno ``key_env``.
 
     Sin clave (o sin símbolos) ``fetch`` devuelve ``[]``. ``http_get`` es inyectable para tests.
+
+    Hace una llamada por símbolo, así que cada ``fetch`` pide como mucho ``symbols_per_fetch`` símbolos, por turnos
+    (como ``IbkrNewsClient``): con 100 símbolos, 10 por pasada y una pasada cada 5 min, cada uno se mira cada ~50 min.
+    Con los 100 seguidos el motor quedaba parado y se pasaba el límite gratis (60 llamadas/min). Un símbolo que falla
+    se salta; tras dos fallos seguidos (Finnhub caído o límite agotado) la pasada se corta. Si no contesta ninguno,
+    la excepción sube, sin la URL (lleva la clave).
     PENDIENTE: no se ha probado contra la API real (sin red en el desarrollo); revisar campos al activarlo.
     """
 
     provider = "finnhub"
 
     def __init__(
-        self, symbols: Sequence[str], *, key_env: str = "FINNHUB_API_KEY", http_get: Callable[[str], str] = _http_get
+        self,
+        symbols: Sequence[str],
+        *,
+        key_env: str = "FINNHUB_API_KEY",
+        http_get: Callable[[str], str] = _http_get,
+        symbols_per_fetch: int = 10,
     ) -> None:
-        self._symbols = tuple(symbols)
+        if symbols_per_fetch < 1:
+            raise ValueError("symbols_per_fetch debe ser al menos 1")
+        self._symbols = tuple(dict.fromkeys(symbols))
         self._key_env = key_env
         self._http_get = http_get
+        self._per_fetch = symbols_per_fetch
+        self._cursor = 0
 
     def fetch(self, *, since: datetime) -> list[NewsItem]:
         key = os.environ.get(self._key_env)
         if not key:
             return []
         out: list[NewsItem] = []
-        for symbol in self._symbols:
+        batch, self._cursor = _next_batch(self._symbols, self._cursor, self._per_fetch)
+        failures: list[str] = []
+        answered = False
+        in_a_row = 0
+        for symbol in batch:
             query = urllib.parse.urlencode(
                 {
                     "symbol": symbol,
@@ -67,7 +94,15 @@ class FinnhubNewsClient:
                     "token": key,
                 }
             )
-            rows = json.loads(self._http_get(f"https://finnhub.io/api/v1/company-news?{query}"))
+            try:
+                rows = json.loads(self._http_get(f"https://finnhub.io/api/v1/company-news?{query}"))
+            except Exception as exc:  # noqa: BLE001 - un símbolo que falla no tapa a los demás
+                failures.append(f"{symbol}: {type(exc).__name__}")
+                in_a_row += 1
+                if in_a_row >= 2:
+                    break  # seguir serían hasta 20 s de espera por símbolo con el motor parado
+                continue
+            answered, in_a_row = True, 0
             for row in rows:
                 if not row.get("headline") or "id" not in row or "datetime" not in row:
                     continue
@@ -82,6 +117,8 @@ class FinnhubNewsClient:
                         url=str(row.get("url", "")),
                     )
                 )
+        if failures and not answered:
+            raise RuntimeError("Finnhub no dio noticias de ningún símbolo: " + "; ".join(failures))
         return out
 
 
@@ -168,11 +205,7 @@ class IbkrNewsClient:
         return self._codes or ()
 
     def _batch(self) -> tuple[str, ...]:
-        n = len(self._symbols)
-        if n <= self._per_fetch:
-            return self._symbols
-        batch = tuple(self._symbols[(self._cursor + i) % n] for i in range(self._per_fetch))
-        self._cursor = (self._cursor + self._per_fetch) % n
+        batch, self._cursor = _next_batch(self._symbols, self._cursor, self._per_fetch)
         return batch
 
     def fetch(self, *, since: datetime) -> list[NewsItem]:

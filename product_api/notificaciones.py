@@ -25,6 +25,13 @@ en la siguiente vuelta.
 Salud del bot (avisos urgentes): además del diario, se vigila el estado de los procesos que lleva la app (motor e
 IB Gateway, ``bot_local``). Avisa cuando uno se para y necesita una persona, cuando se relanza una y otra vez, cuando
 el motor lleva más de :data:`WAIT_ALERT_MINUTES` minutos esperando a IBKR, y otra vez cuando vuelve a estar en marcha.
+
+Latido (la Surface apagada no puede avisar de que está apagada): cada :data:`HEARTBEAT_MINUTES` minutos se deja en
+ntfy un aviso PROGRAMADO para dentro de :data:`SILENT_ALERT_MINUTES` minutos que sustituye al anterior (mismo
+identificador de secuencia). Mientras el ordenador funciona nunca sale; si se apaga, hiberna o pierde internet, nadie
+lo sustituye y ntfy lo entrega solo. Gasta 48 avisos al día del cupo. Si caería en horas de silencio, se programa
+para cuando acaban. Solo late el ordenador que lleva el bot («este ordenador es el bot»).
+
 El tema se relee en cada vuelta (``config_source``): si se pone desde la app, empieza a avisar sin reiniciar.
 """
 
@@ -66,6 +73,9 @@ RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o r
 # Bloqueos de risk/: como mucho un aviso cada tanto. El 23-12 salieron 62 sueltos (uno por propuesta frenada por el
 # tope por sentido, en cada paso) y, con los disparadores, gastaron el cupo de ntfy a las 18:46 UTC.
 BLOCK_SUMMARY_MINUTES = 60.0
+HEARTBEAT_MINUTES = 30.0
+SILENT_ALERT_MINUTES = 90.0  # tres latidos: un corte corto de internet o un cambio de versión no dan falsa alarma
+HEARTBEAT_ID = "latido-ordenador"
 BLOCK_KEY = "block:"
 BLOCK_TITLE = "Bloqueada por riesgo: "
 # Notas que el motor repite en cada intento mientras dura el fallo: la misma, como mucho una vez cada tanto. Con el
@@ -145,6 +155,8 @@ class Message:
     priority: str = "default"  # ntfy: min, low, default, high, urgent
     tags: str = ""
     at: str = ""  # hora ISO del hecho (diario o cambio de salud); marca qué avisos siguen dentro de la ventana
+    deliver_at: datetime | None = None  # entrega programada en ntfy (None = ya); solo la usa el latido
+    sequence: str = ""  # ntfy sustituye el aviso programado que tenga el mismo identificador
 
 
 def _fmt(x: object) -> str:
@@ -340,6 +352,25 @@ def blocks_summary(blocks: Sequence[Message]) -> Message:
     )
 
 
+def heartbeat_message(config: NtfyConfig, now: datetime) -> Message:
+    """Aviso programado que solo llega si el ordenador deja de renovarlo."""
+    when = now + timedelta(minutes=SILENT_ALERT_MINUTES)
+    if config.quiet is not None and config.is_quiet(when):
+        end = datetime.combine(when.astimezone(ZoneInfo(config.zone)).date(), config.quiet[1], ZoneInfo(config.zone))
+        when = end.astimezone(UTC)
+    last = now.astimezone(ZoneInfo(config.zone))
+    return Message(
+        HEARTBEAT_ID,
+        "El ordenador del bot no da señal",
+        f"Última señal: {last:%d-%m a las %H:%M}. Puede estar apagado, sin batería o sin internet, o con la app "
+        "cerrada. Los stops puestos en IBKR siguen activos.",
+        "urgent",
+        "rotating_light",
+        deliver_at=when,
+        sequence=HEARTBEAT_ID,
+    )
+
+
 TAG_CATEGORY = {  # S40: qué recibir
     "moneybag": "operaciones",
     "shield": "bloqueos",
@@ -376,6 +407,7 @@ class Notifier:
         self.send = send or send_ntfy
         self.last_error: str | None = None
         self._paused_until: datetime | None = None  # tras un 429 de ntfy no se insiste hasta esta hora
+        self._last_beat: datetime | None = None
         # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
         self._blocks: list[Message] = []
         self._blocks_sent_at: datetime | None = None
@@ -461,6 +493,27 @@ class Notifier:
             self.config = self.config_source()
         except Exception as exc:  # tema mal escrito o llavero sin responder: se sigue con el anterior
             self.last_error = f"{type(exc).__name__}: {exc}"
+
+    def beat(self) -> bool:
+        """Renueva el latido si toca. ``True`` si se mandó. Nunca lanza: si falla, se reintenta en la próxima vuelta."""
+        now = self.clock()
+        if not self.config.enabled or (self._paused_until is not None and now < self._paused_until):
+            return False
+        if self._last_beat is not None and now - self._last_beat < timedelta(minutes=HEARTBEAT_MINUTES):
+            return False
+        try:
+            if self.allowed is not None and TAG_CATEGORY["rotating_light"] not in self.allowed():
+                return False  # S40: no quiere avisos de errores
+            if self.health is None or not self.health():
+                return False  # no es el ordenador del bot: con el mismo tema, taparía que el otro se ha apagado
+            self.send(self.config, heartbeat_message(self.config, now))
+        except Exception as exc:
+            self.last_error = f"latido: {type(exc).__name__}: {exc}"
+            if _rate_limited(exc):
+                self._paused_until = now + timedelta(minutes=RATE_LIMIT_PAUSE_MINUTES)
+            return False
+        self._last_beat = now
+        return True
 
     def run_once(self) -> int:
         """Manda lo nuevo y devuelve cuántos avisos salieron. Nunca lanza.
@@ -568,6 +621,7 @@ class Notifier:
         def loop() -> None:
             while not stop.wait(every_seconds):
                 self.run_once()
+                self.beat()
 
         threading.Thread(target=loop, name="notificaciones", daemon=True).start()
         return stop
@@ -580,9 +634,12 @@ def send_ntfy(config: NtfyConfig, message: Message) -> None:
     headers = {"Title": title, "Priority": message.priority}
     if message.tags:
         headers["Tags"] = message.tags
+    if message.deliver_at is not None:
+        headers["Delay"] = str(int(message.deliver_at.timestamp()))
     if config.token:
         headers["Authorization"] = f"Bearer {config.token}"
-    req = urllib.request.Request(f"{config.server}/{config.topic}", data=body.encode(), headers=headers, method="POST")
+    url = f"{config.server}/{config.topic}" + (f"/{message.sequence}" if message.sequence else "")
+    req = urllib.request.Request(url, data=body.encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=10):  # noqa: S310 - servidor https de la configuración
         pass
 

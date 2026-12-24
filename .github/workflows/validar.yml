@@ -1,0 +1,94 @@
+# Validación de estrategias en las máquinas de GitHub (gratis: el repositorio es público), sin cargar la Surface.
+#
+# A mano: Actions → «Validar estrategias» → Run workflow. Cada estrategia va en su propia máquina, a la vez.
+# Es un FILTRO, no una aprobación: aquí nada queda aprobado para votar. Cada máquina empieza con el registro de
+# pruebas vacío, así que el Sharpe deflactado cuenta menos pruebas y es menos exigente que en la Surface. La que pase
+# aquí se valida después allí, que es donde se aprueba (engine/strategy_roster.py).
+# En un pull request que toque este archivo solo se hace una prueba corta, para ver que todo arranca.
+name: Validar estrategias
+on:
+  workflow_dispatch:
+    inputs:
+      estrategias:
+        description: "Ids separados por espacios"
+        required: true
+        default: "trend_v2 mean_reversion_v2 momentum_v2 tsmom_v1 seasonality_v1 breakout_v1 multi_timeframe_v1 key_levels_v1 pullback_trend_v1 gap_drift_v1"
+      rapido:
+        description: "Prueba corta (no vale como validación)"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - ".github/workflows/validar.yml"
+      - "config/validation_universe_acciones.example.yaml"
+permissions:
+  contents: read
+concurrency:
+  # Un pull request solo necesita su última prueba; lo lanzado a mano no se cancela nunca (pueden ser horas).
+  group: validar-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      lista: ${{ steps.lista.outputs.lista }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[data,sources]"
+      - id: lista
+        env:
+          IDS: ${{ inputs.estrategias || 'pullback_trend_v1' }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from tools.validar_todo import catalog
+          known = {s.strategy_id for s in catalog()}
+          ids = list(dict.fromkeys(os.environ["IDS"].split()))
+          unknown = [i for i in ids if i not in known]
+          if unknown or not ids:
+              raise SystemExit(f"estrategias desconocidas: {unknown}")
+          print("lista=" + json.dumps(ids))
+          PY
+      # Una sola descarga para todas: Yahoo corta si muchas máquinas piden lo mismo a la vez.
+      - run: python -m tools.validar_todo --solo-descargar --universo config/validation_universe_acciones.example.yaml --store almacen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: almacen
+          path: almacen
+          retention-days: 1
+  validar:
+    needs: preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        estrategia: ${{ fromJSON(needs.preparar.outputs.lista) }}
+    env:
+      # Pocas variantes y solo cuatro años: unos minutos en vez de media hora.
+      RAPIDO: ${{ (github.event_name == 'pull_request' || inputs.rapido) && '--rapido --desde 2019-01-01' || '' }}
+      ESTRATEGIA: ${{ matrix.estrategia }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[data,sources]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: almacen
+          path: almacen
+      - run: |
+          python -m tools.validar_todo --universo config/validation_universe_acciones.example.yaml --store almacen \
+            --estrategias "$ESTRATEGIA" --salida informe $RAPIDO
+          cat informe/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: informe-${{ matrix.estrategia }}
+          path: informe
+          if-no-files-found: ignore

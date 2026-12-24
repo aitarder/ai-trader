@@ -496,6 +496,7 @@ class Simulacro:
             reconnect_backoff_s=0.0,
             ledger_path=self.path / "ledger.json",
             protective_stops=True,
+            entry_fill_wait_s=0.0,  # aquí la orden se ejecuta en la vela siguiente: esperarla 5 s de reloj no sirve
         )
         engine_config = replace(
             EngineConfig.from_config(),

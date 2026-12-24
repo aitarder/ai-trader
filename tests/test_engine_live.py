@@ -19,6 +19,7 @@ from engine.journal import MemoryJournal
 from engine.live import (
     LiveAsset,
     LiveConfig,
+    LiveSession,
     LockedError,
     build_session,
     market_open,
@@ -469,3 +470,60 @@ def test_candado_de_un_proceso_vivo_no_se_roba(tmp_path: Path) -> None:
     with pytest.raises(LockedError, match="ya hay un motor"), process_lock(lock, datetime(2026, 12, 16, tzinfo=UTC)):
         pass
     assert lock.exists()
+
+
+def test_si_el_proveedor_se_cae_sale_un_solo_aviso_y_otro_al_volver() -> None:
+    symbols = [f"S{i}" for i in range(9)]
+    assets = [LiveAsset(Instrument(s, AssetClass.STOCK, "USD", "NASDAQ"), "falsa") for s in symbols]
+    store, cfg = BarStore(MemoryBackend()), load_data_config()
+    reported: set[str] = set()
+    source = FakeSource(fail=True)
+
+    def run() -> list[str]:
+        return refresh_bars(
+            assets,
+            store,
+            cfg,
+            day(5),
+            refresh_days=10,
+            history_start=START,
+            source_factory=lambda s, c: source,
+            reported_failures=reported,
+        )
+
+    notes = run()
+    assert len(notes) == 1 and "no se pudo actualizar S0, S1" in notes[0] and "y 3 más" in notes[0]
+    assert run() == []  # sigue caído: no se repite en cada paso
+    source.fail = False
+    assert run() == ["datos: las velas vuelven a actualizarse en todos los activos"]
+    assert reported == set() and run() == []
+
+
+def test_al_rotar_la_lista_del_dia_no_se_repite_el_aviso_de_un_proveedor_caido(tmp_path: Path) -> None:
+    source = FakeSource()
+    before, _, journal, _ = session(tmp_path, source)
+    after, _, _, _ = session(tmp_path, source)
+    assert isinstance(before, LiveSession) and isinstance(after, LiveSession)
+    after.journal = journal
+    now = day(400) + timedelta(hours=3)
+    before.run_once(now)
+    source.fail = True
+    before.run_once(now + timedelta(days=1))
+    after.continue_from(before)
+    after.run_once(now + timedelta(days=1, minutes=5))
+    source.fail = False
+    after.run_once(now + timedelta(days=1, minutes=10))
+    said = [n.message for n in journal.notes if "actualiza" in n.message]
+    assert said == [
+        "datos: no se pudo actualizar SPY: ConnectionError: proveedor caído",
+        "datos: las velas vuelven a actualizarse en todos los activos",
+    ]
+
+
+def test_un_activo_que_sale_de_la_lista_no_se_queda_como_averiado() -> None:
+    from engine.live import _failure_notes
+
+    reported = {"VIEJO", "SPY"}
+    assert _failure_notes({}, {"SPY"}, reported) == []  # SPY no tocaba: sigue averiado; VIEJO ya no está
+    assert reported == {"SPY"}
+    assert _failure_notes({}, set(), reported) == ["datos: las velas vuelven a actualizarse en todos los activos"]

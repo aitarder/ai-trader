@@ -2,8 +2,8 @@
 
 ``poll_once`` hace UNA pasada (los tests la llaman con reloj y clientes falsos). ``run_polling`` la repite cada
 ``poll`` hasta que ``should_stop`` lo diga; los errores del proveedor se anotan y no tumban el bucle.
-Finnhub gratis: 60 llamadas/min; ``FinnhubNewsClient`` hace una por símbolo en cada pasada, así que con 5 min de
-intervalo caben cómodamente decenas de símbolos.
+Finnhub gratis: 60 llamadas/min; ``FinnhubNewsClient`` hace una por símbolo y reparte los símbolos por turnos (10 por
+pasada), así que con 5 min de intervalo nunca se acerca al límite.
 """
 
 from __future__ import annotations
