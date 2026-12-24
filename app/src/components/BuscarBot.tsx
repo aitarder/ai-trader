@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ApiError, apiRequest } from "../lib/api";
-import { DEFAULT_API_URL, useSettings } from "../lib/settings";
+import { DEFAULT_API_URL, isLocalApi, useSettings } from "../lib/settings";
 import { Icon } from "./Icon";
 
 // S28: busca el bot del equipo en la red privada de Tailscale (pregunta a la API de ESTE aparato) y rellena la URL.
@@ -30,8 +30,10 @@ export function BuscarBot({ onPick }: { onPick: (url: string) => void }) {
     setBusy(true);
     setError(null);
     try {
-      // Siempre la API local: es la que ve la red de Tailscale de este aparato.
-      const r = await apiRequest<Respuesta>({ ...settings, apiUrl: DEFAULT_API_URL, token: "" }, "/tailscale");
+      // Siempre la API local: es la que ve la red de Tailscale de este aparato. Con su token, si es la que ya se usa.
+      const aqui = isLocalApi(settings.apiUrl) || settings.apiUrl === DEFAULT_API_URL;
+      const local = aqui ? settings : { ...settings, apiUrl: DEFAULT_API_URL, token: "" };
+      const r = await apiRequest<Respuesta>({ ...local, demo: false }, "/tailscale");
       setRes(r);
       if (r.servidores.length === 1) onPick(r.servidores[0]!.url);
     } catch (e) {

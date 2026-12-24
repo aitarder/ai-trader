@@ -284,13 +284,9 @@ function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => vo
           method: "POST",
           body: { nombre_equipo: "AI Trader", usuario: settings.user.trim().toLowerCase() || "ordenador" },
         });
-        const actual = { ...settings, token: yo.token, user: yo.usuario };
-        // Al cambiar de acceso la app se vuelve a montar entera: el código se recupera de sessionStorage.
-        try {
-          await activar(actual);
-        } finally {
-          update({ token: yo.token, user: yo.usuario });
-        }
+        const acceso = { token: yo.token, user: yo.usuario };
+        update(acceso); // lo primero: sin él, el resto de la app se queda fuera en cuanto existe el equipo
+        await activar({ ...settings, ...acceso });
         return;
       }
       await activar(settings);

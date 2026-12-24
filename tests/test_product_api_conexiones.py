@@ -261,3 +261,33 @@ def test_guardar_el_puerto_se_aplica_ya_sin_reiniciar(tmp_path: Path) -> None:
     s.put({"ibkr_puerto": 4002, "ibkr_cuenta": "dur933797"})
     assert env["IBKR_PORT"] == "4002"
     assert env["IBKR_ACCOUNT"] == "DUR933797"
+
+
+def test_preparar_el_gateway_sigue_valiendo_al_reabrir_la_app(tmp_path: Path) -> None:
+    """«Preparar IBC» ponía el 4002 en el .env, pero al abrir la app mandaba el 7497 guardado por el asistente."""
+    s = svc(tmp_path, env={})
+    s.put({"bot_donde": "local"})  # el asistente lo guarda todo, con el puerto de TWS
+    s.set_env_value("IBKR_PORT", "4002")
+    s.set_env_value("IBKR_ACCOUNT", "DU123")
+    env: dict[str, str] = {}
+    svc(tmp_path, env=env).load_into_env()  # la app se cierra y se vuelve a abrir
+    assert (env["IBKR_PORT"], env["IBKR_ACCOUNT"]) == ("4002", "DU123")
+
+
+@pytest.mark.parametrize("en_entorno", [True, False])
+def test_guardar_otro_dato_no_cambia_el_ibkr_que_ya_usa_el_motor(tmp_path: Path, en_entorno: bool) -> None:
+    """Tras «Traer mi bot» el .env dice 4002; elegir «este ordenador» en el asistente ponía el 7497 de fábrica."""
+    values = {"IBKR_HOST": "10.0.0.5", "IBKR_PORT": "4002", "IBKR_ACCOUNT": "du123"}
+    env = dict(values) if en_entorno else {}
+    if not en_entorno:
+        (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+    s = svc(tmp_path, env=env)
+    saved = s.put({"bot_donde": "local"})
+    assert (saved["ibkr_host"], saved["ibkr_puerto"], saved["ibkr_cuenta"]) == ("10.0.0.5", 4002, "DU123")
+    assert (env["IBKR_HOST"], env["IBKR_PORT"], env["IBKR_ACCOUNT"]) == ("10.0.0.5", "4002", "DU123")
+
+
+def test_un_ibkr_de_dinero_real_en_el_env_no_se_propone_ni_impide_guardar(tmp_path: Path) -> None:
+    s = svc(tmp_path, env={"IBKR_PORT": "7496", "IBKR_ACCOUNT": "U123", "IBKR_HOST": "a b"})
+    data = s.put({"bot_donde": "local"})
+    assert (data["ibkr_host"], data["ibkr_puerto"], data["ibkr_cuenta"]) == ("127.0.0.1", 7497, "")

@@ -2,12 +2,13 @@ import { BuscarBot } from "../components/BuscarBot";
 import { DineroReal } from "./DineroReal";
 import { ListoParaReal } from "./ListoParaReal";
 import { useEffect, useState } from "react";
+import { version } from "../../package.json";
 import { Icon } from "../components/Icon";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
 import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
 import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
-import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
+import { DEFAULT_API_URL, cleanApiUrl, useSettings, type Theme } from "../lib/settings";
 import type { Mode, Status } from "../lib/types";
 import { useTeamMe } from "../lib/equipo";
 import type { TeamMe } from "../lib/typesEquipo";
@@ -40,25 +41,38 @@ export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Stat
       <Preferences />
       <Alertas />
       <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>
-        AI Trader 0.1 · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
+        AI Trader {version} · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
       </p>
     </div>
   );
 }
 
-function Connection({ status }: { status: Resource<Status> }) {
-  const { settings, update } = useSettings();
+/**
+ * Dirección y token que se escriben en «Conexión con el motor» y en «Servidor del equipo». Son los mismos de la app: si
+ * cambian en otro sitio (la otra tarjeta, «Conectar mi móvil»), aquí también. Con los de antes en pantalla, guardar
+ * borraba el acceso recién creado.
+ */
+function useServerFields() {
+  const { settings } = useSettings();
   const [url, setUrl] = useState(settings.apiUrl);
   const [token, setToken] = useState(settings.token);
+  useEffect(() => setUrl(settings.apiUrl), [settings.apiUrl]);
+  useEffect(() => setToken(settings.token), [settings.token]);
+  return { url, setUrl, token, setToken, target: { apiUrl: cleanApiUrl(url) || DEFAULT_API_URL, token: token.trim() } };
+}
+
+function Connection({ status }: { status: Resource<Status> }) {
+  const { settings, update } = useSettings();
+  const { url, setUrl, token, setToken, target } = useServerFields();
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const dirty = url !== settings.apiUrl || token !== settings.token;
+  const dirty = target.apiUrl !== settings.apiUrl || target.token !== settings.token;
 
   const probe = async () => {
     setBusy(true);
     setTest(null);
     try {
-      const s = await apiRequest<Status>({ ...settings, apiUrl: url, token, demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS });
+      const s = await apiRequest<Status>({ ...settings, ...target, demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS });
       setTest({ ok: true, text: s.motor ? "Conectado. El motor responde." : "Conectado. La API responde; el motor aún no ha dado ningún paso." });
       return true;
     } catch (e) {
@@ -76,7 +90,7 @@ function Connection({ status }: { status: Resource<Status> }) {
         onSubmit={async (e) => {
           e.preventDefault();
           await probe();
-          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim() });
+          update(target);
           status.refresh();
         }}
       >
@@ -260,16 +274,16 @@ function Preferences() {
 function TeamServer({ status }: { status: Resource<Status> }) {
   const { settings, update } = useSettings();
   const me = useTeamMe();
+  const { url, setUrl, token, setToken, target } = useServerFields();
   const [user, setUser] = useState(settings.user);
-  const [url, setUrl] = useState(settings.apiUrl);
-  const [token, setToken] = useState(settings.token);
+  useEffect(() => setUser(settings.user), [settings.user]);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const probe = async () => {
     setBusy(true);
     setTest(null);
-    const trial = { ...settings, apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), demo: false };
+    const trial = { ...settings, ...target, demo: false };
     try {
       await apiRequest<Status>(trial, "/estado", { timeoutMs: PING_TIMEOUT_MS });
     } catch (e) {
@@ -304,7 +318,7 @@ function TeamServer({ status }: { status: Resource<Status> }) {
         onSubmit={async (e) => {
           e.preventDefault();
           await probe();
-          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), user: user.trim().toLowerCase() });
+          update({ ...target, user: user.trim().toLowerCase() });
           status.refresh();
           me.refresh();
         }}

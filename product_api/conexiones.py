@@ -49,6 +49,12 @@ DEFAULTS: dict[str, Any] = {
     "ollama_url": "http://localhost:11434",
     "bot_donde": "",  # "" = sin elegir; "local" | "equipo"
 }
+# Dato guardado aquí -> variable que leen el motor y quien vigila el Gateway.
+IBKR_ENV: tuple[tuple[str, str], ...] = (
+    ("ibkr_host", "IBKR_HOST"),
+    ("ibkr_puerto", "IBKR_PORT"),
+    ("ibkr_cuenta", "IBKR_ACCOUNT"),
+)
 
 # (url, cabeceras, timeout) -> (código HTTP, texto). Lanza OSError si no hay red.
 HttpGet = Callable[[str, dict[str, str], float], tuple[int, str]]
@@ -57,6 +63,39 @@ Connect = Callable[[str, int, float], None]
 
 class ConexionError(Exception):
     """Dato no válido (la ruta lo convierte en un 422 con este mensaje en español)."""
+
+
+def _clean(key: str, value: Any) -> Any:
+    """El dato tal como se guarda. Lanza ``ConexionError`` si no vale (dinero real incluido)."""
+    if key == "ibkr_puerto":
+        try:
+            port = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ConexionError("El puerto de IBKR debe ser un número.") from exc
+        if port in REAL_MONEY_PORTS:
+            raise ConexionError(
+                f"El puerto {port} es de dinero real y el sistema solo opera en paper. "
+                "Usa 7497 (TWS paper) o 4002 (IB Gateway paper)."
+            )
+        if not 1 <= port <= 65535:
+            raise ConexionError("El puerto de IBKR debe estar entre 1 y 65535.")
+        return port
+    text = str(value).strip()
+    if key == "ibkr_host" and (not text or len(text) > 200 or any(c.isspace() for c in text)):
+        raise ConexionError("La dirección de IBKR no es válida.")
+    if key == "ibkr_cuenta":
+        text = text.upper()
+        if text and not text.startswith(tuple(PAPER_ACCOUNT_PREFIXES)):
+            raise ConexionError("La cuenta debe ser una cuenta paper de IBKR (empieza por DU o DF).")
+    if key == "ia" and text not in ("claude", "ollama"):
+        raise ConexionError("La IA debe ser «claude» u «ollama».")
+    if key == "ollama_url":
+        if not text.startswith(("http://", "https://")) or len(text) > 300:
+            raise ConexionError("La URL de Ollama debe empezar por http:// o https://.")
+        text = text.rstrip("/")
+    if key == "bot_donde" and text not in ("", "local", "equipo"):
+        raise ConexionError("«Dónde corre el bot» debe ser «local» o «equipo».")
+    return text
 
 
 def _http_get(url: str, headers: dict[str, str], timeout: float) -> tuple[int, str]:  # pragma: no cover - red real
@@ -105,7 +144,7 @@ class ConexionesService:
         return self.home / "conexiones.json"
 
     def get(self) -> dict[str, Any]:
-        data = dict(DEFAULTS)
+        data = {**DEFAULTS, **self._ibkr_in_use()}
         if self.path.exists():
             try:
                 raw = json.loads(read_text(self.path))
@@ -115,44 +154,32 @@ class ConexionesService:
                 pass
         return data
 
+    def _ibkr_in_use(self) -> dict[str, Any]:
+        """Lo que ya usa el motor aunque aquí no se haya guardado nada («Traer mi bot», «Preparar IBC», un ``.env`` a
+        mano). Sin esto, guardar cualquier otro dato escribía el puerto de fábrica y el motor dejaba el suyo."""
+        file_env = read_dotenv(self.env_path)
+        found: dict[str, Any] = {}
+        for key, var in IBKR_ENV:
+            value = self.env.get(var) or file_env.get(var)
+            if value:
+                with contextlib.suppress(ConexionError):  # dinero real o dato roto: vale el de fábrica
+                    found[key] = _clean(key, value)
+        return found
+
     def put(self, patch: dict[str, Any]) -> dict[str, Any]:
         data = self.get()
         data.update({k: v for k, v in patch.items() if k in DEFAULTS and v is not None})
-        host = str(data["ibkr_host"]).strip()
-        if not host or len(host) > 200 or any(c.isspace() for c in host):
-            raise ConexionError("La dirección de IBKR no es válida.")
-        try:
-            port = int(data["ibkr_puerto"])
-        except (TypeError, ValueError) as exc:
-            raise ConexionError("El puerto de IBKR debe ser un número.") from exc
-        if port in REAL_MONEY_PORTS:
-            raise ConexionError(
-                f"El puerto {port} es de dinero real y el sistema solo opera en paper. "
-                "Usa 7497 (TWS paper) o 4002 (IB Gateway paper)."
-            )
-        if not 1 <= port <= 65535:
-            raise ConexionError("El puerto de IBKR debe estar entre 1 y 65535.")
-        account = str(data["ibkr_cuenta"]).strip().upper()
-        if account and not any(account.startswith(p) for p in PAPER_ACCOUNT_PREFIXES):
-            raise ConexionError("La cuenta debe ser una cuenta paper de IBKR (empieza por DU o DF).")
-        if data["ia"] not in ("claude", "ollama"):
-            raise ConexionError("La IA debe ser «claude» u «ollama».")
-        url = str(data["ollama_url"]).strip()
-        if not url.startswith(("http://", "https://")) or len(url) > 300:
-            raise ConexionError("La URL de Ollama debe empezar por http:// o https://.")
-        if data["bot_donde"] not in ("", "local", "equipo"):
-            raise ConexionError("«Dónde corre el bot» debe ser «local» o «equipo».")
-        data.update(ibkr_host=host, ibkr_puerto=port, ibkr_cuenta=account, ollama_url=url.rstrip("/"))
+        data = {k: _clean(k, v) for k, v in data.items()}
         write_text(self.path, json.dumps(data, ensure_ascii=False, indent=2))
         self._apply_ibkr_env(data)
-        if not account and patch.get("ibkr_cuenta") is not None:  # la ha borrado: que el motor no siga con la de antes
-            self.env.pop("IBKR_ACCOUNT", None)
+        if not data["ibkr_cuenta"] and patch.get("ibkr_cuenta") is not None:
+            self.env.pop("IBKR_ACCOUNT", None)  # la ha borrado: que el motor no siga con la de antes
         return data
 
     def _apply_ibkr_env(self, data: Mapping[str, Any]) -> None:
         """Lo guardado aquí manda ya, sin reiniciar la app: el gestor del motor lee el puerto del entorno en cada
         intento y el motor lo hereda al arrancar (antes se quedaba el valor leído al abrir la app)."""
-        for key, var in (("ibkr_host", "IBKR_HOST"), ("ibkr_puerto", "IBKR_PORT"), ("ibkr_cuenta", "IBKR_ACCOUNT")):
+        for key, var in IBKR_ENV:
             if data.get(key) not in ("", None):
                 self.env[var] = str(data[key])
 
@@ -229,6 +256,9 @@ class ConexionesService:
             raise ConexionError("El valor no es válido.")
         self._write_env(name, value)
         self.env[name] = value
+        for key, var in IBKR_ENV:  # al abrir la app manda conexiones.json: sin esto volvía el puerto de antes
+            if var == name:
+                self.put({key: value})
 
     def has_secret(self, name: str) -> bool:
         return bool(self.env.get(name) or self._keyring_get(name) or read_dotenv(self.env_path).get(name))
@@ -246,7 +276,7 @@ class ConexionesService:
                 loaded.append(name)
         if self.path.exists():
             data = self.get()
-            for key, var in (("ibkr_host", "IBKR_HOST"), ("ibkr_puerto", "IBKR_PORT"), ("ibkr_cuenta", "IBKR_ACCOUNT")):
+            for key, var in IBKR_ENV:
                 if data[key] not in ("", None) and not self.env.get(var):
                     self.env[var] = str(data[key])
         return loaded

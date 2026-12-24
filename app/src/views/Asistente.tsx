@@ -1,10 +1,10 @@
 import { BuscarBot } from "../components/BuscarBot";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PasosBot } from "../components/PasosBot";
 import { Icon } from "../components/Icon";
-import { Card, Segmented } from "../components/ui";
-import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient } from "../lib/api";
-import { useSettings } from "../lib/settings";
+import { Card, Empty, ErrorState, Segmented } from "../components/ui";
+import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource } from "../lib/api";
+import { DEFAULT_API_URL, cleanApiUrl, isLocalApi, useSettings, type Settings } from "../lib/settings";
 
 // Asistente de conexión (S26): cuenta del equipo, dónde corre el bot, IBKR paper, IA y fuentes de datos.
 // Las claves viajan una sola vez al servidor local (que las guarda en el llavero) y no se muestran ni se guardan aquí.
@@ -26,6 +26,9 @@ interface Conexiones {
   bot_donde: "" | "local" | "equipo";
 }
 
+/** Lo que se ha tocado y aún no se ha guardado. El puerto, tal como se escribe. */
+type Cambios = Partial<Omit<Conexiones, "ibkr_puerto">> & { ibkr_puerto?: string };
+
 type Prueba = { ok: boolean; mensaje: string };
 type Paso = 0 | 1 | 2 | 3 | 4 | 5;
 const TITULOS = ["Bienvenida", "Dónde corre el bot", "IBKR (paper)", "Inteligencia artificial", "Datos", "Listo"];
@@ -38,14 +41,13 @@ export function Asistente({ onClose }: { onClose: () => void }) {
   const api = useApiClient();
   const { settings, update } = useSettings();
   const [paso, setPaso] = useState<Paso>(0);
-  const [con, setCon] = useState<Conexiones>({
-    ibkr_host: "127.0.0.1",
-    ibkr_puerto: 7497,
-    ibkr_cuenta: "",
-    ia: "claude",
-    ollama_url: "http://localhost:11434",
-    bot_donde: "local",
-  });
+  // Se parte de lo guardado y solo se manda lo que se toque: partiendo de los valores de fábrica, volver a abrir el
+  // asistente cambiaba el puerto del Gateway (4002) por el de TWS y borraba la cuenta.
+  const leido = useResource<Conexiones>("/conexiones");
+  const [guardado, setGuardado] = useState<Conexiones | null>(null);
+  useEffect(() => setGuardado(leido.data), [leido.data]);
+  const [cambios, setCambios] = useState<Cambios>({});
+  const con = guardado && { ...guardado, ibkr_puerto: String(guardado.ibkr_puerto), ...cambios };
   const [ibkrPass, setIbkrPass] = useState("");
   const [claveIa, setClaveIa] = useState("");
   const [finnhub, setFinnhub] = useState("");
@@ -53,14 +55,19 @@ export function Asistente({ onClose }: { onClose: () => void }) {
   const [pruebas, setPruebas] = useState<Record<string, Prueba>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [donde, setDonde] = useState<"local" | "equipo">("local");
-  const [url, setUrl] = useState(settings.apiUrl);
-  const [token, setToken] = useState(settings.token);
+  const aqui = isLocalApi(settings.apiUrl); // ¿la app usa el servidor de este ordenador, o el de otro?
+  const [tokenLocal] = useState(aqui ? settings.token : "");
+  const local: Settings = { ...settings, demo: false, ...(aqui ? {} : { apiUrl: DEFAULT_API_URL, token: tokenLocal }) };
+  const hayLocal = isLocalApi(local.apiUrl); // en el navegador del móvil no hay «este ordenador»
+  const [donde, setDonde] = useState<"local" | "equipo">(aqui ? "local" : "equipo");
+  const [url, setUrl] = useState(aqui ? "" : settings.apiUrl);
+  const [token, setToken] = useState(aqui ? "" : settings.token);
   const [codigo, setCodigo] = useState("");
   const [usuario, setUsuario] = useState(settings.user);
   const [unido, setUnido] = useState<string | null>(null);
 
-  const set = <K extends keyof Conexiones>(k: K, v: Conexiones[K]) => setCon((c) => ({ ...c, [k]: v }));
+  const set = <K extends keyof Cambios>(k: K, v: Cambios[K]) => setCambios((c) => ({ ...c, [k]: v }));
+  const volverAqui = () => update({ apiUrl: local.apiUrl, token: local.token, demo: false });
 
   const guardarSecreto = async (nombre: string, valor: string) => {
     if (!valor.trim()) return;
@@ -86,20 +93,27 @@ export function Asistente({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const guardarConexiones = async (extra: Partial<Conexiones> = {}) => {
-    await api("/conexiones", { method: "PUT", body: { ...con, ...extra } });
+  const guardarCambios = async () => {
+    if (Object.keys(cambios).length === 0) return;
+    const { ibkr_puerto: puerto, ...resto } = cambios;
+    if (puerto === "") throw new ApiError("peticion", "Escribe el puerto de IBKR: 4002 (IB Gateway) o 7497 (TWS).");
+    const body = puerto === undefined ? resto : { ...resto, ibkr_puerto: Number(puerto) };
+    setGuardado(await api<Conexiones>("/conexiones", { method: "PUT", body }));
+    setCambios({});
   };
 
   const unirse = async () => {
     setBusy("unirse");
     setError(null);
+    const servidor = cleanApiUrl(url);
     try {
       const r = await apiRequest<{ token: string; usuario: string }>(
-        { ...settings, apiUrl: url.trim(), token: "", demo: false },
+        { ...settings, apiUrl: servidor, token: "", demo: false },
         "/equipo/unirse",
         { method: "POST", body: { codigo: codigo.trim(), usuario: usuario.trim() } },
       );
-      update({ apiUrl: url.trim(), token: r.token, user: r.usuario });
+      update({ apiUrl: servidor, token: r.token, user: r.usuario, demo: false });
+      setUrl(servidor);
       setToken(r.token);
       setUnido(r.usuario);
     } catch (e) {
@@ -116,22 +130,33 @@ export function Asistente({ onClose }: { onClose: () => void }) {
   const siguiente = async () => {
     setError(null);
     if (paso === 1) {
+      // «Dónde corre el bot» se apunta en este ordenador (para no volver a preguntarlo), nunca en el del equipo.
+      const apuntar = () => apiRequest(local, "/conexiones", { method: "PUT", body: { bot_donde: donde } });
       if (donde === "equipo") {
-        update({ apiUrl: url.trim() || settings.apiUrl, token: token.trim(), user: usuario.trim() || settings.user });
+        const servidor = cleanApiUrl(url);
+        if (!servidor) {
+          setError("Escribe la dirección del servidor del equipo o búscalo en Tailscale.");
+          return;
+        }
+        if (hayLocal) void apuntar().catch(() => undefined); // si aquí no hay servidor en marcha, no hace falta
+        update({ apiUrl: servidor, token: token.trim(), user: usuario.trim() || settings.user, demo: false });
+        setPaso(5); // IBKR y la IA ya están configurados en el ordenador del equipo
+        return;
       }
       try {
-        await guardarConexiones({ bot_donde: donde });
+        await apuntar();
       } catch (e) {
         setError(errorText(e));
         return;
       }
-      // Si el bot corre en el ordenador del equipo, IBKR y la IA ya están allí configurados.
-      setPaso(donde === "equipo" ? 5 : 2);
+      if (!aqui || settings.demo) volverAqui();
+      leido.refresh(); // la guía de este paso ha podido cambiar el puerto
+      setPaso(2);
       return;
     }
     if (paso === 2 || paso === 3) {
       try {
-        await guardarConexiones({ bot_donde: donde });
+        await guardarCambios();
         if (paso === 2) await guardarSecreto("IBKR_PASSWORD", ibkrPass);
         if (paso === 3) await guardarSecreto("ANTHROPIC_API_KEY", claveIa);
       } catch (e) {
@@ -180,16 +205,26 @@ export function Asistente({ onClose }: { onClose: () => void }) {
 
       {paso === 1 && (
         <Card title="¿Dónde corre el bot?" subtitle="Puedes cambiarlo cuando quieras">
-          <Segmented
-            label="Dónde corre el bot"
-            value={donde}
-            onChange={(v) => setDonde(v)}
-            options={[
-              { value: "local", label: "Este ordenador" },
-              { value: "equipo", label: "El del equipo" },
-            ]}
-          />
-          {donde === "local" ? (
+          {hayLocal ? (
+            <Segmented
+              label="Dónde corre el bot"
+              value={donde}
+              onChange={(v) => setDonde(v)}
+              options={[
+                { value: "local", label: "Este ordenador" },
+                { value: "equipo", label: "El del equipo" },
+              ]}
+            />
+          ) : null}
+          {donde === "local" && (!aqui || settings.demo) ? (
+            <>
+              <p className="muted">
+                Ahora la app {settings.demo ? "está en modo demostración" : <>está conectada a <span className="mono">{settings.apiUrl}</span></>}.
+                Para configurar el bot de este ordenador tiene que volver a él.
+              </p>
+              <button className="btn" onClick={volverAqui}>Usar este ordenador</button>
+            </>
+          ) : donde === "local" ? (
             <>
               <p className="muted">El bot y la API correrán aquí. Sigue estos pasos: la app detecta lo que ya tienes hecho.</p>
               <PasosBot />
@@ -224,10 +259,10 @@ export function Asistente({ onClose }: { onClose: () => void }) {
               <div className="form-row" style={{ alignItems: "center" }}>
                 <button
                   className="btn"
-                  disabled={busy !== null}
+                  disabled={busy !== null || !url.trim()}
                   onClick={() => {
                     setBusy("equipo");
-                    apiRequest({ ...settings, apiUrl: url.trim(), token: token.trim(), demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS })
+                    apiRequest({ ...settings, apiUrl: cleanApiUrl(url), token: token.trim(), demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS })
                       .then(() => setPruebas((p) => ({ ...p, equipo: { ok: true, mensaje: "El servidor del equipo responde." } })))
                       .catch((e) => setPruebas((p) => ({ ...p, equipo: { ok: false, mensaje: errorText(e) } })))
                       .finally(() => setBusy(null));
@@ -242,7 +277,11 @@ export function Asistente({ onClose }: { onClose: () => void }) {
         </Card>
       )}
 
-      {paso === 2 && (
+      {(paso === 2 || paso === 3) && !con ? (
+        <Card>{leido.error ? <ErrorState error={leido.error} onRetry={leido.refresh} /> : <Empty title="Cargando…" />}</Card>
+      ) : null}
+
+      {paso === 2 && con && (
         <Card title="IBKR (cuenta paper)" subtitle="Abre TWS o IB Gateway en modo paper con la API activada">
           <div className="form-row">
             <div className="field" style={{ flex: 2 }}>
@@ -251,7 +290,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
             </div>
             <div className="field" style={{ flex: 1 }}>
               <label htmlFor="as-port">Puerto</label>
-              <input id="as-port" className="input mono" inputMode="numeric" value={con.ibkr_puerto} onChange={(e) => set("ibkr_puerto", Number(e.target.value) || 0)} />
+              <input id="as-port" className="input mono" inputMode="numeric" value={con.ibkr_puerto} onChange={(e) => set("ibkr_puerto", e.target.value.replace(/\D/g, ""))} />
               <span className="hint">7497 TWS paper · 4002 Gateway paper</span>
             </div>
             <div className="field" style={{ flex: 1 }}>
@@ -263,11 +302,11 @@ export function Asistente({ onClose }: { onClose: () => void }) {
             <label htmlFor="as-ipass">Contraseña de IBKR (opcional, para el inicio de sesión automático)</label>
             <input id="as-ipass" className="input" type="password" value={ibkrPass} onChange={(e) => setIbkrPass(e.target.value)} autoComplete="off" />
           </div>
-          <Probar que="ibkr" busy={busy} prueba={pruebas.ibkr} onClick={() => probar("ibkr", async () => { await guardarConexiones(); await guardarSecreto("IBKR_PASSWORD", ibkrPass); setIbkrPass(""); })} />
+          <Probar que="ibkr" busy={busy} prueba={pruebas.ibkr} onClick={() => probar("ibkr", async () => { await guardarCambios(); await guardarSecreto("IBKR_PASSWORD", ibkrPass); setIbkrPass(""); })} />
         </Card>
       )}
 
-      {paso === 3 && (
+      {paso === 3 && con && (
         <Card title="Inteligencia artificial" subtitle="Explica y resume; nunca da órdenes de compra o venta">
           <Segmented
             label="Inteligencia artificial"
@@ -285,7 +324,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
                 <input id="as-claude" className="input" type="password" value={claveIa} onChange={(e) => setClaveIa(e.target.value)} autoComplete="off" placeholder="sk-ant-…" />
                 <span className="hint">Si ya la guardaste antes, déjalo en blanco.</span>
               </div>
-              <Probar que="claude" busy={busy} prueba={pruebas.claude} onClick={() => probar("claude", async () => { await guardarConexiones(); await guardarSecreto("ANTHROPIC_API_KEY", claveIa); setClaveIa(""); })} />
+              <Probar que="claude" busy={busy} prueba={pruebas.claude} onClick={() => probar("claude", async () => { await guardarCambios(); await guardarSecreto("ANTHROPIC_API_KEY", claveIa); setClaveIa(""); })} />
             </>
           ) : (
             <>
@@ -293,7 +332,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
                 <label htmlFor="as-ollama">Dirección de Ollama</label>
                 <input id="as-ollama" className="input mono" value={con.ollama_url} onChange={(e) => set("ollama_url", e.target.value)} />
               </div>
-              <Probar que="ollama" busy={busy} prueba={pruebas.ollama} onClick={() => probar("ollama", () => guardarConexiones())} />
+              <Probar que="ollama" busy={busy} prueba={pruebas.ollama} onClick={() => probar("ollama", guardarCambios)} />
             </>
           )}
         </Card>
@@ -319,7 +358,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
           <ul>
             <li>Bot: {donde === "local" ? "en este ordenador" : "en el ordenador del equipo"}</li>
             {donde === "local" ? <li>IBKR paper: {pruebas.ibkr?.ok ? "conectado" : "sin probar o sin respuesta"}</li> : null}
-            {donde === "local" ? <li>IA: {con.ia === "claude" ? "Claude" : "Ollama"} {pruebas[con.ia]?.ok ? "(conectada)" : "(sin probar)"}</li> : null}
+            {donde === "local" && con ? <li>IA: {con.ia === "claude" ? "Claude" : "Ollama"} {pruebas[con.ia]?.ok ? "(conectada)" : "(sin probar)"}</li> : null}
           </ul>
           <p className="muted">Puedes volver a abrir este asistente desde Ajustes. Reinicia la app para que el motor use los cambios.</p>
         </Card>

@@ -34,6 +34,12 @@ export function isLocalApi(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(url.trim());
 }
 
+/** La dirección como la usa la app: sin espacios ni barra al final, y con «http://» aunque se haya escrito sin él. */
+export function cleanApiUrl(text: string): string {
+  const url = text.trim().replace(/\/+$/, "");
+  return !url || /^[a-z]+:\/\//i.test(url) ? url : `http://${url}`;
+}
+
 const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
   token: "",
