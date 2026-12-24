@@ -94,7 +94,7 @@ news_v1:
   anonymize_entities: true      # sustituye los tickers por EMPRESA_A, EMPRESA_B... en el prompt
   publish_margin_hours: 2       # noticias sin hora de llegada: detected_at = publicación + 2 h
   max_age_hours: 72             # events(as_of) solo devuelve noticias detectadas en las últimas 72 h
-  max_tokens: 300               # tope de la respuesta de Haiku (el JSON ocupa ~60)
+  max_tokens: 300               # tope de la respuesta (el JSON ocupa ~60); lo que piensa antes va aparte
   store_path: var/news/news.sqlite   # var/ no se sube al repo
   anthropic_key_env: ANTHROPIC_API_KEY
   finnhub_key_env: FINNHUB_API_KEY

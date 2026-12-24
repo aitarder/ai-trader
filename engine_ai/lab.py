@@ -209,7 +209,10 @@ def explain(client: ClaudeClient, config: LabConfig, record: DecisionRecord) -> 
         "Explica en 3-5 frases, para alguien que empieza, por qué el sistema tomó esta decisión y qué papel tuvo el "
         "control de riesgo. No inventes datos que no estén aquí.\n" + json.dumps(facts, ensure_ascii=False, indent=2)
     )
-    return client.complete(SYSTEM, prompt, max_tokens=2000).text.strip()
+    text = client.complete(SYSTEM, prompt, max_tokens=config.answer_tokens).text.strip()
+    if not text:
+        raise LabUnavailableError("Claude no ha devuelto texto")
+    return text
 
 
 def main(argv: Sequence[str] | None = None, *, client: ClaudeClient | None = None) -> int:

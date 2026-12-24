@@ -53,6 +53,11 @@ def prompt_version(system_prompt: str = SYSTEM_PROMPT, anonymize: bool = True) -
     return hashlib.sha256(f"{system_prompt}|anonymize={anonymize}".encode()).hexdigest()[:12]
 
 
+# Claude cuenta en ``max_tokens`` lo que piensa antes de contestar. Con el tope justo del JSON (300) podía gastarlo todo
+# pensando: la respuesta llegaba vacía o a medias y la noticia se quedaba sin clasificar para siempre.
+THINKING_ROOM = 2000
+
+
 class ClassificationUnavailableError(Exception):
     """Claude no puede responder ahora (sin clave, sin saldo, red): no se guarda nada y se reintenta luego."""
 
@@ -68,7 +73,7 @@ class NewsClassifier(Protocol):
     def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification: ...
 
 
-def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | None:  # pragma: no cover - red real
+def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | None:
     """Cliente real de Anthropic. La clave sale SOLO de ``os.environ[api_key_env]``; sin clave devuelve ``None``."""
     key = os.environ.get(api_key_env)
     if not key:
@@ -85,7 +90,11 @@ def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | No
         def complete(self, *, model_id: str, system: str, user: str, max_tokens: int) -> str:
             try:
                 message = client.messages.create(
-                    model=model_id, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": user}]
+                    model=model_id,
+                    max_tokens=max_tokens + THINKING_ROOM,
+                    system=system,
+                    messages=[{"role": "user", "content": user}],
+                    output_config={"effort": "low"},  # lo aconsejado para clasificar: piensa poco y contesta antes
                 )
             except anthropic.APIError as exc:
                 raise ClassificationUnavailableError(str(exc)) from exc

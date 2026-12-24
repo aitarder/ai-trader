@@ -16,8 +16,11 @@ sigue operando").
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
 import os
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,6 +30,9 @@ from typing import Any, Protocol
 from core.config import load_config
 from core.files import write_text
 from execution.settings import ROOT, read_dotenv
+
+LOCAL_ANSWER_TOKENS = 4000  # respuesta corta de un modelo local
+REQUEST_TIMEOUT_S = 300.0  # de fábrica el SDK espera 10 min por intento: demasiado para quien mira la pantalla
 
 
 class LabUnavailableError(RuntimeError):
@@ -110,6 +116,12 @@ class LabConfig:
     def active_model(self) -> str:
         return self.local_model if self.provider == "local" else self.model
 
+    @property
+    def answer_tokens(self) -> int:
+        """Tope de una respuesta corta (chat, explicaciones). En Claude cuenta también lo que piensa antes de escribir:
+        con 2000 o 4000 podía gastarlo todo pensando y no contestar nada. Solo se paga lo que se usa."""
+        return LOCAL_ANSWER_TOKENS if self.provider == "local" else self.max_tokens
+
     def cost(self, reply: ClaudeReply) -> float:
         if self.provider == "local":
             return 0.0
@@ -117,26 +129,47 @@ class LabConfig:
         return (reply.input_tokens * price_in + reply.output_tokens * price_out) / 1_000_000
 
 
+_SPEND_LOCK = threading.Lock()
+
+
+def _read_months(path: Path) -> dict[str, float]:
+    """Gasto guardado. Un archivo dañado (p. ej. por un apagón) no deja sin Claude a la app: se aparta y se empieza."""
+    try:
+        return {str(k): float(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()}
+    except FileNotFoundError:
+        return {}
+    except (ValueError, TypeError, AttributeError):
+        with contextlib.suppress(OSError):
+            path.replace(path.with_name(path.name + ".danado"))
+        return {}
+
+
 @dataclass(slots=True)
 class SpendLedger:
-    """Gasto por mes (``AAAA-MM`` → dólares) en un JSON."""
+    """Gasto por mes (``AAAA-MM`` → dólares) en un JSON que comparten todas las preguntas a Claude."""
 
     path: Path
     months: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> SpendLedger:
-        if not path.exists():
-            return cls(path)
-        return cls(path, {str(k): float(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()})
+        return cls(path, _read_months(path))
 
     def spent(self, now: datetime) -> float:
         return self.months.get(f"{now:%Y-%m}", 0.0)
 
+    def reload(self) -> None:
+        with _SPEND_LOCK:
+            self.months = _read_months(self.path)
+
     def add(self, now: datetime, usd: float) -> None:
+        """Suma sobre lo que hay ahora en el disco: entre la pregunta y la respuesta (hasta minutos) otra ha podido
+        apuntar su gasto, y escribir encima lo que se leyó al empezar lo borraba."""
         key = f"{now:%Y-%m}"
-        self.months[key] = self.months.get(key, 0.0) + usd
-        write_text(self.path, json.dumps(self.months, indent=2))
+        with _SPEND_LOCK:
+            self.months = _read_months(self.path)
+            self.months[key] = self.months.get(key, 0.0) + usd
+            write_text(self.path, json.dumps(self.months, indent=2))
 
 
 class BudgetedClient:
@@ -146,6 +179,7 @@ class BudgetedClient:
         self._inner, self._config, self._ledger, self._now = inner, config, ledger, now
 
     def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:
+        self._ledger.reload()
         if self._ledger.spent(self._now) >= self._config.monthly_budget_usd:
             raise LabUnavailableError(
                 f"presupuesto del mes agotado ({self._ledger.spent(self._now):.2f} $ de "
@@ -157,8 +191,8 @@ class BudgetedClient:
 
 
 class AnthropicClient:
-    """``ClaudeClient`` con el SDK oficial. Con negativa de seguridad (``stop_reason == "refusal"``) lanza
-    ``LabUnavailableError``; los reintentos los hace el SDK."""
+    """``ClaudeClient`` con el SDK oficial. Con negativa de seguridad (``stop_reason == "refusal"``), sin credenciales o
+    sin sitio para contestar lanza ``LabUnavailableError``; los reintentos los hace el SDK."""
 
     def __init__(self, config: LabConfig, root: Path = ROOT) -> None:
         try:
@@ -166,10 +200,11 @@ class AnthropicClient:
         except ImportError as exc:  # pragma: no cover - depende del entorno
             raise LabUnavailableError('falta el SDK de Claude: pip install -e ".[ai]"') from exc
         key = os.environ.get("ANTHROPIC_API_KEY") or read_dotenv(root / ".env").get("ANTHROPIC_API_KEY")
-        self._client: Any = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+        options = {"api_key": key} if key else {}
+        self._client: Any = anthropic.Anthropic(timeout=REQUEST_TIMEOUT_S, **options)
         self._config = config
 
-    def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:  # pragma: no cover - red
+    def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:
         import anthropic  # type: ignore[import-not-found,unused-ignore]
 
         try:
@@ -182,11 +217,15 @@ class AnthropicClient:
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             )
-        except anthropic.APIError as exc:
+        except anthropic.AnthropicError as exc:
             raise LabUnavailableError(f"error de la API de Claude: {exc}") from exc
+        except TypeError as exc:  # así avisa el SDK de que no hay ninguna credencial
+            raise LabUnavailableError(f"falta ANTHROPIC_API_KEY en el .env ({exc})") from exc
         if response.stop_reason == "refusal":
             raise LabUnavailableError("Claude rechazó la petición")
         text = "".join(block.text for block in response.content if block.type == "text")
+        if response.stop_reason == "max_tokens" and text.strip():
+            text += "\n\n(Respuesta cortada: ha llegado al máximo de longitud.)"
         return ClaudeReply(text, response.model, response.usage.input_tokens, response.usage.output_tokens)
 
 
@@ -205,7 +244,6 @@ class LocalClient:
         return self._config.local_url.rstrip("/") + path
 
     def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:
-        import urllib.error
         import urllib.request
 
         body = {
@@ -223,7 +261,7 @@ class LocalClient:
         try:
             with urllib.request.urlopen(request, timeout=self._timeout) as response:  # noqa: S310 - URL de la config
                 data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError y TimeoutError son OSError
             raise LabUnavailableError(f"el modelo local no responde en {self._config.local_url}: {exc}") from exc
         try:
             text = str(data["choices"][0]["message"]["content"] or "")
@@ -244,7 +282,7 @@ class LocalClient:
         try:
             with urllib.request.urlopen(self._url("/models"), timeout=2) as response:  # noqa: S310
                 return bool(200 <= response.status < 300)
-        except OSError:
+        except (OSError, ValueError, http.client.HTTPException):  # ValueError: dirección mal escrita
             return False
 
 
