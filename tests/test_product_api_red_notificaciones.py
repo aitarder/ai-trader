@@ -333,6 +333,13 @@ def test_un_fallo_que_se_repite_en_cada_paso_avisa_una_vez_por_hora(tmp_path: Pa
         note("kill-switch: sin precio válido para cerrar", symbol)
     n.run_once()
     assert sent[-2:] == [f"{symbol}: kill-switch: sin precio válido para cerrar" for symbol in ("AAPL", "MSFT")]
+    sent.clear()
+    lost, back = "no se pudo poner el stop de AAPL en IBKR", "se acabó el fallo: AAPL vuelve a tener su stop en IBKR"
+    for text in (lost, back, lost):
+        now[0] += timedelta(minutes=5)
+        note(text)
+        n.run_once()
+    assert sent == [lost, back, lost]  # perderlo otra vez es un aviso igual, pero nuevo
 
 
 def test_si_ntfy_responde_429_espera_sin_insistir(tmp_path: Path) -> None:

@@ -68,10 +68,16 @@ RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o r
 BLOCK_SUMMARY_MINUTES = 60.0
 BLOCK_KEY = "block:"
 BLOCK_TITLE = "Bloqueada por riesgo: "
-# El mismo aviso del motor, como mucho uno cada tanto: con el Gateway caído, el mismo «error en el paso» salía en cada
-# intento (uno cada 5 min, o cada 30 s si fallaban los precios en directo) y gastaba el cupo de ntfy.
+# Notas que el motor repite en cada intento mientras dura el fallo: la misma, como mucho una vez cada tanto. Con el
+# Gateway caído salía una cada 5 min (cada 30 s si fallaba el análisis en directo) y gastaban el cupo de ntfy. Las demás
+# salen siempre: si un stop se pierde, vuelve y se pierde otra vez, el segundo aviso es igual al primero y hace falta.
+REPEATED_NOTES = (
+    "error en el paso: ",
+    "análisis en directo: error ",
+    "datos: no se pudo actualizar ",
+    "kill-switch: sin precio válido ",
+)
 REPEAT_MINUTES = 60.0
-NOTE_KEY = "note:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,9 +185,8 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
             elif text.startswith(QUIET_NOTES):
                 continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
             elif _ERROR_RE.search(text):
-                if symbol and symbol not in text:
-                    text = f"{symbol}: {text}"
-                out.append(Message(f"{NOTE_KEY}{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
+                body = text if not symbol or symbol in text else f"{symbol}: {text}"
+                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", body[:400], "high", "warning", at))
     return out
 
 
@@ -280,6 +285,10 @@ def _in_window(message: Message, horizon: datetime | None) -> bool:
     return horizon is None or moment is None or moment >= horizon
 
 
+def _repeated(message: Message) -> bool:
+    return message.key.removeprefix(f"note:{message.at}:").startswith(REPEATED_NOTES)
+
+
 def _rejected_for_good(exc: Exception) -> bool:
     """ntfy rechaza ese aviso en concreto (4xx que no es 429): reintentarlo no sirve y atascaría a los demás."""
     return isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429
@@ -370,7 +379,7 @@ class Notifier:
         # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
         self._blocks: list[Message] = []
         self._blocks_sent_at: datetime | None = None
-        self._told: dict[str, datetime] = {}  # texto de cada aviso del motor → cuándo salió por última vez
+        self._told: dict[str, datetime] = {}  # texto de cada nota que se repite → cuándo salió por última vez
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -430,12 +439,12 @@ class Notifier:
             self._save({m.key for m in every if _in_window(m, horizon)})
 
     def _without_repeats(self, messages: Iterable[Message], now: datetime) -> list[Message]:
-        """Quita los avisos del motor iguales a otro de esta vuelta o de los últimos :data:`REPEAT_MINUTES`."""
+        """Quita las :data:`REPEATED_NOTES` iguales a otra de esta vuelta o de los últimos :data:`REPEAT_MINUTES`."""
         self._told = {text: at for text, at in self._told.items() if now - at < timedelta(minutes=REPEAT_MINUTES)}
         told = set(self._told)
         out = []
         for m in messages:
-            if m.key.startswith(NOTE_KEY):
+            if _repeated(m):
                 if m.body in told:
                     continue
                 told.add(m.body)
@@ -443,7 +452,7 @@ class Notifier:
         return out
 
     def _remember(self, messages: Iterable[Message], now: datetime) -> None:
-        self._told.update({m.body: now for m in messages if m.key.startswith(NOTE_KEY)})
+        self._told.update({m.body: now for m in messages if _repeated(m)})
 
     def _refresh_config(self) -> None:
         if self.config_source is None:
