@@ -113,6 +113,44 @@ def test_quitar_miembro(tmp_path: Path) -> None:
     assert nf.value.status == 404
 
 
+def test_un_archivo_ilegible_no_abre_la_puerta_ni_se_pisa(tmp_path: Path) -> None:
+    """Se tomaba por «no hay equipo»: entraba cualquiera y el siguiente cambio borraba a los demás usuarios."""
+    s = store(tmp_path)
+    token = s.create_team("Eq", "carlos", T0)["token"]
+    s.create_invite("carlos", T0)
+    damaged = b'{"nombre_equipo": "Eq", "usuarios": [{"nom'
+    s.users_path.write_bytes(damaged)
+    for action in (
+        s.has_team,
+        lambda: equipo.identify_with_store(None, users=(), store=s, api_token=None),
+        lambda: s.identify(token),
+        lambda: s.create_team("Otro", "intruso", T0),
+    ):
+        with pytest.raises(TeamProblemError) as e:
+            action()
+        assert e.value.status == 503 and "usuarios.json" in e.value.detail
+    assert s.users_path.read_bytes() == damaged
+    s.invites_path.write_bytes(b"\x00\x00")
+    with pytest.raises(TeamProblemError):
+        s.create_invite("carlos", T0)
+    equipo.TeamService(tmp_path, enabled=False, store=s).log("carlos", "modo")  # apuntar nunca falla
+
+
+def test_un_archivo_ocupado_un_instante_se_vuelve_a_leer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = store(tmp_path)
+    token = s.create_team("Eq", "carlos", T0)["token"]
+    real, fails = Path.read_text, [1]
+
+    def busy(self: Path, encoding: str | None = None) -> str:
+        if fails.pop() if fails else 0:
+            raise PermissionError(13, "Acceso denegado")
+        return real(self, encoding=encoding)
+
+    monkeypatch.setattr("core.files.REPLACE_WAIT_S", 0.0)
+    monkeypatch.setattr(Path, "read_text", busy)
+    assert s.identify(token) == "carlos"
+
+
 # --- rutas -----------------------------------------------------------------------------------------------------
 
 
@@ -135,6 +173,16 @@ def client(tmp: Path, *, team: str | None = None, token: str | None = None):  # 
 
 def bearer(tok: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"}
+
+
+def test_con_el_archivo_danado_la_api_no_deja_entrar_a_nadie(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    token = c.post("/equipo/crear", json={"nombre_equipo": "Eq", "usuario": "carlos"}).json()["token"]
+    (tmp_path / "equipo" / "usuarios.json").write_text("{", encoding="utf-8")
+    for headers in ({}, bearer("lo que sea"), bearer(token)):
+        r = c.get("/estado", headers=headers)
+        assert r.status_code == 503 and "usuarios.json" in r.json()["detail"]
+    assert c.get("/equipo/estado").status_code == 503
 
 
 def test_flujo_completo_por_rutas(tmp_path: Path) -> None:

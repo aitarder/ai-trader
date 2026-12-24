@@ -45,7 +45,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 
-from core.files import write_text
+from core.files import read_text, write_text
 from product_api.velas import frame_label
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
@@ -366,7 +366,7 @@ class Notifier:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.cursor_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(self.cursor_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}

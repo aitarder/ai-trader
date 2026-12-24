@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
-from core.files import write_text
+from core.files import read_text, write_text
 from execution.settings import PAPER_ACCOUNT_PREFIXES, REAL_MONEY_PORTS, read_dotenv
 
 KEYRING_SERVICE = "AI Trader"
@@ -107,7 +107,7 @@ class ConexionesService:
         data = dict(DEFAULTS)
         if self.path.exists():
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = json.loads(read_text(self.path))
                 if isinstance(raw, dict):
                     data.update({k: v for k, v in raw.items() if k in DEFAULTS})
             except (OSError, ValueError):

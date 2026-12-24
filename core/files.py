@@ -5,6 +5,9 @@
 - :func:`replace_file` / :func:`remove_file`: ``os.replace`` y ``unlink`` con reintentos. En Windows fallan con «Acceso
   denegado» si otro proceso (la API leyendo, un antivirus, el indexador) tiene el archivo abierto en ese instante: el
   22-12 pasó de 17:35 a 17:50 y la app se quedó ~9 min sin foto nueva.
+- :func:`read_text`: leer con esos mismos reintentos (quien lee suele tomar «no se puede» por «no hay nada guardado»).
+- :func:`append_lines`: añadir a un JSON Lines y llevarlo al disco, sin pegarse a una última línea que un corte dejó a
+  medias (pegada a ella, la nueva tampoco se podría leer: podía ser una orden de la app).
 - :func:`read_lines`: líneas de un JSON Lines cortando solo por el salto de línea. ``str.splitlines`` corta también por
   U+2028, U+2029 o U+0085, que ``json.dumps(..., ensure_ascii=False)`` deja tal cual dentro de un texto (un titular, un
   mensaje de error): partía la línea en dos y dejaba el archivo ilegible.
@@ -17,22 +20,20 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 REPLACE_RETRIES = 5
 REPLACE_WAIT_S = 0.2  # espera antes del reintento n: n veces esto (2 s en total, como mucho)
 
 
-def _retrying(action: Callable[[], None], sleep: Callable[[float], None]) -> None:
-    for attempt in range(1, REPLACE_RETRIES + 1):
+def _retrying[T](action: Callable[[], T], sleep: Callable[[float], None]) -> T:
+    for attempt in range(1, REPLACE_RETRIES):
         try:
-            action()
-            return
+            return action()
         except PermissionError:
-            if attempt == REPLACE_RETRIES:
-                raise
             sleep(REPLACE_WAIT_S * attempt)
+    return action()
 
 
 def replace_file(src: Path, dst: Path, *, sleep: Callable[[float], None] = time.sleep) -> None:
@@ -81,6 +82,30 @@ def write_bytes(path: Path, data: bytes, *, sleep: Callable[[float], None] = tim
 def write_text(path: Path, text: str, *, sleep: Callable[[float], None] = time.sleep) -> None:
     """Como :func:`write_bytes`, con texto en UTF-8 y saltos de línea ``\\n``."""
     write_bytes(path, text.encode("utf-8"), sleep=sleep)
+
+
+def read_text(path: Path, *, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Texto UTF-8 de ``path``, con reintentos si Windows no deja abrirlo mientras otro programa lo reemplaza."""
+    return _retrying(lambda: path.read_text(encoding="utf-8"), sleep)
+
+
+def append_lines(path: Path, lines: Iterable[str], *, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Añade ``lines`` (sin su salto) al final de ``path`` y las lleva al disco. Crea el archivo y su carpeta si faltan.
+
+    Si la última línea se quedó sin su salto (corte de luz mientras se escribía), se pone antes.
+    """
+    data = "".join(f"{line}\n" for line in lines).encode("utf-8")
+    if not data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _retrying(lambda: path.open("ab+"), sleep) as fh:
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def read_lines(path: Path) -> list[str]:

@@ -12,6 +12,7 @@ La lógica está aquí y se prueba sin FastAPI; las rutas (``/equipo/...``) est�
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -25,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.files import read_lines, write_text
+from core.files import append_lines, read_lines, read_text, write_text
 
 PRESENCE_SECONDS = 90
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -226,9 +227,7 @@ class TeamService:
 
     def _append(self, path: Path, row: Mapping[str, Any]) -> None:
         with self._lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+            append_lines(path, [json.dumps(dict(row), ensure_ascii=False)])
 
     # presencia
 
@@ -257,8 +256,6 @@ class TeamService:
 
     def log(self, user: str, action: str, detail: Mapping[str, Any] | None = None, now: datetime | None = None) -> None:
         """Apunta quién hizo qué. Nunca falla: si no se puede escribir, la acción original sigue adelante."""
-        if not self.enabled:
-            return
         row = {
             "id": uuid.uuid4().hex[:12],
             "at": (now or _now()).isoformat(),
@@ -266,10 +263,9 @@ class TeamService:
             "accion": action,
             "detalle": dict(detail or {}),
         }
-        try:
-            self._append(self.activity_path, row)
-        except OSError:
-            return
+        with contextlib.suppress(OSError, TeamProblemError):
+            if self.enabled:
+                self._append(self.activity_path, row)
 
     def activity(
         self, *, user: str | None = None, action: str | None = None, since: str | None = None, limit: int = 100
@@ -412,11 +408,24 @@ def normalize_code(code: str) -> str:
 
 
 def _read_json(path: Path) -> dict[str, Any]:
+    """Lo guardado, o ``{}`` si el archivo todavía no existe.
+
+    Si existe y no se puede leer, 503. Antes se tomaba por vacío: la API dejaba entrar a cualquiera sin token y el
+    siguiente cambio guardaba el archivo sin los demás usuarios.
+    """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(read_text(path))
+        if not isinstance(data, dict):
+            raise ValueError("no es un objeto JSON")
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise TeamProblemError(
+            503,
+            f"no se puede leer equipo/{path.name} (dañado u ocupado por otro programa), así que no se puede comprobar "
+            "quién entra. Si sigue igual, quítalo de la carpeta de datos y crea el equipo otra vez.",
+        ) from exc
+    return data
 
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:

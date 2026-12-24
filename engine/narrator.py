@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
-from core.files import write_text
+from core.files import append_lines, write_text
 
 NOTICES_NAME = "avisos.jsonl"
 CURSOR_NAME = "avisos_estado.json"
@@ -131,12 +131,7 @@ def append_notices(lines: Iterable[str], at: datetime, path: Path | None = None,
     """Añade avisos sueltos (p. ej. de la validación) a ``avisos.jsonl``."""
     target = path or notices_path()
     rows = [{"at": at.isoformat(), "symbol": symbol, "kind": "aviso", "text": t} for t in lines]
-    if not rows:
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    append_lines(target, (json.dumps(row, ensure_ascii=False) for row in rows))
 
 
 def notices_path() -> Path:
@@ -160,11 +155,7 @@ def sync_notices(journal_path: Path, folder: Path | None = None) -> list[str]:
             continue
         texts.append(text)
         rows.append({"at": entry.get("at"), "symbol": _symbol(entry), "kind": entry.get("type"), "text": text})
-    if rows:
-        folder.mkdir(parents=True, exist_ok=True)
-        with (folder / NOTICES_NAME).open("a", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    append_lines(folder / NOTICES_NAME, (json.dumps(row, ensure_ascii=False) for row in rows))
     write_text(cursor_path, json.dumps({"journal": str(journal_path), "line": line}))
     return texts
 

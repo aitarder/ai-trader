@@ -37,7 +37,7 @@ from typing import Any
 import yaml
 
 from core.config import _reject_non_finite, load_config
-from core.files import read_lines, write_text
+from core.files import append_lines, read_lines, read_text, write_text
 
 KEEP_BACKUPS = 20
 AVISO_CATEGORIAS: dict[str, str] = {
@@ -731,9 +731,7 @@ class ConfigBotService:
     def _audit(self, usuario: str, accion: str, detalle: Mapping[str, Any]) -> None:
         row = {"at": self._now().isoformat(), "usuario": usuario, "accion": accion, "detalle": dict(detalle)}
         try:
-            self.home.mkdir(parents=True, exist_ok=True)
-            with self.audit_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            append_lines(self.audit_path, [json.dumps(row, ensure_ascii=False)])
         except OSError:
             return
 
@@ -856,7 +854,7 @@ class ConfigBotService:
     def avisos_prefs(self) -> dict[str, bool]:
         prefs = {k: True for k in AVISO_CATEGORIAS}
         try:
-            raw = json.loads(self.avisos_path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text(self.avisos_path))
         except (OSError, ValueError):
             return prefs
         if isinstance(raw, dict):

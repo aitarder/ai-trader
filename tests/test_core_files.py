@@ -11,7 +11,16 @@ from pathlib import Path
 import pytest
 
 from core import files
-from core.files import publish, read_lines, remove_file, temporary_for, write_bytes, write_text
+from core.files import (
+    append_lines,
+    publish,
+    read_lines,
+    read_text,
+    remove_file,
+    temporary_for,
+    write_bytes,
+    write_text,
+)
 
 
 def denied(*_args: object, **_kw: object) -> None:
@@ -158,3 +167,49 @@ def test_read_lines_survives_a_character_cut_in_half(tmp_path: Path) -> None:
     path = tmp_path / "a.jsonl"
     path.write_bytes('{"a": 1}\n{"b": "ñ'.encode()[:-1])
     assert read_lines(path) == ['{"a": 1}', '{"b": "\ufffd']
+
+
+def test_read_retries_while_another_program_replaces_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Quien lee suele tomar el fallo por «no hay nada guardado»: ajustes de fábrica, API sin usuarios..."""
+    target = tmp_path / "usuarios.json"
+    write_text(target, "sebas")
+    real = Path.read_text
+    waits: list[float] = []
+
+    def busy(self: Path, encoding: str | None = None) -> str:
+        if len(waits) < 2:
+            denied()
+        return real(self, encoding=encoding)
+
+    monkeypatch.setattr(Path, "read_text", busy)
+    assert read_text(target, sleep=waits.append) == "sebas" and waits == [0.2, 0.4]
+    with pytest.raises(FileNotFoundError):  # que no exista es una respuesta, no un fallo pasajero
+        read_text(tmp_path / "otro.json", sleep=waits.append)
+    assert len(waits) == 2
+
+
+def test_append_after_a_cut_line_does_not_lose_the_new_one(tmp_path: Path) -> None:
+    path = tmp_path / "carpeta" / "ordenes.jsonl"
+    append_lines(path, ["uno", "dos"])
+    with path.open("ab") as fh:
+        fh.write(b'{"kind": "kill_sw')  # se fue la luz escribiendo
+    append_lines(path, ["tres"])
+    append_lines(path, ["cuatro"])
+    append_lines(path, [])
+    assert read_lines(path) == ["uno", "dos", '{"kind": "kill_sw', "tres", "cuatro"]
+
+
+def test_append_retries_if_the_file_is_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """El motor renombra el buzón de órdenes para recogerlas: en ese instante Windows no deja abrirlo."""
+    path = tmp_path / "ordenes.jsonl"
+    real = Path.open
+    waits: list[float] = []
+
+    def busy(self: Path, mode: str = "r") -> object:
+        if not waits:
+            denied()
+        return real(self, mode)
+
+    monkeypatch.setattr(Path, "open", busy)
+    append_lines(path, ["parar todo"], sleep=waits.append)
+    assert path.read_bytes() == b"parar todo\n" and waits == [0.2]

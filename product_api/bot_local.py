@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core.files import write_text
+from core.files import read_text, write_text
 from execution.settings import REAL_MONEY_PORTS
 
 EXIT_CONFIG = 2  # configuración: hace falta una persona
@@ -649,7 +649,7 @@ class BotLocalConfig:
     def load(cls, home: Path) -> BotLocalConfig:
         cfg = cls(home)
         try:
-            raw = json.loads(cfg.path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text(cfg.path))
         except (OSError, ValueError):
             return cfg
         if isinstance(raw, dict):

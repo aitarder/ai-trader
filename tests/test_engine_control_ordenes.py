@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import engine.live as live
-from engine.control import CommandInbox, apply_commands, take_commands
+from engine.control import CommandInbox, apply_commands, read_status, take_commands
 from engine.runner import Engine, EngineConfig
 from tests.helpers_engine import FakeCosts, make_bars, stock
 from tests.test_engine_live import CLOSES, FakeSource, day, live_config, session
@@ -69,6 +69,26 @@ def test_broken_lines_are_ignored_and_the_rest_is_applied(tmp_path: Path) -> Non
     engine = small_engine()
     assert take_commands(inbox, engine, avail(4)) == ["kill-switch activado"]
     assert not inbox.pending()
+
+
+def test_an_order_after_a_cut_one_is_not_lost(tmp_path: Path) -> None:
+    """Se fue la luz mientras la app escribía una orden: la siguiente se pegaba a sus restos y no se aplicaba."""
+    inbox = CommandInbox(tmp_path / "commands.jsonl")
+    inbox.path.write_text('{"kind": "kill_switch_on", "at": "2026-', encoding="utf-8")
+    inbox.send("kill_switch_on", {"reason": "botón"})
+    engine = small_engine()
+    assert take_commands(inbox, engine, avail(4)) == ["kill-switch activado"] and engine.kill_switch.active
+
+
+def test_a_damaged_status_is_like_none_yet(tmp_path: Path) -> None:
+    """La app daba error 500 en Inicio, Posiciones y Mercado hasta el siguiente paso del motor."""
+    path = tmp_path / "status.json"
+    assert read_status(path) is None
+    for damaged in ("", "\x00\x00\x00", '{"equity": 97'):
+        path.write_text(damaged, encoding="utf-8")
+        assert read_status(path) is None
+    path.write_text('{"equity": 9730}', encoding="utf-8")
+    assert read_status(path) == {"equity": 9730}
 
 
 def test_leftovers_of_older_versions_are_never_applied(tmp_path: Path) -> None:

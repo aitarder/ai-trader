@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.files import read_lines, write_text
+from core.files import append_lines, read_lines, read_text, write_text
 from core.paths import REPO_DIR
 
 PIN_MIN, PIN_MAX = 4, 12
@@ -82,7 +82,7 @@ def wait_seconds(fails: int) -> int:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -331,9 +331,8 @@ class SecurityService:
             "detalle": dict(detail or {}),
         }
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            with self._lock, self.events_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            with self._lock:
+                append_lines(self.events_path, [json.dumps(row, ensure_ascii=False)])
         except OSError:
             pass
         # «sin manifiesto» es lo normal al programar: queda en el registro de seguridad y en Salud, no en la actividad

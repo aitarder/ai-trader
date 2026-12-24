@@ -66,16 +66,17 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument
-from core.files import write_text
+from core.files import read_text, write_text
 from core.paths import REPO_DIR, project_root
 from data.config import load_data_config
 from engine.control import CommandInbox, read_status
@@ -125,6 +126,8 @@ from validation.metrics import build_trade_book
 
 MODES = ("simulacion", "semiautomatico", "automatico")
 APPLIED_MODES = ("simulacion",)  # lo que el motor sabe hacer hoy
+# La app de escritorio (Tauri) llama desde su propio origen local: macOS, Windows y ``npm run dev``.
+APP_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "http://localhost:1420")
 NOTIFIER_DAYS = 7  # de sobra: los avisos solo cuentan el último día del diario (``notificaciones.WINDOW_HOURS``)
 
 
@@ -358,11 +361,23 @@ def _job_dict(job: BacktestJob) -> dict[str, Any]:
 # --- aplicación -----------------------------------------------------------------------------------------------
 
 
+def from_other_page(origin: str | None, host: str | None) -> bool:
+    """Si la petición la ha lanzado una página web ajena abierta en el navegador (lo dice él, en ``Origin``).
+
+    CORS no la para si va sin cuerpo (``/bot-local/motor/parar``): el navegador la manda igual, solo que no enseña la
+    respuesta. Sin equipo ni token, cualquier web abierta en el ordenador del bot podía parar el motor. La app del
+    móvil sale del propio servidor, así que su página y ``Host`` coinciden.
+    """
+    if not origin or origin in APP_ORIGINS:
+        return False
+    return urlsplit(origin).netloc.lower() != (host or "").lower()
+
+
 def _read_settings(path: Path) -> dict[str, Any]:
     """Ajustes de la app. Sin archivo, o dañado (p. ej. por un apagón), modo simulación: si diera error, la pantalla
     principal no cargaría nunca."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, ValueError):
         data = None
     return data if isinstance(data, dict) else {"modo": "simulacion"}
@@ -599,10 +614,9 @@ def create_app(
     runner = runner or BacktestRunner(settings.runs_dir)
     inbox = CommandInbox(settings.inbox_path)
     app = FastAPI(title="AI Trader · API local", version="1.0")
-    # La app de escritorio (Tauri) llama desde su propio origen local.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["tauri://localhost", "http://tauri.localhost", "http://localhost:1420"],
+        allow_origins=list(APP_ORIGINS),
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -622,7 +636,15 @@ def create_app(
     app.state.seguridad = security
     threading.Thread(target=security.integrity, name="integridad", daemon=True).start()
 
+    @app.exception_handler(equipo.TeamProblemError)
+    def team_problem(_request: Request, exc: equipo.TeamProblemError) -> JSONResponse:
+        return JSONResponse({"detail": exc.detail}, exc.status)  # p. ej. usuarios.json dañado: no entra nadie
+
     def auth(request: Request) -> None:
+        if request.method not in ("GET", "HEAD", "OPTIONS") and from_other_page(
+            request.headers.get("origin"), request.headers.get("host")
+        ):
+            raise HTTPException(403, "esta petición viene de otra página web, no de la app")
         user = equipo.identify_with_store(
             request.headers.get("authorization"), users=settings.team_users, store=team_store, api_token=settings.token
         )

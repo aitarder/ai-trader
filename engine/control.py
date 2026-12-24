@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core.files import read_lines, remove_file, replace_file, write_text
+from core.files import append_lines, read_lines, read_text, remove_file, replace_file, write_text
 from engine.journal import Note
 from engine.runner import Engine, StepResult
 
@@ -77,9 +76,10 @@ def write_status(path: Path, engine: Engine, result: StepResult) -> None:
 
 
 def read_status(path: Path) -> dict[str, Any] | None:
-    if not path.exists():
+    try:
+        data = json.loads(read_text(path))
+    except (FileNotFoundError, ValueError):  # aún no hay foto, o un corte la dañó: el motor escribe otra en cada paso
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else None
 
 
@@ -122,11 +122,7 @@ class CommandInbox:
 
     def send(self, kind: str, args: Mapping[str, Any], at: datetime | None = None) -> Command:
         cmd = Command(kind, at or datetime.now(UTC), dict(args))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"kind": cmd.kind, "at": cmd.at.isoformat(), "args": dict(cmd.args)}) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        append_lines(self.path, [json.dumps({"kind": cmd.kind, "at": cmd.at.isoformat(), "args": dict(cmd.args)})])
         return cmd
 
     def drain(self) -> list[Command]:

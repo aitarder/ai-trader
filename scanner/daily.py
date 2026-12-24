@@ -22,7 +22,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Instrument, LookAheadError
-from core.files import write_text
+from core.files import append_lines, read_text, write_text
 from data.models import DataSourceUnavailableError
 from scanner.model import (
     PICK_HELD,
@@ -342,7 +342,7 @@ class DailyScanner:
     def _load_state(self) -> dict[str, Any] | None:
         path = self._config.state_path
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(path))
         except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or "session" not in data or not isinstance(data.get("picks"), list):
@@ -384,8 +384,6 @@ class DailyScanner:
             write_text(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
             line = {k: v for k, v in state.items() if k != "picks"}
             line["symbols"] = [p.instrument.symbol for p in picks]
-            cfg.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with cfg.log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+            append_lines(cfg.log_path, [json.dumps(line, ensure_ascii=False)])
         except OSError:
             pass  # sin disco no se pierde la lista del día; solo el registro

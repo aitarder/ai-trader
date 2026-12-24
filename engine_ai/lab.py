@@ -25,6 +25,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import DecisionRecord, Fill
+from core.files import append_lines
 from engine_ai.client import (
     BudgetedClient,
     ClaudeClient,
@@ -157,24 +158,18 @@ def review(
     except ValueError as exc:
         raise LabUnavailableError(f"respuesta de Claude no válida: {exc}") from exc
     proposals, rejected = check_proposals(data.get("propuestas"), current)
-    if proposals:
-        config.proposals_path.parent.mkdir(parents=True, exist_ok=True)
-        with config.proposals_path.open("a", encoding="utf-8") as fh:
-            for p in proposals:
-                fh.write(
-                    json.dumps(
-                        {
-                            "created_at": now.isoformat(),
-                            "model": reply.model,
-                            "strategy_id": p.strategy_id,
-                            "params": dict(p.params),
-                            "motivo": p.rationale,
-                            "status": "pendiente_validacion",
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
+    rows = [
+        {
+            "created_at": now.isoformat(),
+            "model": reply.model,
+            "strategy_id": p.strategy_id,
+            "params": dict(p.params),
+            "motivo": p.rationale,
+            "status": "pendiente_validacion",
+        }
+        for p in proposals
+    ]
+    append_lines(config.proposals_path, (json.dumps(row, ensure_ascii=False) for row in rows))
     return ReviewResult(str(data.get("resumen", "")), tuple(proposals), tuple(rejected))
 
 

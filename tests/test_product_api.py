@@ -49,6 +49,25 @@ def test_estado_kill_switch_y_capital_llegan_al_motor(tmp_path: Path) -> None:
     assert c.get("/estado").json()["motor"]["kill_switch"]["active"] is False
 
 
+@pytest.mark.parametrize(
+    ("origin", "status"),
+    [
+        (None, 200),  # la app en otro programa, curl...
+        ("http://tauri.localhost", 200),  # la app de escritorio
+        ("http://testserver", 200),  # la app del móvil, servida por esta misma API
+        ("https://otra-web.example", 403),
+        ("null", 403),  # un archivo HTML abierto en el navegador
+    ],
+)
+def test_otra_pagina_web_no_puede_dar_ordenes(tmp_path: Path, origin: str | None, status: int) -> None:
+    """Sin token, cualquier web abierta en el ordenador del bot podía parar el motor (CORS no frena un POST vacío)."""
+    c = api(tmp_path)
+    headers = {} if origin is None else {"Origin": origin}
+    assert c.post("/kill-switch", json={"motivo": "prueba"}, headers=headers).status_code == status
+    assert c.get("/estado", headers=headers).json()["ordenes_sin_aplicar"] == (1 if status == 200 else 0)
+    assert c.post("/bot-local/motor/desconocida", headers=headers).status_code == (403 if status == 403 else 404)
+
+
 def test_diario_filtrado_y_mas_reciente_primero(tmp_path: Path) -> None:
     j = JsonlJournal(tmp_path / "j.jsonl")
     for i in range(3):
