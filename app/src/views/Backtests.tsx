@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { NoteButton } from "../components/Nota";
+import { NumberInput } from "../components/NumberInput";
 import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { LineChart } from "../components/LineChart";
-import { ago, compactNumber, dateTime, money, num, pct, signedMoney } from "../lib/format";
+import { ago, compactNumber, count, dateTime, money, num, pct, signedMoney } from "../lib/format";
 import type { BacktestJob, BacktestRequest, Curve, SavedRun, Stats } from "../lib/types";
 import { Markdown } from "./Chat";
 import { Comparar } from "./Comparar";
@@ -35,6 +36,8 @@ export function Backtests() {
           actions={current ? <span className={`pill ${STATE[current.estado].tone}`}>{STATE[current.estado].label}</span> : null}>
           {jobs.error && !jobs.data ? (
             <ErrorState error={jobs.error} onRetry={jobs.refresh} />
+          ) : !jobs.data ? (
+            <Empty title="Cargando…" />
           ) : !current ? (
             <Empty icon="backtests" title="Aún no has lanzado ninguno">
               Elige un periodo a la izquierda. El backtest usa el mismo motor que en real, con costes y sin mirar el
@@ -112,6 +115,8 @@ function SavedRuns() {
     >
       {runs.error && !runs.data ? (
         <ErrorState error={runs.error} onRetry={runs.refresh} />
+      ) : !runs.data ? (
+        <Empty title="Cargando…" />
       ) : !list.length ? (
         <Empty icon="backtests" title="No hay backtests guardados">
           Cada backtest que lances (aquí o con «python -m engine.backtest») se guarda en la carpeta runs/ y aparece aquí.
@@ -128,12 +133,12 @@ function SavedRuns() {
               <div className="card tile">
                 <div className="tile-label">Acierto</div>
                 <div className="tile-value">{pct(r.acierto, 1)}</div>
-                <div className="tile-note">{r.operaciones} operaciones cerradas</div>
+                <div className="tile-note">{count(r.operaciones, "operación cerrada", "operaciones cerradas")}</div>
               </div>
               <div className="card tile">
                 <div className="tile-label">Resultado neto</div>
                 <div className="tile-value">{signedMoney(r.resultado_neto)}</div>
-                <div className="tile-note">Tras {money(r.costes_totales)} de costes</div>
+                <div className="tile-note">Tras {money(r.costes)} de costes</div>
               </div>
               <div className="card tile">
                 <div className="tile-label">Sharpe</div>
@@ -142,10 +147,13 @@ function SavedRuns() {
               </div>
             </div>
           ) : null}
+          {stats.error && !stats.data ? <ErrorState error={stats.error} onRetry={stats.refresh} /> : null}
           {pts.length > 1 ? (
             <LineChart points={pts} label="Equity" color="var(--series-1)" formatValue={(v) => money(v)} formatTick={(v) => compactNumber(v)} />
           ) : curve.data ? (
             <Empty title="Este backtest no tiene curva guardada" />
+          ) : curve.error && !stats.error ? (
+            <ErrorState error={curve.error} onRetry={curve.refresh} />
           ) : null}
         </>
       )}
@@ -178,14 +186,16 @@ function Reports() {
     >
       {list.error && !list.data ? (
         <ErrorState error={list.error} onRetry={list.refresh} />
-      ) : !items.length ? (
+      ) : list.data && !items.length ? (
         <Empty icon="table" title="Aún no hay informes">
-          Los genera la validación («python -m tools.validar_todo») en la carpeta reports/.
+          Los genera «Validar desde la app», aquí arriba.
         </Empty>
       ) : report.data ? (
         <div className="report">
           <Markdown text={report.data.texto} />
         </div>
+      ) : report.error ? (
+        <ErrorState error={report.error} onRetry={report.refresh} />
       ) : (
         <Empty title="Cargando…" />
       )}
@@ -198,7 +208,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
   const [desde, setDesde] = useState("2018-01-01");
   const [hasta, setHasta] = useState("");
   const [simbolos, setSimbolos] = useState("");
-  const [capital, setCapital] = useState("");
+  const [capital, setCapital] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -209,7 +219,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
       desde,
       hasta: hasta || null,
       simbolos: simbolos.trim() ? simbolos.split(/[\s,;]+/).filter(Boolean).map((s) => s.toUpperCase()) : null,
-      capital: capital ? Number(capital) : null,
+      capital,
     };
     try {
       const job = await api<BacktestJob>("/backtests", { method: "POST", body });
@@ -247,7 +257,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
         </div>
         <div className="field">
           <label htmlFor="bt-capital">Capital (USD)</label>
-          <input id="bt-capital" type="number" min={1} step="any" className="input" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="El de la configuración" />
+          <NumberInput id="bt-capital" thousands min={1} className="input" value={capital} onChange={setCapital} placeholder="El de la configuración" />
         </div>
         {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5 }}>{error}</div> : null}
         <button type="submit" className="btn primary" disabled={busy || disabled || !desde}>

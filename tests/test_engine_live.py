@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from core.contracts import AssetClass, Instrument
+from core.contracts import AssetClass, Bar, Instrument
+from core.interfaces import BarReader
 from data.config import DataConfig, load_data_config
 from data.models import RawBar
-from data.store import BarStore, MemoryBackend
+from data.store import BarStore, MemoryBackend, ParquetBackend
 from engine.journal import MemoryJournal
 from engine.live import (
     LiveAsset,
@@ -27,6 +28,7 @@ from engine.live import (
     stale_assets,
 )
 from engine.runner import EngineConfig
+from engine.timeframes import subfolder
 from execution.ibkr_client import UnsupportedInstrumentError
 from tests.helpers_engine import random_walk
 from tests.helpers_execution import FakeIbkrClient, make_settings
@@ -221,6 +223,30 @@ def test_fallo_de_datos_se_apunta_y_no_para(tmp_path: Path) -> None:
     assert len(notes) == 1 and "no se pudo actualizar SPY" in notes[0]
 
 
+@pytest.mark.parametrize("spec", ["ibkr:1h", "yahoo:1h"])
+def test_a_source_that_cannot_be_opened_does_not_leave_the_others_without_candles(spec: str) -> None:
+    """Con IBKR cerrado el fallo llega al crear la fuente, antes de descargar nada."""
+    qqq, source = Instrument("QQQ", AssetClass.ETF), FakeSource()
+
+    def build(wanted: str, cfg: DataConfig) -> FakeSource:
+        if wanted == spec:
+            raise ConnectionError("no contesta")
+        return source
+
+    store = BarStore(MemoryBackend())
+    notes = refresh_bars(
+        [LiveAsset(SPY, spec), LiveAsset(qqq, "falsa")],
+        store,
+        load_data_config(),
+        day(5),
+        refresh_days=10,
+        history_start=START,
+        source_factory=build,
+    )
+    assert notes == ["datos: no se pudo actualizar SPY: ConnectionError: no contesta"]
+    assert store.instruments() == [qqq] and store.last_timestamp(qqq) is not None
+
+
 def test_paso_completo_en_paper_actualiza_datos_decide_y_envia_a_ibkr(tmp_path: Path) -> None:
     source = FakeSource()
     s, client, journal, store = session(tmp_path, source)
@@ -302,12 +328,26 @@ def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(
         EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
     )
-    monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: live_config(tmp_path)))
+    config = live_config(tmp_path, store_path=tmp_path)
+    monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: config))
+    learned_from: list[BarReader] = []
+
+    def retrain(path: Path, reader: BarReader, now: datetime) -> None:
+        learned_from.append(reader)
+
+    monkeypatch.setattr(live, "auto_retrain", retrain)
     code = live.main(["--bucle", "--pasos", "3"], clock=lambda: clock_now[0], sleep=sleep, client_factory=object)
     assert code == 0
     assert len(stub.steps) == 3
     assert all(t >= datetime(2024, 3, 4, 14, 30, tzinfo=UTC) for t in stub.steps), "nada antes de la apertura"
     assert all(s <= 5.0 for s in slept)  # espera a trozos para atender al kill-switch de la app
+
+    # Con el mercado cerrado aprende, una vez al día y también de los valores que ya no están en la lista de hoy.
+    gone = Instrument("AAPL", AssetClass.STOCK)
+    closed = datetime(2024, 3, 1, 15, 0, tzinfo=UTC)
+    ParquetBackend(subfolder(tmp_path, "15m")).save(gone, [Bar(gone, closed, closed, 10, 11, 9, 10, 100)])
+    assert len(learned_from) == 1
+    assert len(learned_from[0].latest(gone, as_of=clock_now[0], count=5)) == 1
 
 
 def test_modelo_ml_aprobado_cambia_los_pesos_del_director(tmp_path: Path) -> None:

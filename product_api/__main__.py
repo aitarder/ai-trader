@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from product_api import equipo
+from product_api import equipo, red
 from product_api.app import ApiSettings, create_app
 
 
@@ -47,7 +47,7 @@ def main() -> int:
     app.state.notifier.start()  # S28: avisos al móvil (ntfy) en segundo plano; sin tema no manda nada
     if settings.ntfy.enabled:
         print(f"Avisos al móvil encendidos (ntfy, tema {settings.ntfy.topic[:4]}…)")
-    uvicorn.run(app, host=args.host, port=args.puerto, access_log=not args.silencioso)
+    uvicorn.run(app, host=args.host, port=args.puerto, access_log=not args.silencioso, loop=red.event_loop())
     return 0
 
 

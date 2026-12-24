@@ -3,6 +3,7 @@ import { Icon } from "../components/Icon";
 import { Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource } from "../lib/api";
 import { dateTime, pct } from "../lib/format";
+import { uniqueKeys } from "../lib/keys";
 import type { Holdeo, Justificacion, Justificaciones, VotoSencillo } from "../lib/typesPorQue";
 import "./PorQue.css";
 
@@ -15,6 +16,14 @@ const TIPO: Record<Justificacion["tipo"], { label: string; icon: "up" | "down" |
   compra: { label: "Compra", icon: "up" },
   venta: { label: "Venta", icon: "down" },
   no_entra: { label: "No entró", icon: "x" },
+};
+
+const TITULO: Record<Filtro, string> = {
+  todo: "Lo que ha hecho y lo que no",
+  compra: "Compras",
+  venta: "Ventas",
+  mantener: "",
+  no_entra: "Lo que quiso hacer y no hizo",
 };
 
 export function PorQue() {
@@ -38,6 +47,7 @@ export function PorQue() {
 
   const verHoldeos = filtro === "todo" || filtro === "mantener";
   const verEventos = filtro !== "mantener";
+  const claves = uniqueKeys(d.eventos, (e) => [e.at, e.simbolo, e.tipo, e.accion].join("|"));
 
   return (
     <div className="pq">
@@ -72,12 +82,12 @@ export function PorQue() {
 
       {verEventos ? (
         <section className="pq-block">
-          <h2 className="pq-h">{filtro === "no_entra" ? "Lo que quiso hacer y no hizo" : "Compras y ventas"}</h2>
+          <h2 className="pq-h">{TITULO[filtro]}</h2>
           {d.eventos.length === 0 ? (
             <div className="card"><Empty icon="diario" title="Nada todavía">Cada operación aparecerá aquí con su explicación en cuanto el bot la haga.</Empty></div>
           ) : (
             <ol className="pq-timeline">
-              {d.eventos.map((e, i) => <EventCard key={`${e.at}-${e.simbolo}-${i}`} e={e} />)}
+              {d.eventos.map((e, i) => <EventCard key={claves[i]} e={e} />)}
             </ol>
           )}
           {d.total > d.eventos.length ? (

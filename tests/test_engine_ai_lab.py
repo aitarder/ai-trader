@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from core.contracts import Direction
-from engine_ai.client import BudgetedClient, ClaudeReply, LabConfig, LabUnavailableError, SpendLedger
+from engine_ai.client import AnthropicClient, BudgetedClient, ClaudeReply, LabConfig, LabUnavailableError, SpendLedger
 from engine_ai.lab import check_proposals, explain, main, review
+from product_api.chat import ask, availability
+from tests.helpers_claude import FakeAnthropic
 from tests.test_portfolio_ml_weights import decision, signal, world
 
 NOW = datetime(2026, 12, 7, 18, tzinfo=UTC)
@@ -77,6 +79,61 @@ def test_presupuesto_mensual_corta_las_llamadas(tmp_path: Path) -> None:
     client.complete("s", "p", max_tokens=1000)
     with pytest.raises(LabUnavailableError, match="presupuesto"):
         client.complete("s", "p", max_tokens=1000)
+
+
+def test_dos_preguntas_a_la_vez_suman_las_dos(tmp_path: Path) -> None:
+    """La respuesta tarda: si mientras tanto otra pregunta apunta su gasto, la primera lo borraba al apuntar el suyo."""
+    c = cfg(tmp_path, monthly_budget_usd=0.2)
+
+    class Slow(FakeClaude):
+        def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:
+            SpendLedger.load(c.spend_path).add(NOW, 0.05)  # otra pregunta termina antes
+            return super().complete(system, prompt, max_tokens=max_tokens)
+
+    client = BudgetedClient(Slow("{}"), c, SpendLedger.load(c.spend_path), NOW)
+    client.complete("s", "p", max_tokens=1000)
+    assert SpendLedger.load(c.spend_path).spent(NOW) == pytest.approx(0.05 + 0.08)
+    SpendLedger.load(c.spend_path).add(NOW, 0.1)  # y el tope cuenta lo que gastan las demás
+    with pytest.raises(LabUnavailableError, match="presupuesto"):
+        client.complete("s", "p", max_tokens=1000)
+
+
+def test_archivo_de_gasto_danado_no_deja_sin_claude(tmp_path: Path) -> None:
+    c = cfg(tmp_path)
+    c.spend_path.write_bytes(b"\x00" * 40)  # lo que deja un apagón
+    assert availability(c, tmp_path)["gastado_mes"] == 0.0
+    SpendLedger.load(c.spend_path).add(NOW, 0.5)
+    assert SpendLedger.load(c.spend_path).spent(NOW) == 0.5
+    assert (tmp_path / "spend.json.danado").exists()
+
+
+def test_a_claude_le_queda_sitio_para_contestar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lo que piensa cuenta en ``max_tokens``: con 2000-4000 podía no quedarle nada para el texto."""
+    fake = FakeAnthropic("Porque la tendencia votó a favor.")
+    fake.install(monkeypatch)
+    c = cfg(tmp_path)
+    record = decision(NOW, [signal("trend_v1", Direction.LONG, NOW)])
+    assert explain(AnthropicClient(c, tmp_path), c, record).startswith("Porque")
+    assert ask("¿qué tal?", [], {}, config=c, factory=lambda x: AnthropicClient(x, tmp_path))["respuesta"]
+    assert [call["max_tokens"] for call in fake.calls] == [c.max_tokens] * 2
+    assert fake.options["timeout"] <= 300
+    fake.text, fake.stop_reason = "La operación entró por", "max_tokens"
+    assert "cortada" in AnthropicClient(c, tmp_path).complete("s", "p", max_tokens=10).text
+    fake.text = ""
+    with pytest.raises(LabUnavailableError, match="no ha devuelto texto"):
+        explain(AnthropicClient(c, tmp_path), c, record)
+
+
+def test_sin_credenciales_se_explica_en_vez_de_error_500(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    fake = FakeAnthropic(error=TypeError("Could not resolve authentication method"))  # lo que lanza el SDK real
+    module = fake.install(monkeypatch)
+    client = AnthropicClient(cfg(tmp_path), tmp_path)
+    with pytest.raises(LabUnavailableError, match="ANTHROPIC_API_KEY"):
+        client.complete("s", "p", max_tokens=100)
+    fake.error = module.APIError("sobrecargado")
+    with pytest.raises(LabUnavailableError, match="sobrecargado"):
+        client.complete("s", "p", max_tokens=100)
 
 
 def test_explicar_una_decision(tmp_path: Path) -> None:

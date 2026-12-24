@@ -23,7 +23,6 @@ El kill-switch («parar todo») sigue igual de visible y funciona igual en real.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
+from core.files import write_text
 
 STATE_FILE = "modo_real.json"
 
@@ -134,10 +134,7 @@ class RealMode:
         return data if isinstance(data, dict) else {"confirmations": {}, "switched_off": None, "history": []}
 
     def _save(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        write_text(self.path, json.dumps(data, ensure_ascii=False, indent=2))
 
     def _log(self, data: dict[str, Any], now: datetime, who: str, what: str) -> None:
         history = list(data.get("history") or [])

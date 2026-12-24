@@ -50,12 +50,19 @@ export function Riesgo() {
                   <td className="num">{pct(l.limite, 1)}</td>
                   <td>
                     {share === null ? null : (
-                      <div style={{ height: 6, borderRadius: 3, background: "var(--line, #ddd)" }} aria-label={`${pct(share, 0)} del límite`}>
-                        <div style={{ width: `${share * 100}%`, height: 6, borderRadius: 3, background: share > 0.8 ? "var(--bad-ink, #c33)" : "var(--accent, #36c)" }} />
-                      </div>
+                      <span
+                        className="meter"
+                        role="meter"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(share * 100)}
+                        aria-label={`${pct(share, 0)} del límite`}
+                      >
+                        <span style={{ width: `${share * 100}%`, ...(share > 0.8 ? { background: "var(--bad-ink)" } : {}) }} />
+                      </span>
                     )}
                   </td>
-                  <td className="hint">{l.explicacion}</td>
+                  <td className="wrap">{l.explicacion}</td>
                 </tr>
               );
             })}

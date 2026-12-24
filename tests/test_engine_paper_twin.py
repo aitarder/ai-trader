@@ -95,7 +95,7 @@ def test_compare_warns_when_present_is_worse() -> None:
     assert any("peor de lo esperado" in w for w in warnings)
     assert any("operaciones/semana" in w for w in warnings)
     few = period_stats(_journal([(week, 100, 96)]), week - timedelta(days=1), END)
-    assert "aún no se puede comparar" in compare(few, bt)[0]
+    assert compare(few, bt) == ["solo 1 operación cerrada: aún no se puede comparar"]
     assert compare(few, None) == ["sin backtest de referencia"]
 
 

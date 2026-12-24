@@ -23,6 +23,7 @@ import json
 import re
 import sqlite3
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -118,14 +119,18 @@ COMPARATIVA: tuple[dict[str, str], ...] = (
 
 _ANALYST = re.compile(
     r"\b(upgrade[sd]?|downgrade[sd]?|initiat(es|ed|ing)|reiterat(es|ed)|price target|target (raised|cut|lowered)|"
-    r"\bpt\b|outperform|underperform|overweight|underweight|coverage|rating)\b",
+    # «PT» es precio objetivo («PT raised to $200»), pero también la hora del Pacífico («2:00 p.m. PT»)
+    r"pt (raised|cut|lowered|to \$?\d+)|(raise[sd]?|cuts?|lower(s|ed)?) pt|"
+    r"outperform|underperform|overweight|underweight|coverage|rating)\b",
     re.IGNORECASE,
 )
 _ANALYST_UP = re.compile(
-    r"\b(upgrade[sd]?|raise[sd]? (price )?target|target raised|to (buy|outperform|overweight))\b", re.IGNORECASE
+    r"\b(upgrade[sd]?|raise[sd]? (price target|target|pt)|(target|pt) raised|to (buy|outperform|overweight))\b",
+    re.IGNORECASE,
 )
 _ANALYST_DOWN = re.compile(
-    r"\b(downgrade[sd]?|(cut|lower)s? (price )?target|target (cut|lowered)|to (sell|underperform|underweight))\b",
+    r"\b(downgrade[sd]?|(cuts?|lower(s|ed)?) (price target|target|pt)|(target|pt) (cut|lowered)|"
+    r"to (sell|underperform|underweight))\b",
     re.IGNORECASE,
 )
 _CATEGORY_TO_TIPO = {
@@ -218,7 +223,11 @@ def classify(n: Noticia) -> Noticia:
 
 
 def _key(titular: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", titular.lower()).strip()[:90]
+    return re.sub(r"[\W_]+", " ", titular.lower()).strip()[:90]
+
+
+# El mismo titular con más horas de diferencia es otra noticia: hay secciones que se titulan igual cada día.
+SAME_STORY = timedelta(hours=20)
 
 
 def merge(groups: Iterable[Iterable[Noticia]]) -> list[Noticia]:
@@ -228,7 +237,11 @@ def merge(groups: Iterable[Iterable[Noticia]]) -> list[Noticia]:
     alias: dict[str, str] = {}
     for group in groups:
         for n in group:
-            k = alias.get(n.id) or alias.get(_key(n.titular))
+            k = alias.get(n.id)
+            if k is None:
+                k = alias.get(_key(n.titular))
+                if k is not None and abs(out[k].hora - n.hora) > SAME_STORY:
+                    k = None
             if k is None:
                 k = n.id
                 out[k] = n
@@ -245,7 +258,7 @@ def merge(groups: Iterable[Iterable[Noticia]]) -> list[Noticia]:
                     sentimiento_ibkr=old.sentimiento_ibkr if old.sentimiento_ibkr is not None else n.sentimiento_ibkr,
                 )
             alias[n.id] = k
-            alias[_key(n.titular)] = k
+            alias[_key(n.titular) or n.id] = k
     return sorted((classify(n) for n in out.values()), key=lambda n: (n.hora, n.id), reverse=True)
 
 
@@ -320,6 +333,14 @@ def _http_get(url: str, headers: Mapping[str, str]) -> str:  # pragma: no cover 
         return str(response.read(3_000_000).decode("utf-8", errors="replace"))
 
 
+def _reason(exc: Exception) -> str:
+    """Por qué no ha contestado una fuente, en palabras: «URLError» no le dice nada a nadie."""
+    if isinstance(exc, urllib.error.HTTPError):
+        known = {401: "la clave no vale", 403: "no da permiso", 429: "demasiadas peticiones seguidas"}
+        return known.get(exc.code, f"su servidor da error {exc.code}")
+    return "sin conexión" if isinstance(exc, OSError) else "su respuesta no se entiende"
+
+
 def _safe_xml(text: str) -> ElementTree.Element:
     """XML de una fuente externa: sin DOCTYPE ni entidades (evita las «bombas» de entidades)."""
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
@@ -341,8 +362,8 @@ def finnhub_market(http: HttpGet, key: str) -> list[Noticia]:
             titular=str(r["headline"]),
             hora=datetime.fromtimestamp(int(r["datetime"]), UTC),
             fuentes=(f"Finnhub · {r.get('source') or 'mercado'}",),
-            resumen=str(r.get("summary", ""))[:600],
-            url=_https(str(r.get("url", ""))),
+            resumen=str(r.get("summary") or "")[:600],
+            url=_https(str(r.get("url") or "")),
         )
         for r in rows
         if r.get("headline") and "id" in r and "datetime" in r
@@ -359,8 +380,8 @@ def finnhub_company(http: HttpGet, key: str, symbol: str, today: date) -> list[N
             hora=datetime.fromtimestamp(int(r["datetime"]), UTC),
             fuentes=(f"Finnhub · {r.get('source') or symbol}",),
             simbolos=(symbol,),
-            resumen=str(r.get("summary", ""))[:600],
-            url=_https(str(r.get("url", ""))),
+            resumen=str(r.get("summary") or "")[:600],
+            url=_https(str(r.get("url") or "")),
         )
         for r in rows[:30]
         if r.get("headline") and "id" in r and "datetime" in r
@@ -530,7 +551,8 @@ class NoticiasService:
         self._background = background
         self._max = max_symbols
         self._cache = _Cache()
-        self._extra: dict[str, datetime] = {}
+        self._last: dict[str, Any] = {}  # lo último que respondió cada fuente (la usa solo ``refresh``)
+        self._extra: dict[str, datetime] = {}  # valores buscados, el último buscado al final
         self._lock = threading.Lock()
         self._running = False
         self._fuentes: dict[str, _Fuente] = {
@@ -551,7 +573,7 @@ class NoticiasService:
             for s, t in list(self._extra.items()):
                 if now - t > timedelta(hours=2):
                     del self._extra[s]
-            extra = tuple(self._extra)
+            extra = tuple(reversed(self._extra))  # el último buscado, el primero: el tope no lo deja fuera
         held = tuple(s for s in self._cartera() if _SAFE_SYMBOL.match(s))
         return tuple(dict.fromkeys((*extra, *held)))[: self._max]
 
@@ -560,12 +582,23 @@ class NoticiasService:
         f.estado, f.detalle, f.noticias, f.hora = estado, detalle, n, self._clock()
 
     def refresh(self) -> None:
-        """Pide todo a la red (bloquea). Cada fuente que falla se marca y no para a las demás."""
+        """Pide todo a la red (bloquea). La fuente que falla se marca, se queda con lo último que dio y no para a las
+        demás."""
         now = self._clock()
         symbols = self._symbols()
         groups: list[list[Noticia]] = []
         consenso: list[dict[str, Any]] = []
         resultados: list[dict[str, Any]] = []
+        last: dict[str, Any] = {}
+
+        def ask(slot: str, label: str, call: Callable[[], Any], errors: list[str]) -> Any:
+            try:
+                last[slot] = call()
+            except Exception as exc:  # noqa: BLE001 - una fuente caída no tapa a las demás
+                errors.append(f"{label}: {_reason(exc)}")
+                if slot in self._last:
+                    last[slot] = self._last[slot]
+            return last.get(slot)
 
         key = self._key()
         if not key:
@@ -576,22 +609,15 @@ class NoticiasService:
             calls: list[tuple[str, Callable[[], Any]]] = [("mercado", lambda: finnhub_market(self._http, key))]
             calls += [(s, partial(finnhub_company, self._http, key, s, now.date())) for s in symbols]
             for name, call in calls:
-                try:
-                    got += call()
-                except Exception as exc:  # noqa: BLE001 - una fuente caída no tapa a las demás
-                    errors.append(f"{name}: {type(exc).__name__}")
+                got += ask(f"finnhub:{name}", name, call, errors) or []
             for s in symbols:
-                try:
-                    c = finnhub_consensus(self._http, key, s)
-                    if c:
-                        consenso.append(c)
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"consenso {s}: {type(exc).__name__}")
+                c = ask(f"consenso:{s}", f"consenso {s}", partial(finnhub_consensus, self._http, key, s), errors)
+                if c:
+                    consenso.append(c)
             if symbols:
-                try:
-                    resultados = finnhub_earnings(self._http, key, symbols, now.date())
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"resultados: {type(exc).__name__}")
+                earnings = partial(finnhub_earnings, self._http, key, symbols, now.date())
+                found = ask("resultados", "resultados", earnings, errors) or []
+                resultados = [r for r in found if r["simbolo"] in symbols and r["fecha"] >= now.date().isoformat()]
             groups.append(got)
             ok = len(errors) < len(calls) + len(symbols) + (1 if symbols else 0)
             self._mark("finnhub", "activa" if ok else "error", "; ".join(errors[:3]), len(got))
@@ -602,13 +628,11 @@ class NoticiasService:
                 continue
             got, errors = [], []
             for s in symbols:
-                try:
-                    got += fetch(self._http, s)
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"{s}: {type(exc).__name__}")
+                got += ask(f"{fid}:{s}", s, partial(fetch, self._http, s), errors) or []
             groups.append(got)
             self._mark(fid, "error" if len(errors) == len(symbols) else "activa", "; ".join(errors[:3]), len(got))
 
+        self._last = last
         with self._lock:
             self._cache = _Cache(merge(groups), consenso, resultados, symbols, now)
 
@@ -651,7 +675,9 @@ class NoticiasService:
             if not _SAFE_SYMBOL.match(simbolo):
                 raise ValueError("símbolo no válido")
             with self._lock:
-                force = simbolo not in self._extra and simbolo not in self._cache.simbolos
+                # Mientras no haya entrado en una pasada, se pide otra (si había una en marcha, salió sin él).
+                force = simbolo not in self._cache.simbolos
+                self._extra.pop(simbolo, None)
                 self._extra[simbolo] = self._clock()
         if tipo is not None and tipo not in TIPOS:
             raise ValueError(f"tipo debe ser uno de {', '.join(TIPOS)}")
@@ -659,34 +685,22 @@ class NoticiasService:
         now = self._clock()
         since = now - timedelta(hours=max(1, min(horas, 24 * 14)))
 
-        path = self._store_path()
-        motor: list[Noticia] = []
-        try:
-            motor = read_store(path, since=since) if path is not None else []
-            if path is None or not path.exists():
-                self._mark("motor", "sin_datos", "El motor aún no ha grabado noticias (se activan con ibkr_news).")
-            else:
-                self._mark(
-                    "motor", "activa" if motor else "sin_datos", "" if motor else "Sin noticias recientes.", len(motor)
-                )
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            self._mark("motor", "error", f"{type(exc).__name__}: {exc}")
-
+        motor = self._del_motor(since)
         with self._lock:
             cache = self._cache
         cartera = tuple(self._cartera())
-        todas = [n for n in merge([motor, cache.noticias]) if n.hora >= since]
-        conteo = {t: 0 for t in TIPOS}
-        for n in todas:
-            conteo[n.tipo] += 1
-        rows = [
+        elegidas = [
             n
-            for n in todas
-            if (tipo is None or n.tipo == tipo)
+            for n in merge([motor, cache.noticias])
+            if n.hora >= since
             and (simbolo is None or simbolo in n.simbolos)
             and (not solo_cartera or any(s in cartera for s in n.simbolos))
             and (not importantes or n.importancia >= 0.6)
         ]
+        conteo = {t: 0 for t in TIPOS}  # cuántas saldrían al pulsar cada tipo, con los demás filtros puestos
+        for n in elegidas:
+            conteo[n.tipo] += 1
+        rows = [n for n in elegidas if tipo is None or n.tipo == tipo]
         return {
             "actualizado": None if cache.hora is None else cache.hora.isoformat(),
             "actualizando": actualizando,
@@ -700,10 +714,22 @@ class NoticiasService:
             "comparativa": list(COMPARATIVA),
         }
 
-    def buscar(self, noticia_id: str, *, horas: int = 24 * 14) -> Noticia | None:
-        since = self._clock() - timedelta(hours=horas)
+    def _del_motor(self, since: datetime) -> list[Noticia]:
+        """Lo grabado por el motor. Si el almacén no se puede leer (ocupado, dañado) se marca y sigue sin él."""
         path = self._store_path()
-        motor = read_store(path, since=since) if path is not None else []
+        try:
+            if path is None or not path.exists():
+                self._mark("motor", "sin_datos", "El motor aún no ha grabado noticias (se activan con ibkr_news).")
+                return []
+            motor = read_store(path, since=since)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._mark("motor", "error", f"{type(exc).__name__}: {exc}")
+            return []
+        self._mark("motor", "activa" if motor else "sin_datos", "" if motor else "Sin noticias recientes.", len(motor))
+        return motor
+
+    def buscar(self, noticia_id: str, *, horas: int = 24 * 14) -> Noticia | None:
+        motor = self._del_motor(self._clock() - timedelta(hours=horas))
         with self._lock:
             cache = self._cache
         return next((n for n in merge([motor, cache.noticias]) if n.id == noticia_id), None)

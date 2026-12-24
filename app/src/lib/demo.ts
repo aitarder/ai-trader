@@ -578,7 +578,7 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
       return job as T;
     }
     default:
-      throw new Error(`Ruta de demostración desconocida: ${route}`);
+      throw new Error("Esto no está en la demostración: necesita el bot de verdad.");
   }
 }
 

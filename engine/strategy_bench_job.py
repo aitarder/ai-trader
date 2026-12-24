@@ -1,12 +1,17 @@
-"""Revisión semanal del banquillo de estrategias (``portfolio.strategy_bench``) con el diario y el motor de verdad.
+"""Revisión semanal de las estrategias (banquillo y validación continua) con el diario y el motor de verdad.
+
+Banquillo (``portfolio.strategy_bench``):
 
 - Lee las operaciones cerradas del diario de paper (``engine_state/journal.jsonl``), netas de costes.
 - Para la simulación de recuperación usa ``engine.backtest.run_backtest`` con SOLO esa estrategia, las velas del
   almacén y los mismos costes, riesgo y director que el backtest (sin banquillo: tiene que poder votar).
 - Cada cambio va al diario como nota en lenguaje llano (la app y los avisos lo leen de ahí).
 
-``engine.live --bucle`` (solo paper) la llama sola con los mercados cerrados; solo trabaja una vez por semana.
-A mano: ``python -m engine.strategy_bench_job`` (ver el estado) o ``--forzar`` (revisar ya).
+Validación continua (``portfolio.strategy_selection``, apagada por defecto): ``run_weekly_selection`` sube o baja el
+peso del voto de cada estrategia con esas mismas operaciones, también con una nota por cambio.
+
+``engine.live --bucle`` (solo paper) las llama sola con los mercados cerrados; solo trabajan una vez por semana.
+A mano: ``python -m engine.strategy_bench_job`` (ver el estado del banquillo) o ``--forzar`` (revisarlo ya).
 """
 
 from __future__ import annotations
@@ -21,10 +26,21 @@ from core.interfaces import BarReader
 from data.sessions import SessionCalendar
 from engine.backtest import run_backtest
 from engine.journal import EngineJournal, MemoryJournal, Note, read_journal
-from engine.strategy_roster import build_strategy
+from engine.strategy_roster import (
+    CORE_IDS,
+    active_ids,
+    approved_params,
+    build_strategy,
+    read_validation_results,
+    roster_settings,
+    validation_results_path,
+)
 from portfolio.meta_label import samples_from_journal
 from portfolio.strategy_bench import BenchConfig, BenchState, Simulator, describe, is_due, run_bench
+from portfolio.strategy_selection import SelectionConfig, SelectionState, run_selection
+from portfolio.strategy_selection import is_due as selection_is_due
 from strategies.base_strategy import BaseStrategy
+from strategies.params import resolve_params
 
 
 def backtest_simulator(
@@ -42,7 +58,7 @@ def backtest_simulator(
             beat()
 
         def build(reader: BarReader, uni: Sequence[Instrument]) -> list[BaseStrategy]:
-            strategy = build_strategy(strategy_id, reader, uni)
+            strategy = build_strategy(strategy_id, reader, uni, approved_params(roster_settings()[0], strategy_id))
             if strategy is None:
                 raise ValueError(f"estrategia {strategy_id} desconocida: no se puede simular")
             return [strategy]
@@ -93,6 +109,53 @@ def run_weekly_bench(
     return texts
 
 
+def validated_ids(now: datetime) -> set[str]:
+    """Estrategias que han pasado la validación: las aprobadas en vigor y las ★ con algún último resultado bueno.
+
+    El de una ★ solo cuenta si se validó con los parámetros con los que vota (``config/strategies``): la validación
+    prueba por defecto otros (los de I3), y que pasen esos no dice nada de los que están operando."""
+    path, veto_hours = roster_settings()
+    results = read_validation_results(validation_results_path(path))
+    stars = {
+        sid
+        for sid in CORE_IDS
+        if any(r["passed"] and r.get("params") == resolve_params(sid, None) for r in results.get(sid, {}).values())
+    }
+    return stars | set(active_ids(path, now, veto_hours))
+
+
+def run_weekly_selection(
+    *,
+    journal_path: Path,
+    now: datetime,
+    cfg: SelectionConfig | None = None,
+    approved: Collection[str] | None = None,
+    journal: EngineJournal | None = None,
+    mode: str = "paper",
+) -> list[str]:
+    """Validación continua si toca: cambia el peso de las estrategias según sus operaciones cerradas y lo apunta.
+
+    Una que no ha pasado la validación solo puede bajar (``approved``: por defecto, ``validated_ids``). Apagada
+    (``enabled: false``) → no hace nada."""
+    cfg = cfg if cfg is not None else SelectionConfig.from_config()
+    if not cfg.enabled:
+        return []
+    state = SelectionState.load(cfg.state_path)
+    if cfg.every_n_trades == 0 and not selection_is_due(cfg, state, now, 0):
+        return []
+    memory = read_journal(journal_path) if journal_path.exists() else MemoryJournal()
+    samples = samples_from_journal(memory.decisions, memory.fills)
+    ids = approved if approved is not None else validated_ids(now)
+    _, changes = run_selection(samples, ids, cfg, now, state=state)
+    texts = [
+        f"El voto de {c['strategy']} pesa ahora x{c['to']:.2f} (antes x{c['from']:.2f}): {c['reason']}" for c in changes
+    ]
+    if journal is not None:
+        for text in texts:
+            journal.record_note(Note(now, text), mode)
+    return texts
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Banquillo de estrategias en mala racha")
     parser.add_argument("--forzar", action="store_true", help="revisar ya, aunque no haya pasado la semana")
@@ -109,8 +172,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         live = LiveConfig.from_config()
         data_config = load_data_config()
-        store = BarStore(TimeframeRoutedBackend(Path(live.store_path or data_config.store_path)))
-        reader = PointInTimeReader(store)
+        routes = TimeframeRoutedBackend(Path(live.store_path or data_config.store_path))
+        routes.set_assets(live.assets)
+        reader = PointInTimeReader(BarStore(routes))
         engine_config = EngineConfig.from_config()
         capital = engine_config.allocated_capital or load_risk_limits().allocated_capital
         voting = [s.strategy_id for s in default_strategies(reader, live.universe)]

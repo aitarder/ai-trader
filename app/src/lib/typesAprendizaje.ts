@@ -38,6 +38,7 @@ export interface NextRetrain {
   ultima_version: number | null;
   fecha_prevista: string | null;
   dias_restantes: number | null;
+  cada_operaciones: number;
   cada_dias: number;
   operaciones_cerradas: number;
   operaciones_minimas: number;

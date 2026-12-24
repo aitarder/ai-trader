@@ -92,8 +92,10 @@ def test_diario_sigue_legible_tras_un_corte_a_mitad_de_linea(tmp_path: Path) -> 
         fh.write('{"type": "note", "mo')  # corte de luz
     j2 = JsonlJournal(path)  # reinicio
     j2.record_note(Note(T0, "dos"), "paper")
+    odd = "tres: un titular con\u2028salto raro y otro\x85más"  # ``splitlines`` partía esta línea en tres
+    j2.record_note(Note(T0, odd), "paper")
     notes = read_journal(path).notes
-    assert [n.message for n in notes] == ["uno", "dos"]
+    assert [n.message for n in notes] == ["uno", "dos", odd]
 
 
 def test_stop_por_cierre_con_gap() -> None:

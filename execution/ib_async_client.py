@@ -41,12 +41,34 @@ _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
 _HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
 _NEWS_TIMEOUT_S = 10.0  # noticias (solo lectura): tampoco deben bloquear el paso
+# IB Gateway ha recuperado su conexión con IBKR: «data lost» (olvida lo que se le había pedido) y «data maintained».
+_DATA_LOST, _DATA_MAINTAINED = 1101, 1102
+_PAST_EXECUTIONS_TIMEOUT_S = 10.0  # ejecuciones de otros días: puede que esta versión de IB Gateway no conteste
+_ORDER_CANCELLED = 202  # «Order Canceled - reason:», con el motivo solo si no la ha cancelado una persona
 
 # Fuente del último precio de cada contrato (se apunta en el diario). ``Ticker.marketDataType`` de IBKR:
 # 1 en vivo, 2 congelado (último en vivo con el mercado cerrado), 3 diferido, 4 diferido congelado.
 SOURCE_PORTFOLIO = "ibkr_cartera"
 SOURCE_HISTORY = "ibkr_ultimo_cierre"
 _IB_DATA_TYPES = {1: "ibkr_vivo", 2: "ibkr_congelado", 3: "ibkr_diferido", 4: "ibkr_diferido_congelado"}
+
+
+def _error_text(entry: Any) -> str:
+    """Mensaje de IBKR sin la ficha del contrato que ib_async le añade detrás."""
+    return str(entry.message).split(", contract: ", 1)[0]
+
+
+def _refused(log: Sequence[Any]) -> bool:
+    """¿Acabó la orden porque IBKR no la quiso? ib_async deja en «Cancelled» tanto la que alguien cancela como la que
+    IBKR no acepta (201 y demás errores) o retira por su cuenta (202 con un motivo)."""
+    if any(entry.status == "PendingCancel" for entry in log):
+        return False  # se pidió cancelarla
+    return any(
+        entry.status == "Cancelled"
+        and entry.errorCode
+        and (entry.errorCode != _ORDER_CANCELLED or _error_text(entry).partition("reason:")[2].strip() != "")
+        for entry in log
+    )
 
 
 def _num(value: object) -> float | None:
@@ -91,6 +113,8 @@ class IbAsyncClient:
         self._public = public_prices
         self._sources: dict[str, str] = {}
         self._streams: dict[str, Any] = {}
+        self._restored = False  # IB Gateway ha estado sin conexión con IBKR y ya la tiene
+        self._ib.errorEvent += self._on_message
 
     # --- Conexión -----------------------------------------------------------------------------------------
 
@@ -101,6 +125,7 @@ class IbAsyncClient:
             raise BrokerConnectionError(f"no se pudo conectar a {host}:{port}: {exc}") from exc
         self._ib.reqMarketDataType(_DELAYED_FROZEN)
         self._streams.clear()  # las líneas de la conexión anterior ya no existen: hay que volver a abrirlas
+        self._restored = False  # al conectar se pide todo
 
     def disconnect(self) -> None:
         self._ib.disconnect()
@@ -113,12 +138,31 @@ class IbAsyncClient:
 
     def pump(self) -> None:
         self._ib.sleep(0)
+        if self._restored:
+            # Lo que se ejecutó durante el corte puede no llegar solo, y tras un «data lost» IBKR deja de avisar de las
+            # posiciones: con las de antes, la siguiente operación parecería un descuadre y pararía las entradas.
+            self.refresh()
+            self._restored = False
+
+    def _on_message(self, _req_id: int, code: int, _text: str, _contract: Any) -> None:
+        """Avisos de IB Gateway. Aquí solo se apuntan: preguntarle algo desde su propio aviso lo bloquearía."""
+        if code == _DATA_LOST:
+            self._streams.clear()  # las líneas de precio hay que volver a abrirlas
+        if code in (_DATA_LOST, _DATA_MAINTAINED):
+            self._restored = True
 
     def refresh(self) -> None:
         self._ib.reqAllOpenOrders()
         self._ib.reqCompletedOrders(True)
         self._ib.reqExecutions()
         self._ib.reqPositions()
+
+    def request_past_executions(self, days: int) -> None:
+        try:
+            wanted = self._lib.ExecutionFilter(lastNDays=days)
+        except TypeError:  # ib_async anterior a la 3.0
+            raise BrokerError("esta versión de ib_async no sabe pedir ejecuciones de otros días") from None
+        self._lib.util.run(asyncio.wait_for(self._ib.reqExecutionsAsync(wanted), _PAST_EXECUTIONS_TIMEOUT_S))
 
     # --- Órdenes ------------------------------------------------------------------------------------------
 
@@ -160,9 +204,11 @@ class IbAsyncClient:
             if not ref:
                 continue
             status = normalize_ib_status(str(trade.orderStatus.status))
+            if status is OrderStatus.CANCELLED and _refused(trade.log):
+                status = OrderStatus.REJECTED
             message = ""
             if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
-                errors = [str(e.message) for e in trade.log if getattr(e, "errorCode", 0) or e.message]
+                errors = [_error_text(e) for e in trade.log if getattr(e, "errorCode", 0) or e.message]
                 message = errors[-1] if errors else ""
             out.append(
                 OrderUpdate(
@@ -203,6 +249,7 @@ class IbAsyncClient:
                     time=_utc(ex.time),
                     commission=commission,
                     commission_currency=str(getattr(report, "currency", "") or ""),
+                    cumulative=_num(ex.cumQty) or 0.0,
                 )
             )
         return out
@@ -341,11 +388,13 @@ class IbAsyncClient:
     # --- Contratos ----------------------------------------------------------------------------------------
 
     def _qualified(self, spec: ContractSpec) -> Any:
+        """Contrato completo de IBKR. Las acciones van siempre por SMART: las posiciones y ejecuciones que devuelve IBKR
+        traen la bolsa concreta (NASDAQ, ARCA...) y una orden enviada directa a ella se rechaza (error 10311)."""
         if spec.key not in self._contracts:
             if spec.sec_type is SecType.CRYPTO:
                 contract = self._lib.Crypto(spec.symbol, spec.exchange, spec.currency)
             else:
-                contract = self._lib.Stock(spec.symbol, spec.exchange, spec.currency)
+                contract = self._lib.Stock(spec.symbol, "SMART", spec.currency)
             qualified = self._ib.qualifyContracts(contract)
             if not qualified or qualified[0] is None:
                 raise BrokerError(f"IBKR no reconoce el contrato {spec.key} (¿símbolo ambiguo o inexistente?)")

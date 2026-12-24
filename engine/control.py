@@ -5,51 +5,27 @@
 - **Órdenes de control** (``commands.jsonl``): la API añade una línea por orden (kill-switch, reanudar, capital); el
   motor las recoge cada pocos segundos, las aplica con los mismos métodos de ``Engine`` y las vacía. Así la API no
   toca el estado del motor directamente (dos procesos escribiendo el mismo archivo se pisarían) y una orden no se
-  pierde aunque el motor esté parado: se aplica al arrancar.
+  pierde aunque el motor esté parado (se aplica al arrancar) ni aunque se corte a mitad de recogerlas: no se borran
+  hasta que están aplicadas (:meth:`CommandInbox.done`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
-import os
 import sys
-import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import append_lines, read_lines, read_text, remove_file, replace_file, write_text
+from engine.journal import Note
 from engine.runner import Engine, StepResult
 
 COMMANDS = ("kill_switch_on", "kill_switch_off", "set_capital")
-
-
-# En Windows, ``os.replace`` falla con «Acceso denegado» si otro proceso (la API leyendo, un antivirus, el indexador)
-# tiene el archivo abierto en ese instante: el 22-12 pasó 17:35-17:50 y la app se quedó ~9 min sin foto nueva.
-REPLACE_RETRIES = 5
-REPLACE_WAIT_S = 0.2
-
-
-def _atomic_write(
-    path: Path,
-    text: str,
-    *,
-    replace: Callable[[Path, Path], None] | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    swap = replace or os.replace
-    for attempt in range(REPLACE_RETRIES):
-        try:
-            swap(tmp, path)
-            return
-        except PermissionError:
-            if attempt == REPLACE_RETRIES - 1:
-                raise
-            sleep(REPLACE_WAIT_S * (attempt + 1))
+KILL_SWITCH_DONE = "kill-switch activado"
 
 
 def status_snapshot(engine: Engine, result: StepResult) -> dict[str, Any]:
@@ -94,15 +70,16 @@ def write_status(path: Path, engine: Engine, result: StepResult) -> None:
     """Foto para la app. Si Windows no deja reemplazarla ni tras los reintentos, se avisa y el paso sigue: la foto
     solo la lee la app y la siguiente llega en el próximo paso (antes el error cortaba el final del paso)."""
     try:
-        _atomic_write(path, json.dumps(status_snapshot(engine, result), indent=2))
-    except PermissionError as exc:
+        write_text(path, json.dumps(status_snapshot(engine, result), indent=2))
+    except OSError as exc:
         print(f"AVISO: no se pudo actualizar {path.name} (lo tiene abierto otro programa): {exc}", file=sys.stderr)
 
 
 def read_status(path: Path) -> dict[str, Any] | None:
-    if not path.exists():
+    try:
+        data = json.loads(read_text(path))
+    except (FileNotFoundError, ValueError):  # aún no hay foto, o un corte la dañó: el motor escribe otra en cada paso
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else None
 
 
@@ -117,29 +94,49 @@ class Command:
             raise ValueError(f"orden desconocida: {self.kind}")
 
 
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 class CommandInbox:
-    """Buzón de órdenes en JSON Lines. ``send`` lo usa la API; ``drain`` el motor."""
+    """Buzón de órdenes en JSON Lines. ``send`` lo usa la API; ``drain`` y ``done``, el motor."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._taken = path.with_suffix(".aplicando")  # las recogidas, hasta que ``done`` las da por aplicadas
+
+    def pending(self) -> bool:
+        """¿Hay órdenes sin aplicar? (También las recogidas por un motor que se cortó antes de aplicarlas.)"""
+        return any(_size(p) > 0 for p in (self.path, self._taken))
+
+    def waiting(self) -> int:
+        """Cuántas órdenes esperan a que el motor las aplique (lo enseña la app)."""
+        count = 0
+        for path in (self._taken, self.path):
+            with contextlib.suppress(OSError):  # no existe, o el motor la está recogiendo ahora mismo
+                count += sum(1 for line in read_lines(path) if line.strip())
+        return count
 
     def send(self, kind: str, args: Mapping[str, Any], at: datetime | None = None) -> Command:
         cmd = Command(kind, at or datetime.now(UTC), dict(args))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"kind": cmd.kind, "at": cmd.at.isoformat(), "args": dict(cmd.args)}) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        append_lines(self.path, [json.dumps({"kind": cmd.kind, "at": cmd.at.isoformat(), "args": dict(cmd.args)})])
         return cmd
 
     def drain(self) -> list[Command]:
-        """Recoge y vacía las órdenes (renombrando el archivo: una orden que llegue a la vez va al siguiente)."""
-        if not self.path.exists():
-            return []
-        taken = self.path.with_suffix(".processing")
-        os.replace(self.path, taken)
+        """Recoge las órdenes (renombrando el archivo: una que llegue a la vez va al siguiente).
+
+        Siguen guardadas hasta :meth:`done`: si el motor se corta antes de aplicarlas (la app se actualiza, se va la
+        luz), el siguiente las vuelve a recoger. Antes se borraban al leerlas y un kill-switch podía perderse.
+        """
+        if not self._taken.exists():
+            if not self.path.exists():
+                return []
+            replace_file(self.path, self._taken)
         commands: list[Command] = []
-        for line in taken.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(self._taken):
             if not line.strip():
                 continue
             try:
@@ -147,21 +144,40 @@ class CommandInbox:
                 commands.append(Command(str(raw["kind"]), datetime.fromisoformat(raw["at"]), dict(raw.get("args", {}))))
             except (ValueError, KeyError, TypeError):
                 continue  # línea cortada o inválida: se ignora (la API ya validó lo que escribe)
-        taken.unlink()
         return commands
+
+    def done(self) -> None:
+        """Las órdenes de la última recogida ya están aplicadas (o rechazadas, y apuntado en el diario): se borran."""
+        remove_file(self._taken)
 
 
 def apply_commands(engine: Engine, commands: list[Command], now: datetime) -> list[str]:
-    """Aplica las órdenes con los métodos del motor (quedan en el diario). Devuelve qué se hizo."""
+    """Aplica las órdenes con los métodos del motor (quedan en el diario). Devuelve qué se hizo.
+
+    Una orden que el motor no acepta (p. ej. un capital no válido) se apunta en el diario y se sigue con las demás:
+    detrás puede venir un kill-switch.
+    """
     done: list[str] = []
     for cmd in commands:
-        if cmd.kind == "kill_switch_on":
-            engine.activate_kill_switch(str(cmd.args.get("reason") or "desde la app"), now)
-            done.append("kill-switch activado")
-        elif cmd.kind == "kill_switch_off":
-            engine.deactivate_kill_switch(now, str(cmd.args.get("who") or ""))
-            done.append("kill-switch desactivado")
-        elif cmd.kind == "set_capital":
-            engine.set_allocated_capital(float(cmd.args["value"]), now)
-            done.append(f"capital asignado {float(cmd.args['value']):g}")
+        try:
+            if cmd.kind == "kill_switch_on":
+                engine.activate_kill_switch(str(cmd.args.get("reason") or "desde la app"), now)
+                done.append(KILL_SWITCH_DONE)
+            elif cmd.kind == "kill_switch_off":
+                engine.deactivate_kill_switch(now, str(cmd.args.get("who") or ""))
+                done.append("kill-switch desactivado")
+            elif cmd.kind == "set_capital":
+                engine.set_allocated_capital(float(cmd.args["value"]), now)
+                done.append(f"capital asignado {float(cmd.args['value']):g}")
+        except (ValueError, KeyError, TypeError) as exc:
+            engine.journal.record_note(Note(now, f"orden de la app no aplicada ({cmd.kind}): {exc}"), engine.mode)
+    return done
+
+
+def take_commands(inbox: CommandInbox, engine: Engine, now: datetime) -> list[str]:
+    """Recoge las órdenes pendientes, las aplica y las da por hechas (también las que llegaron mientras tanto)."""
+    done: list[str] = []
+    while inbox.pending():
+        done += apply_commands(engine, inbox.drain(), now)
+        inbox.done()
     return done

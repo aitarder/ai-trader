@@ -1,11 +1,13 @@
-"""Tests del servidor de la app instalada (S22, ``product_api/sidecar.py``). Sin red ni procesos reales."""
+"""Tests del servidor de la app instalada (S22, ``product_api/sidecar.py``). Sin red."""
 
 from __future__ import annotations
 
+import http.client
 import io
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -13,6 +15,7 @@ import pytest
 
 from core.paths import HOME_ENV, REPO_DIR, project_root
 from product_api import sidecar
+from tools.probar_servidor_empaquetado import ROUTES
 
 
 def test_project_root_por_defecto_es_el_repo() -> None:
@@ -22,6 +25,48 @@ def test_project_root_por_defecto_es_el_repo() -> None:
 
 def test_project_root_con_variable(tmp_path: Path) -> None:
     assert project_root({HOME_ENV: str(tmp_path)}) == tmp_path.resolve()
+
+
+def test_lo_que_escribe_un_modulo_llega_linea_a_linea(tmp_path: Path) -> None:
+    """Una validación de horas lanzada desde la app no enseñaba ningún progreso hasta terminar."""
+    slow = "import sys\nprint('Validando trend_v1...')\nsys.stdin.readline()\n"
+    (tmp_path / "modulo_largo.py").write_text(slow, encoding="utf-8")
+    code = "from product_api.sidecar import run_module; raise SystemExit(run_module(['-m', 'modulo_largo']))"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(REPO_DIR)])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    first: list[str] = []
+    reading = threading.Thread(target=lambda out=proc.stdout: first.append(out.readline()), daemon=True)
+    reading.start()
+    reading.join(timeout=15)
+    seen, running = list(first), proc.poll() is None
+    proc.communicate("\n", timeout=20)
+    assert seen == ["Validando trend_v1...\n"] and running
+
+
+def like_packaged_windows(code: str, folder: Path) -> subprocess.CompletedProcess[bytes]:
+    """Lanza ``code`` con la salida en cp1252, como el servidor empaquetado en Windows (no atiende a PYTHONUTF8)."""
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": os.pathsep.join([str(folder), str(REPO_DIR)])}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env, timeout=60, check=False)
+
+
+def test_un_backtest_lanzado_desde_la_app_en_windows_no_acaba_en_error(tmp_path: Path) -> None:
+    """Su resumen lleva «→»: el programa terminaba el cálculo, se caía al imprimirlo y la app decía «error»."""
+    (tmp_path / "resumen.py").write_text("print('Backtest 2024 → 2025: caída máxima 3 %')\n", encoding="utf-8")
+    code = "from product_api.sidecar import run_module; raise SystemExit(run_module(['-m', 'resumen']))"
+    done = like_packaged_windows(code, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("utf-8").strip() == "Backtest 2024 → 2025: caída máxima 3 %"
+
+
+def test_el_servidor_arranca_con_un_usuario_de_windows_con_cualquier_letra(tmp_path: Path) -> None:
+    code = "from product_api.sidecar import _ensure_streams; _ensure_streams(); print('C:/Users/Łukasz/AI Trader')"
+    done = like_packaged_windows(code, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("utf-8").strip() == "C:/Users/Łukasz/AI Trader"
 
 
 def test_carpeta_de_usuario_por_sistema() -> None:
@@ -72,6 +117,46 @@ def test_prepare_home_en_el_repo_no_copia_nada() -> None:
 def test_el_paquete_trae_los_ejemplos() -> None:
     assert (sidecar.bundle_dir() / ".env.example").exists()
     assert list((sidecar.bundle_dir() / "config").glob("*.example.yaml"))
+
+
+def answer(port: int, route: str) -> int | None:
+    """Código HTTP con el que contesta la API (None = no contesta)."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        connection.request("GET", f"/{route}")
+        return connection.getresponse().status
+    except OSError:
+        return None
+    finally:
+        connection.close()
+
+
+def test_recien_instalada_la_app_abre_su_servidor(tmp_path: Path) -> None:
+    """El primer arranque de verdad: carpeta vacía, ajustes de fábrica, lanzado como lo lanza la app y hasta que se va.
+
+    Los demás tests escriben su propio ``.env``: ninguno veía que con el de fábrica el servidor no arrancaba.
+    """
+    pytest.importorskip("uvicorn")
+    port, home, log = sidecar.free_port(0), tmp_path / "AI Trader", tmp_path / "servidor.log"
+    mine = ("AI_TRADER_", "API_", "IBKR_", "NTFY_")  # los ajustes de quien lanza los tests no pintan nada aquí
+    env = {k: v for k, v in os.environ.items() if not k.startswith(mine)} | {"PYTHONPATH": str(REPO_DIR)}
+    args = ["--carpeta", str(home), "--puerto", str(port), "--motor", "no", "--vigilar-entrada"]
+    command = [sys.executable, "-m", "product_api.sidecar", *args]
+    with log.open("wb") as out:
+        server = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=out, env=env, cwd=tmp_path)
+    assert server.stdin is not None
+    try:
+        deadline = time.monotonic() + 60
+        while answer(port, "estado") is None and server.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        codes = {route: answer(port, route) for route in ROUTES}
+    finally:
+        server.stdin.close()
+        exit_code = server.wait(timeout=45)
+    said = log.read_text(encoding="utf-8", errors="replace")
+    assert all(code is not None and code < 500 for code in codes.values()), f"{codes}\n{said}"
+    assert exit_code == 0 and "Traceback" not in said, said
+    assert (home / ".env").read_bytes() == (REPO_DIR / ".env.example").read_bytes()
 
 
 def test_menos_m_ejecuta_un_modulo(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

@@ -11,16 +11,18 @@ está instalado o está apagado, se explica qué hacer y no falla nada.
 
 from __future__ import annotations
 
+import http.client
 import json
 import shutil
 import subprocess
+import sys
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 
 APP_ID = "ai-trader"
 DEFAULT_PORT = 8765
@@ -34,6 +36,17 @@ class Peer:
     ip: str
     os: str
     online: bool
+
+
+def event_loop(platform: str | None = None) -> str:
+    """Bucle de eventos de uvicorn (``loop=``).
+
+    En Windows, el de serie cierra el puerto para siempre si una conexión se corta justo al entrar (``WinError 64``:
+    el móvil que cambia de red, el ordenador que hiberna; python/cpython#93821). El servidor sigue vivo, pero ya no
+    contesta a nadie. El «selector» descarta esa conexión y sigue escuchando.
+    """
+    platform = sys.platform if platform is None else platform
+    return "asyncio:SelectorEventLoop" if platform.startswith("win") else "auto"
 
 
 def _tailscale_cmd() -> str | None:
@@ -58,7 +71,13 @@ def tailscale_status(run: Callable[[Sequence[str]], str] | None = None) -> dict[
 
         def run(args: Sequence[str]) -> str:
             return subprocess.run(  # noqa: S603 - programa fijo, sin datos del usuario
-                [cmd, *args], capture_output=True, text=True, timeout=5, check=True, stdin=subprocess.DEVNULL
+                [cmd, *args],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                check=True,
+                stdin=subprocess.DEVNULL,
             ).stdout
 
     try:
@@ -97,7 +116,7 @@ def probe(ip: str, port: int = DEFAULT_PORT, timeout: float = PROBE_TIMEOUT) -> 
     try:
         with urllib.request.urlopen(f"http://{ip}:{port}/hola", timeout=timeout) as res:  # noqa: S310 - IP de Tailscale
             data = json.loads(res.read(4096))
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # otro programa en ese puerto puede no hablar HTTP
         return None
     return data if isinstance(data, dict) and data.get("app") == APP_ID else None
 
@@ -168,5 +187,5 @@ def add_routes(
         return {"app": APP_ID, "version": version}
 
     @app.get("/tailscale", dependencies=list(deps))
-    def tailscale(puerto: int = DEFAULT_PORT) -> dict[str, Any]:
+    def tailscale(puerto: int = Query(default=DEFAULT_PORT, ge=1, le=65535)) -> dict[str, Any]:
         return discover(status(), port=puerto, prober=prober)

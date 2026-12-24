@@ -20,6 +20,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import write_text
+from execution.settings import REAL_MONEY_PORTS, dotenv_text, read_dotenv
+
 SKIP_PATTERNS = ("*.lock", "*.pid", "*.tmp", "__pycache__")
 MARKERS = ("engine_state", ".env", "engine", "config")
 
@@ -121,8 +124,8 @@ def _merge_ignored(env_src: Path, env_dst: Path) -> bool:
     Sin esto, el motor de la app se para al arrancar (código 4) por las posiciones ajenas que el bot antiguo ignoraba
     (p. ej. las 1000 NVDA previas de la cuenta paper). ``True`` si ha cambiado algo.
     """
-    old = _ignored_symbols(env_src.read_text(encoding="utf-8", errors="replace"))
-    text = env_dst.read_text(encoding="utf-8", errors="replace")
+    old = _ignored_symbols(dotenv_text(env_src))
+    text = dotenv_text(env_dst)
     current = _ignored_symbols(text)
     missing = [s for s in old if s not in current]
     if not missing:
@@ -133,7 +136,7 @@ def _merge_ignored(env_src: Path, env_dst: Path) -> bool:
         if not (line.partition("=")[0].strip() == "IBKR_IGNORAR" and not line.lstrip().startswith("#"))
     ]
     lines.append(f"IBKR_IGNORAR={','.join(current + missing)}")
-    env_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(env_dst, "\n".join(lines) + "\n")
     return True
 
 
@@ -171,13 +174,8 @@ def import_bot(
     if with_data and (source / "data_store").is_dir():
         _copy_tree(source / "data_store", dest / "data_store", source, overwrite, report)
     warnings: list[str] = []
-    env_text = (dest / ".env").read_text(encoding="utf-8", errors="replace") if (dest / ".env").exists() else ""
-    for line in env_text.splitlines():
-        key, _, val = line.partition("=")
-        if key.strip() == "IBKR_PORT" and val.split("#")[0].strip() in ("7496", "4001"):
-            warnings.append(
-                "Tu .env apunta a un puerto de dinero real (7496/4001): el motor de la app no arrancará así."
-            )
+    if read_dotenv(dest / ".env").get("IBKR_PORT") in {str(port) for port in REAL_MONEY_PORTS}:
+        warnings.append("Tu .env apunta a un puerto de dinero real (7496/4001): el motor de la app no arrancará así.")
     (dest / MARK).write_text(
         json.dumps({"origen": str(source), "fecha": datetime.now(UTC).isoformat(timespec="seconds")}),
         encoding="utf-8",

@@ -69,6 +69,14 @@ def test_local_caido_explica_que_abrir(tmp_path: Path) -> None:
     assert av["disponible"] is False and "ollama" in av["motivo"].lower()
 
 
+@pytest.mark.parametrize("url", ["localhost:11434/v1", "http://", "http://127.0.0.1:puerto/v1"])
+def test_direccion_mal_escrita_no_da_error_500(url: str, tmp_path: Path) -> None:
+    cfg = LabConfig(provider="local", local_url=url, spend_path=tmp_path / "s.json")
+    assert availability(cfg, tmp_path)["disponible"] is False
+    with pytest.raises(LabUnavailableError, match="no responde"):
+        LocalClient(cfg, tmp_path, timeout=2).complete("s", "p", max_tokens=10)
+
+
 def test_proveedor_desconocido() -> None:
     with pytest.raises(ValueError, match="provider"):
         LabConfig(provider="otro")

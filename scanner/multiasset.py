@@ -17,7 +17,6 @@ encender: el archivo da error. Solo lectura de datos; este módulo no envía ór
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,6 +25,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
+from core.files import write_text
 from data.exchanges import canonical_exchange
 
 
@@ -139,10 +139,7 @@ def load_approved(path: Path) -> frozenset[str]:
 
 
 def _write_approved(path: Path, approved: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps({"approved": dict(approved)}, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text(path, json.dumps({"approved": dict(approved)}, ensure_ascii=False, indent=2))
 
 
 def _read_raw(path: Path) -> dict[str, Any]:

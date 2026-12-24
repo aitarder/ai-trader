@@ -26,10 +26,12 @@ from typing import TYPE_CHECKING, Any
 
 from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
-from engine.journal import read_journal
+from core.files import read_lines
+from engine.narrator import count
 from engine_ai.client import LabConfig
-from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal
-from product_api.stats import _entry_decision
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal, trades_to_retrain
+from product_api.diario import read_journal
+from product_api.stats import EntryDecisions
 from validation.deflated_sharpe import deflated_sharpe_ratio
 from validation.metrics import build_trade_book
 from validation.trial_registry import Trial, TrialRegistry
@@ -120,19 +122,29 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
     """Cuándo toca reentrenar y cuántas operaciones faltan (misma regla que ``portfolio.ml_weights.retrain``)."""
     last = models["versiones"][-1] if models["versiones"] else None
     due: datetime | None = None
+    new_trades: int | None = None  # operaciones nuevas que adelantan el reentreno (None = solo cuenta la fecha)
     if last is not None:
         due = datetime.fromisoformat(last["entrenado"]) + timedelta(days=cfg.retrain_every_days)
+        new_trades = trades_to_retrain(cfg, last["operaciones"], closed_trades)
     missing = max(0, cfg.min_trades - closed_trades)
-    time_ok = due is None or now >= due
+    time_ok = due is None or now >= due or new_trades == 0
     days_left = None if due is None else max(0, math.ceil((due - now).total_seconds() / 86400))
+    wait = "" if days_left is None else f" (en {count(days_left, 'día', 'días')})"
+    sooner = ""
+    if new_trades:
+        closing = "se cierra" if new_trades == 1 else "se cierran"
+        sooner = f", o antes si {closing} {count(new_trades, 'operación', 'operaciones')} más"
+    lacking = f"falta{'' if missing == 1 else 'n'} {count(missing, 'operación cerrada', 'operaciones cerradas')}"
     if not cfg.enabled:
         text = "El ML está apagado (config/ml: enabled: false): el director vota con los pesos fijos."
     elif missing > 0 and time_ok:
-        text = f"Toca reentrenar, pero faltan {missing} operaciones cerradas (mínimo {cfg.min_trades})."
+        text = f"Toca reentrenar, pero {lacking} (mínimo {cfg.min_trades})."
     elif missing > 0:
-        text = f"Próximo reentreno el {due.date() if due else '—'} y aún faltan {missing} operaciones cerradas."
+        text = f"Próximo reentreno el {due.date() if due else '—'} y aún {lacking}."
     elif not time_ok and due is not None:
-        text = f"Próximo reentreno el {due.date()} (en {days_left} días). Ya hay operaciones suficientes."
+        text = f"Próximo reentreno el {due.date()}{wait}{sooner}."
+    elif cfg.auto_retrain:
+        text = "Toca reentrenar: el motor lo hará solo cuando cierren los mercados."
     else:
         text = "Toca reentrenar ya: hay operaciones suficientes. Se hace con «python -m engine.ml_train»."
     return {
@@ -140,6 +152,7 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
         "fecha_prevista": due.isoformat() if due else None,
         "dias_restantes": days_left,
         "cada_dias": cfg.retrain_every_days,
+        "cada_operaciones": cfg.retrain_every_trades,
         "operaciones_cerradas": closed_trades,
         "operaciones_minimas": cfg.min_trades,
         "faltan_operaciones": missing,
@@ -166,8 +179,9 @@ def monthly_accuracy(decisions: Sequence[DecisionRecord], fills: Sequence[Fill])
     a favor y ganó, o en contra y perdió; los votos neutrales no cuentan)."""
     book = build_trade_book(fills)
     cells: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))  # sid → mes → [bien, n]
+    entries = EntryDecisions(decisions)
     for t in book.closed:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         if entry is None:
             continue
         month = f"{t.closed_at:%Y-%m}"
@@ -267,12 +281,12 @@ def trials_info(path: Path) -> dict[str, Any]:
     per_strategy = []
     for sid in sorted({t.strategy_id for t in unique}):
         own = [t for t in unique if t.strategy_id == sid]
-        sh = [t.sharpe for t in own if t.sharpe is not None]
+        sh = [t.sharpe * math.sqrt(t.periods_per_year) for t in own if t.sharpe is not None]
         per_strategy.append(
             {
                 "id": sid,
                 "n_pruebas": len(own),
-                "mejor_sharpe": _num(max(sh) * math.sqrt(ppy)) if sh else None,
+                "mejor_sharpe": _num(max(sh)) if sh else None,
             }
         )
     return {
@@ -346,7 +360,7 @@ def proposals_info(path: Path, current: dict[str, Any] | None = None) -> dict[st
     items: list[dict[str, Any]] = []
     unreadable = 0
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(path):
             if not line.strip():
                 continue
             try:

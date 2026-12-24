@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from events.news.classifier import ClassificationUnavailableError, NewsClassifier
 from events.news.store import NewsClassification, NewsItem
@@ -143,16 +143,25 @@ class RuleClassifier:
 
 
 class FallbackClassifier:
-    """Prueba primero ``primary`` (p. ej. Haiku) y, si Claude no está disponible, usa ``fallback`` (reglas)."""
+    """Prueba primero ``primary`` (p. ej. Haiku) y, si Claude no está disponible, usa ``fallback`` (reglas).
 
-    def __init__(self, primary: NewsClassifier, fallback: NewsClassifier) -> None:
+    Tras un fallo no se vuelve a llamar a ``primary`` durante ``retry_after``: con Claude caído, esperar el tiempo
+    agotado de cada noticia de la pasada tenía parado el motor."""
+
+    def __init__(
+        self, primary: NewsClassifier, fallback: NewsClassifier, *, retry_after: timedelta = timedelta(minutes=5)
+    ) -> None:
         self._primary = primary
         self._fallback = fallback
+        self._retry_after = retry_after
+        self._down_until: datetime | None = None
         self.model_id = primary.model_id
         self.prompt_version = primary.prompt_version
 
     def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
-        try:
-            return self._primary.classify(item, classified_at=classified_at)
-        except ClassificationUnavailableError:
-            return self._fallback.classify(item, classified_at=classified_at)
+        if self._down_until is None or classified_at >= self._down_until:
+            try:
+                return self._primary.classify(item, classified_at=classified_at)
+            except ClassificationUnavailableError:
+                self._down_until = classified_at + self._retry_after
+        return self._fallback.classify(item, classified_at=classified_at)

@@ -30,9 +30,11 @@ from events.live import (
     render_plain,
     run_polling,
 )
+from events.live.calendar import NY
 from events.news import (
     ClassificationUnavailableError,
     FinnhubNewsClient,
+    NewsClassification,
     NewsItem,
     NewsStore,
     classify_pending,
@@ -105,6 +107,30 @@ def test_fallback_usa_reglas_si_claude_no_responde() -> None:
 
 
 # --- noticia importante -----------------------------------------------------------------------------------------
+
+
+class HangingClaude:
+    """Clasificador que agota el tiempo en cada noticia (cuenta las esperas)."""
+
+    model_id, prompt_version = "claude", "v"
+
+    def __init__(self) -> None:
+        self.waits = 0
+
+    def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
+        self.waits += 1
+        raise ClassificationUnavailableError("tiempo agotado")
+
+
+def test_con_claude_caido_solo_se_espera_una_vez_por_pasada() -> None:
+    """Antes se agotaba el tiempo en cada noticia de la pasada, con el motor esperando."""
+    claude = HangingClaude()
+    classifier = FallbackClassifier(claude, RuleClassifier())
+    for minute in (0, 4, 5):
+        for n in range(20):
+            got = classifier.classify(news(f"{minute}-{n}", "x"), classified_at=T0 + timedelta(minutes=minute))
+            assert got.model_id == RuleClassifier.model_id
+    assert claude.waits == 2, "la primera y, pasados 5 minutos, otra por si ya ha vuelto"
 
 
 def test_noticia_importante_por_activo_y_umbral() -> None:
@@ -224,6 +250,22 @@ def test_dia_del_evento_baja_el_riesgo_y_otro_dia_no() -> None:
     assert cal.risk_multiplier(AAPL, CPI + timedelta(hours=5)) == SETTINGS.calendar.risk_multiplier_event_day
     assert cal.risk_multiplier(AAPL, CPI - timedelta(days=2)) == 1.0
     assert cal.risk_multiplier(AAPL, CPI + timedelta(days=1, hours=1)) == 1.0
+
+
+def test_las_fechas_macro_de_2027_estan_todas_y_a_su_hora() -> None:
+    """Faltaban el empleo de marzo y junio, el IPC de junio y todo desde agosto: esos días el bot operaba como si nada.
+    Fuentes: bls.gov/schedule/2027/home.htm y federalreserve.gov (calendario revisado del 12-11-2026)."""
+    moments: dict[str, list[datetime]] = {"Empleo": [], "IPC": [], "Reserva": []}
+    for event in SETTINGS.calendar.macro_events:
+        assert event.importance >= SETTINGS.calendar.min_importance
+        moments[event.name.split()[0]].append(event.at.astimezone(NY))
+    for kind in ("Empleo", "IPC"):
+        dates = moments[kind]
+        assert [d.month for d in dates if d.year == 2027] == list(range(1, 13)), kind
+        assert {d.strftime("%H:%M") for d in dates} == {"08:30"} and all(d.weekday() < 5 for d in dates)
+    fomc = [d for d in moments["Reserva"] if d.year == 2027]
+    assert [f"{d:%d-%m}" for d in fomc] == ["27-01", "17-03", "28-04", "09-06", "28-07", "15-09", "17-11"]
+    assert {d.strftime("%H:%M") for d in fomc} == {"14:00"}
 
 
 def test_macro_no_aplica_a_cripto_por_defecto() -> None:
@@ -346,6 +388,21 @@ def test_due_report_apertura_cierre_y_fin_de_semana() -> None:
     assert due_report(ny(8, 0), {}, s) is None
     assert due_report(ny(16, 20), {}, s) == CLOSE
     assert due_report(ny(9, 0, day=13), {}, s) is None  # domingo
+
+
+def test_due_report_festivos_y_cierre_a_las_13() -> None:
+    """En Navidad salían los dos informes, con la bolsa cerrada, y en Nochebuena el de cierre, tres horas tarde."""
+    s = SETTINGS.briefing
+
+    def ny(day: int, h: int, m: int = 0) -> datetime:
+        return datetime(2026, 12, day, h + 5, m, tzinfo=UTC)
+
+    assert due_report(ny(24, 9), {}, s) == OPEN
+    assert due_report(ny(24, 13, 5), {}, s) is None  # aún no toca: close_report_minutes_after_close
+    assert due_report(ny(24, 13, 20), {}, s) == CLOSE
+    assert due_report(ny(24, 16, 20), {CLOSE: ny(24, 13, 20)}, s) is None  # uno por día
+    assert due_report(ny(25, 9), {}, s) is None and due_report(ny(25, 16, 20), {}, s) is None
+    assert due_report(ny(28, 9), {CLOSE: ny(24, 13, 20)}, s) == OPEN
 
 
 # --- configuración ----------------------------------------------------------------------------------------------

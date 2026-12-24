@@ -12,6 +12,7 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Bar, Instrument
+from core.market_calendar import EARLY_CLOSE, UsMarketCalendar
 
 NEW_YORK = ZoneInfo("America/New_York")
 OPEN_TIME = time(9, 30)
@@ -32,6 +33,13 @@ def minutes_since_open(moment: datetime) -> float:
     """Minutos desde la apertura de las 9:30 (hora de Nueva York) del mismo día; negativo antes de abrir."""
     t = local(moment)
     return (t.hour * 60 + t.minute + t.second / 60) - (OPEN_TIME.hour * 60 + OPEN_TIME.minute)
+
+
+def minutes_cut(day: date) -> float:
+    """Minutos que la sesión de ``day`` acaba antes de lo normal: 180 si cierra a las 13:00; si no, 0."""
+    if not UsMarketCalendar().is_early_close(day):
+        return 0.0
+    return (CLOSE_TIME.hour - EARLY_CLOSE.hour) * 60.0 + CLOSE_TIME.minute - EARLY_CLOSE.minute
 
 
 def is_intraday(bars: Sequence[Bar]) -> bool:

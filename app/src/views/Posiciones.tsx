@@ -1,6 +1,8 @@
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
+import { stopDistance } from "../lib/alerts";
 import { useResource, type Resource } from "../lib/api";
 import { ASSET_CLASS, DIRECTION, ago, frameName, money, num, pct, signedMoney } from "../lib/format";
+import { uniqueKeys } from "../lib/keys";
 import type { Position, Status } from "../lib/types";
 import type { Justificaciones } from "../lib/typesPorQue";
 
@@ -37,13 +39,14 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
     const value = p.quantity * p.last_price;
     const pnl = (p.last_price - p.avg_price) * p.quantity;
     const pnlPct = p.avg_price > 0 ? (p.last_price / p.avg_price - 1) * Math.sign(p.quantity) : 0;
-    const toStop = p.stop !== null && p.last_price > 0 ? Math.abs(p.last_price - p.stop) / p.last_price : null;
+    const toStop = stopDistance(p);
     // Resultado (antes de costes) si el stop salta en su nivel actual: lo que de verdad queda asegurado o en riesgo.
     const atStop = p.stop !== null && p.avg_price > 0 ? (p.stop / p.avg_price - 1) * Math.sign(p.quantity) : null;
     return { ...p, value, pnl, pnlPct, toStop, atStop };
   });
   const exposure = rows.reduce((a, r) => a + Math.abs(r.value), 0);
   const openPnl = rows.reduce((a, r) => a + r.pnl, 0);
+  const orderKeys = uniqueKeys(motor.pending_orders, (o) => `${o.symbol}-${o.submitted_at}`);
 
   return (
     <>
@@ -147,7 +150,9 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
                         </div>
                       ) : null}
                     </td>
-                    <td className="num">{r.toStop === null ? "—" : pct(r.toStop, 1)}</td>
+                    <td className="num">
+                      {r.toStop === null ? "—" : r.toStop > 0 ? pct(r.toStop, 1) : <span className="pill bad">Ya lo ha tocado</span>}
+                    </td>
                   </tr>
                   );
                 })}
@@ -170,8 +175,8 @@ export function Posiciones({ status }: { status: Resource<Status> }) {
               </tr>
             </thead>
             <tbody>
-              {motor.pending_orders.map((o) => (
-                <tr key={`${o.symbol}-${o.submitted_at}`}>
+              {motor.pending_orders.map((o, i) => (
+                <tr key={orderKeys[i]}>
                   <td className="symbol">{o.symbol}</td>
                   <td>{DIRECTION[o.direction] ?? o.direction}</td>
                   <td className="muted">{ago(o.submitted_at)}</td>

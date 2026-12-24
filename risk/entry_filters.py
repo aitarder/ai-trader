@@ -2,7 +2,7 @@
 
 Determinista (sin IA ni azar), point-in-time (solo velas con ``available_at <= now``) y solo para entradas: cerrar
 siempre está permitido y nunca se tocan las posiciones abiertas. Tres controles, todos con velas diarias (con velas
-intradía, la última de cada día es su cierre, igual que ``risk.vol_target``):
+intradía, la última de cada día es su cierre, igual que ``risk.vol_target``; ver ``risk.daily_history``):
 
 1. **Tendencia del activo:** un corto solo si el último cierre está por debajo de su media de ``sma_days`` días;
    un largo, solo si está por encima.
@@ -20,15 +20,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from core.config import load_config
-from core.contracts import Bar, Direction, Instrument, LookAheadError, PortfolioState
+from core.contracts import Direction, Instrument, PortfolioState
 from core.interfaces import BarReader
-
-_DAY = timedelta(days=1)
-_INTRADAY = timedelta(hours=20)
+from risk.daily_history import bars_covering, daily_closes
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,13 +75,6 @@ def load_entry_filter_params() -> EntryFilterParams:
     return EntryFilterParams.from_dict(load_config("risk_limits").get("entry_filters"))
 
 
-def _daily_closes(bars: Sequence[Bar]) -> list[float]:
-    closes: dict[Any, float] = {}
-    for bar in bars:
-        closes[bar.timestamp.date()] = bar.close  # en orden: la última vela del día se queda
-    return [closes[d] for d in sorted(closes)]
-
-
 class EntryFilters:
     """Dice si una entrada nueva pasa los controles; ``check`` devuelve el motivo del bloqueo o ``None``."""
 
@@ -97,15 +88,7 @@ class EntryFilters:
 
     def _closes(self, instrument: Instrument, now: datetime) -> list[float]:
         days = self.params.sma_days
-        bars = self.reader.latest(instrument, as_of=now, count=days + 1)
-        if len(bars) >= 2:
-            spacing = bars[-1].timestamp - bars[-2].timestamp
-            if timedelta(0) < spacing < _INTRADAY:  # velas intradía: las que cubran ``sma_days`` días
-                per_day = -(-_DAY // spacing)
-                bars = self.reader.latest(instrument, as_of=now, count=(days + 1) * per_day + 1)
-        if any(b.available_at > now for b in bars):
-            raise LookAheadError(f"el lector devolvió velas de {instrument.symbol} posteriores a {now.isoformat()}")
-        return _daily_closes(bars)[-days:]
+        return list(daily_closes(bars_covering(self.reader, instrument, now, days + 1)).values())[-days:]
 
     def trend(self, instrument: Instrument, now: datetime) -> int | None:
         """+1 si el último cierre está por encima de su media, −1 si está por debajo, ``None`` sin historia."""

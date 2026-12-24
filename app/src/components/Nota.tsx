@@ -4,7 +4,7 @@ import { dateTime } from "../lib/format";
 import { useNoteCounts, useTeamMe } from "../lib/equipo";
 import { NOTE_KIND_LABEL, type NoteKind, type TeamNote } from "../lib/typesEquipo";
 import { Icon } from "./Icon";
-import { Dialog, useToast } from "./ui";
+import { Dialog, ErrorState, useToast } from "./ui";
 
 /** Lista de notas de un elemento + formulario para añadir; el autor puede editar y archivar las suyas. */
 export function NotesPanel({
@@ -40,16 +40,22 @@ export function NotesPanel({
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const run = async (fn: () => Promise<unknown>, ok: string) => {
+  /** Manda un cambio; ``saved`` solo si ha ido bien, para no perder lo escrito si no se ha podido guardar. */
+  const run = async (fn: () => Promise<unknown>, ok: string, saved?: () => void) => {
+    setBusy(true);
     setError(null);
     try {
       await fn();
       toast(ok);
+      saved?.();
       list.refresh();
       onChanged?.();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -57,7 +63,9 @@ export function NotesPanel({
   const mine = me.data?.usuario ?? null;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {notes.length === 0 ? (
+      {list.error && !list.data ? (
+        <ErrorState error={list.error} onRetry={list.refresh} />
+      ) : notes.length === 0 ? (
         <span className="muted">{list.data ? "Todavía no hay notas aquí." : "Cargando…"}</span>
       ) : (
         notes.map((n) => (
@@ -74,9 +82,9 @@ export function NotesPanel({
                 <div style={{ display: "flex", gap: 8 }}>
                   <button
                     className="btn small primary"
-                    disabled={!editing.text.trim()}
+                    disabled={busy || !editing.text.trim()}
                     onClick={() =>
-                      void run(() => api(`/equipo/notas/${n.id}`, { method: "PUT", body: { texto: editing.text } }), "Nota guardada").then(() => setEditing(null))
+                      void run(() => api(`/equipo/notas/${n.id}`, { method: "PUT", body: { texto: editing.text } }), "Nota guardada", () => setEditing(null))
                     }
                   >
                     Guardar
@@ -102,11 +110,12 @@ export function NotesPanel({
         style={{ display: "flex", flexDirection: "column", gap: 8 }}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!text.trim()) return;
+          if (busy || !text.trim()) return;
           void run(
             () => api("/equipo/notas", { method: "POST", body: { texto: text.trim(), tipo: kind, ref: refId } }),
             "Nota añadida",
-          ).then(() => setText(""));
+            () => setText(""),
+          );
         }}
       >
         <textarea
@@ -119,7 +128,7 @@ export function NotesPanel({
           onChange={(e) => setText(e.target.value)}
         />
         <div>
-          <button type="submit" className="btn small primary" disabled={!text.trim()}>Añadir nota</button>
+          <button type="submit" className="btn small primary" disabled={busy || !text.trim()}>Añadir nota</button>
         </div>
       </form>
       {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5 }}>{error}</div> : null}

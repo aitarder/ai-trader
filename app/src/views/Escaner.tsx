@@ -1,6 +1,6 @@
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
-import { ago } from "../lib/format";
+import { ago, ASSET_CLASS } from "../lib/format";
 import type { Escaner as EscanerData } from "../lib/typesPantallas";
 
 // S30 · Escáner: la lista del día del motor en tiempo real (S29), con el motivo de cada activo.
@@ -25,7 +25,7 @@ export function Escaner() {
           <div className="tile-note">Gratis en IBKR (cripto no gasta línea)</div>
         </div>
         <div className="card tile">
-          <div className="tile-label">Fuera por falta de líneas</div>
+          <div className="tile-label">Se quedaron fuera</div>
           <div className="tile-value">{d.fuera.length}</div>
           <div className="tile-note">Actualizado {d.actualizado ? ago(d.actualizado) : "—"}</div>
         </div>
@@ -36,7 +36,7 @@ export function Escaner() {
           <thead><tr><th>#</th><th>Activo</th><th>Tipo</th><th>Por qué está</th></tr></thead>
           <tbody>
             {d.activos.map((a, i) => (
-              <tr key={a.simbolo}><td>{i + 1}</td><td><strong>{a.simbolo}</strong></td><td>{a.clase}</td><td>{a.motivo}</td></tr>
+              <tr key={a.simbolo}><td>{i + 1}</td><td><strong>{a.simbolo}</strong></td><td>{ASSET_CLASS[a.clase] ?? a.clase}</td><td className="wrap">{a.motivo}</td></tr>
             ))}
           </tbody>
         </table>

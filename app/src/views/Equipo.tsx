@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { NotesPanel } from "../components/Nota";
 import { Avatar } from "../components/Presence";
-import { Card, Empty, ErrorState, Segmented, useToast } from "../components/ui";
+import { Card, Empty, ErrorState, Segmented, useConfirm, useToast } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { useConnected, useTeamMe } from "../lib/equipo";
 import { ago, dateTime } from "../lib/format";
@@ -33,9 +33,13 @@ export function Equipo() {
   if (me.error && !me.data) {
     return (
       <Card>
-        <Empty icon="equipo" title="Este servidor no tiene el modo equipo">
-          Actualiza el motor a la última versión y vuelve a abrir esta pantalla. Los pasos están en servidor/GUIA_EQUIPO.md.
-        </Empty>
+        {me.error.status === 404 ? (
+          <Empty icon="equipo" title="Este servidor no tiene el modo equipo">
+            Actualiza el motor a la última versión y vuelve a abrir esta pantalla. Los pasos están en servidor/GUIA_EQUIPO.md.
+          </Empty>
+        ) : (
+          <ErrorState error={me.error} onRetry={me.refresh} />
+        )}
       </Card>
     );
   }
@@ -96,6 +100,9 @@ export function Equipo() {
   );
 }
 
+/** «Paró IB Gateway» → «paró IB Gateway», para detrás del nombre. */
+const inSentence = (label: string) => label.charAt(0).toLowerCase() + label.slice(1);
+
 function ActivityList({ team }: { team: string[] }) {
   const [user, setUser] = useState("");
   const [action, setAction] = useState("");
@@ -109,7 +116,7 @@ function ActivityList({ team }: { team: string[] }) {
   return (
     <Card
       title="Actividad reciente"
-      subtitle="Quién cambió qué y cuándo (modo, capital, kill-switch, backtests, validaciones, chats y notas)"
+      subtitle="Quién cambió qué y cuándo (ajustes, motor, capital, kill-switch, backtests, validaciones, chats y notas)"
       flush
     >
       <div className="toolbar" style={{ padding: "12px 16px", flexWrap: "wrap" }}>
@@ -146,7 +153,7 @@ function ActivityList({ team }: { team: string[] }) {
             <div key={a.id} style={{ display: "flex", gap: 12, alignItems: "center", padding: "10px 20px", borderTop: "1px solid var(--hairline)" }}>
               <Avatar name={a.usuario} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <strong>{a.usuario}</strong> <span>{(ACTION_LABEL[a.accion] ?? a.accion).toLowerCase()}</span>
+                <strong>{a.usuario}</strong> <span>{inSentence(ACTION_LABEL[a.accion] ?? a.accion)}</span>
                 {activityDetail(a) ? <div className="muted" style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activityDetail(a)}</div> : null}
               </div>
               <span className="muted" style={{ fontSize: 12.5 }}>{dateTime(a.at)}</span>
@@ -270,6 +277,7 @@ function Invites({ teamOn, onCreated }: { teamOn: boolean; onCreated: () => void
 /** S23b: quién tiene acceso. Quitar a alguien le corta el acceso al momento (no puedes quitarte a ti mismo). */
 function Members({ teamOn }: { teamOn: boolean }) {
   const api = useApiClient();
+  const confirm = useConfirm();
   const list = useResource<{ nombre_equipo: string | null; yo: string; miembros: Member[] }>(teamOn ? "/equipo/miembros" : null, 30_000);
   const [error, setError] = useState<string | null>(null);
 
@@ -281,7 +289,8 @@ function Members({ teamOn }: { teamOn: boolean }) {
     );
   }
   const remove = async (name: string) => {
-    if (!window.confirm(`¿Quitar el acceso a ${name}? Dejará de poder entrar con su token.`)) return;
+    const yes = await confirm({ title: `¿Quitar el acceso a ${name}?`, text: "Dejará de poder entrar con su token.", yes: "Quitar acceso", danger: true });
+    if (!yes) return;
     setError(null);
     try {
       await api(`/equipo/miembros/${encodeURIComponent(name)}`, { method: "DELETE" });

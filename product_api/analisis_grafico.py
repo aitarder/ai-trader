@@ -27,7 +27,7 @@ import random
 import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from core.contracts import Bar, Direction, Horizon, Instrument, PortfolioState
@@ -38,6 +38,7 @@ from portfolio.director import VotingDirector
 from portfolio.monte_carlo import simple_returns
 from portfolio.params import PortfolioParams, load_params
 from portfolio.trade_plan import PlanConfig, TradePlan
+from product_api.velas import find_instrument
 from risk.costs import CostModel
 from risk.limits import load_risk_limits
 from strategies.base_strategy import BaseStrategy
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 MARCOS = ("1h", "1d")
+HOUR = timedelta(hours=1)
 AVISO = "Solo explica lo que el motor calcula. No envía órdenes ni es una recomendación."
 MAX_QUESTION = 500
 MAX_BARS = 600  # velas que se leen para calcular (más no cambia niveles ni plan)
@@ -75,18 +77,31 @@ def _ts(at: datetime) -> int:
     return int(at.timestamp())
 
 
+def _hourly(bars: Sequence[Bar], step: timedelta) -> list[Bar]:
+    """Velas de 1 hora a partir de las de 15 o 30 minutos. Las horas se cuentan desde la primera vela de cada día: la
+    bolsa de Nueva York abre a y media, y así salen las mismas velas que da el proveedor en 1 h."""
+
+    def day(bar: Bar) -> date:
+        return (bar.timestamp - timedelta.resolution).astimezone(UTC).date()  # la que cierra a las 00:00 es de ayer
+
+    opens: dict[date, datetime] = {}
+    for bar in bars:
+        opens.setdefault(day(bar), bar.timestamp - step)
+    return resample(bars, lambda b: (day(b), (b.timestamp - timedelta.resolution - opens[day(b)]) // HOUR))
+
+
 def _prepare(bars: Sequence[Bar], marco: str) -> list[Bar]:
-    """Velas del marco pedido. ``1d`` agrupa las de 1 h por día; ``1h`` exige velas intradía."""
+    """Velas del marco pedido. ``1d`` agrupa las intradía por día; ``1h`` agrupa por horas las más cortas (el bot
+    también opera con velas de 15 y 30 min) y exige que las haya de 1 h o menos."""
     if marco not in MARCOS:
         raise ValueError("marco debe ser 1h o 1d")
     ordered = sorted(bars, key=lambda b: b.timestamp)
     step = base_step(ordered)
-    intraday = step is not None and step < INTRADAY_LIMIT
     if marco == "1h":
-        if not intraday:
+        if step is None or step > HOUR:
             raise ValueError("no hay velas de 1 hora de este activo: usa marco=1d")
-        return ordered
-    return resample(ordered, day_key) if intraday else ordered
+        return _hourly(ordered, step) if step < HOUR else ordered
+    return resample(ordered, day_key) if step is not None and step < INTRADAY_LIMIT else ordered
 
 
 def _daily(bars: Sequence[Bar]) -> list[Bar]:
@@ -95,19 +110,12 @@ def _daily(bars: Sequence[Bar]) -> list[Bar]:
     return resample(ordered, day_key) if step is not None and step < INTRADAY_LIMIT else ordered
 
 
-def _find(store: StorageBackend, symbol: str) -> Instrument | None:
-    for inst in store.instruments():
-        if inst.symbol.upper() == symbol.upper():
-            return inst
-    return None
-
-
 # --- tipo de mercado -------------------------------------------------------------------------------------------------
 
 
 def _market_type(store: StorageBackend, as_of: datetime) -> tuple[dict[str, Any], list[Any]]:
     """Tipo de mercado conocido en ``as_of`` con SPY y el VIX del almacén; sin ellos, ``tipo: None`` y se dice."""
-    spy, vix = _find(store, "SPY"), _find(store, "^VIX")
+    spy, vix = find_instrument(store, "SPY"), find_instrument(store, "^VIX")
     empty: dict[str, Any] = {"tipo": None, "etiqueta": "Tipo de mercado sin datos", "encajan": [], "resumen": None}
     if spy is None or vix is None:
         return {**empty, "motivo": "faltan velas de SPY o del VIX en el almacén de datos"}, []
@@ -397,7 +405,7 @@ def analizar(
 ) -> dict[str, Any]:
     """Dibujos del análisis de ``symbol``. ``LookupError`` si no hay velas; ``ValueError`` si el marco no es válido."""
     question = (question or "").strip()[:MAX_QUESTION] or None
-    inst = _find(store, symbol)
+    inst = find_instrument(store, symbol)
     if inst is None:
         raise LookupError(f"no hay velas de {symbol} en el almacén de datos")
     bars = _prepare(store.load(inst), marco)[-MAX_BARS:]
@@ -438,8 +446,9 @@ def analizar(
     if explain is not None:
         # sin clave, apagado o sin presupuesto: se queda la plantilla
         with contextlib.suppress(LabUnavailableError):
-            text, origin = _claude_text(explain, drawings, question) or text, "claude"
-    elif question:
+            if answer := _claude_text(explain, drawings, question):
+                text, origin = answer, "claude"
+    if question and origin == "plantilla":  # preguntó algo y la plantilla no lo responde: se dice
         text += (
             "\n\nPara responder a tu pregunta hace falta Claude y ahora no está disponible; "
             "arriba tienes lo que calcula el motor."

@@ -14,17 +14,20 @@ vuelo.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from core.contracts import AssetClass, Fill, Instrument
+from core.files import write_text
 from execution.ibkr_client import ContractSpec, OrderAction, OrderStatus, SecType
 
 LEDGER_VERSION = 1
+# IBKR repite al reconectar las órdenes y ejecuciones del día (TWS, si se le pide, las de una semana): pasado este
+# tiempo desde que terminó, una orden ya no hace falta.
+KEEP_ENDED_ORDERS = timedelta(days=10)
 
 
 @dataclass(slots=True)
@@ -57,8 +60,33 @@ class OrderRecord:
     ref_price: float | None = None  # precio conocido al enviar: lo que habría dado mercado
     expires_at: datetime | None = None  # una limitada sin llenar se cancela al llegar aquí
     timed_out: bool = False  # cancelada por caducar (con ``on_timeout: market`` el resto va a mercado)
-    fill_value: float = 0.0  # Σ cantidad × precio de sus ejecuciones (precio medio = fill_value / filled)
+    fill_value: float = 0.0  # Σ cantidad × precio de sus ejecuciones (precio medio = fill_value / executed)
     reported: bool = False  # su ``ExecutionRecord`` ya salió hacia el diario
+    # Σ de sus ejecuciones ya contadas en la posición. ``filled`` es lo que dice el estado de la orden en IBKR, que
+    # puede llegar antes que las ejecuciones (y al reconectar viene a 0 en las terminadas).
+    executed: float = 0.0
+    # Entradas: el stop que debe llevar la posición que abran. Va con la orden para que no se pierda si la conexión
+    # (o el proceso) cae justo al enviarla.
+    stop: StopSpec | None = None
+    ended_at: datetime | None = None  # primer repaso (uno al día) en que estaba terminada
+    # Ya estaba terminada la última vez que las posiciones cuadraron con IBKR: lo que no conste que ejecutó, no lo
+    # ejecutó, y no puede ser la causa de un descuadre posterior.
+    settled: bool = False
+    # Lo que ejecutó hasta llevar esta cantidad ya está contado, a un precio estimado: si IBKR da luego el detalle,
+    # sobra.
+    inferred: float = 0.0
+
+    @property
+    def remaining(self) -> float:
+        """Lo que aún puede ejecutarse, según lo ya contado en la posición."""
+        return self.quantity - self.executed
+
+    @property
+    def unseen(self) -> float:
+        """Lo que ha podido ejecutar sin que haya llegado el detalle: si IBKR ya no la tiene, todo lo que le faltaba;
+        si la tiene, lo que IBKR dice que lleva."""
+        gone = self.status in (OrderStatus.LOST, OrderStatus.FILLED)
+        return (self.quantity if gone else self.filled) - self.executed
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +151,7 @@ class Ledger:
     awaiting_commission: dict[str, PendingFill] = field(default_factory=dict)
     outbox: list[Fill] = field(default_factory=list)
     inflight: list[Fill] = field(default_factory=list)  # último lote de ``fills`` aún sin confirmar por el motor
+    batch: int = 0  # número de ese lote: con él el motor dice, al volver, si llegó a apuntarlo
     halted_reason: str | None = None  # sistema detenido por descuadre/corrección: sobrevive a reinicios
     pending_flats: dict[str, Instrument] = field(default_factory=dict)  # cierres a la espera de cancelar entradas
     # S38: salidas parciales a la espera de que IBKR confirme la cancelación del stop (que se repone más pequeño)
@@ -175,6 +204,17 @@ class Ledger:
         self.order_seq += 1
         return f"{prefix}-{self.ledger_id}-{self.order_seq}"
 
+    def forget_old_orders(self, now: datetime) -> None:
+        """Quita las órdenes terminadas hace más de ``KEEP_ENDED_ORDERS``. El libro se reescribe entero varias veces por
+        paso: con las órdenes de meses dentro, cada paso sería más lento y gastaría más disco."""
+        for ref, order in list(self.orders.items()):
+            if not order.status.is_terminal:
+                order.ended_at = None  # IBKR puede dar por viva una que parecía rechazada o perdida
+            elif order.ended_at is None:
+                order.ended_at = now
+            elif now - order.ended_at > KEEP_ENDED_ORDERS:
+                del self.orders[ref]
+
     # --- Persistencia --------------------------------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
@@ -220,6 +260,11 @@ class Ledger:
                     "timed_out": o.timed_out,
                     "fill_value": o.fill_value,
                     "reported": o.reported,
+                    "executed": o.executed,
+                    "stop": None if o.stop is None else _stop_out(o.stop),
+                    "ended_at": _dt_out(o.ended_at),
+                    "settled": o.settled,
+                    "inferred": o.inferred,
                 }
                 for ref, o in self.orders.items()
             },
@@ -235,20 +280,13 @@ class Ledger:
             },
             "outbox": [_fill_out(f) for f in self.outbox],
             "inflight": [_fill_out(f) for f in self.inflight],
+            "batch": self.batch,
             "halted_reason": self.halted_reason,
             "pending_flats": {k: _inst_out(i) for k, i in self.pending_flats.items()},
             "pending_partials": {
                 k: {"instrument": _inst_out(i), "quantity": q} for k, (i, q) in self.pending_partials.items()
             },
-            "stop_specs": {
-                k: {
-                    "distance": v.distance,
-                    "trailing": v.trailing,
-                    "breakeven": v.breakeven,
-                    "best_ratio": v.best_ratio,
-                }
-                for k, v in self.stop_specs.items()
-            },
+            "stop_specs": {k: _stop_out(v) for k, v in self.stop_specs.items()},
             "audit": list(self.audit),
         }
 
@@ -297,6 +335,12 @@ class Ledger:
                 timed_out=bool(o.get("timed_out", False)),
                 fill_value=float(o.get("fill_value", 0.0)),
                 reported=bool(o.get("reported", False)),
+                # Libros de antes de contarlas: lo que decía IBKR (el libro las aplicaba en la misma sincronización).
+                executed=float(o.get("executed", o.get("filled", 0.0))),
+                stop=_stop_in(o["stop"]) if o.get("stop") is not None else None,
+                ended_at=_dt_in_opt(o.get("ended_at")),
+                settled=bool(o.get("settled", False)),
+                inferred=float(o.get("inferred", 0.0)),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():
@@ -305,34 +349,20 @@ class Ledger:
             )
         ledger.outbox = [_fill_in(f) for f in data.get("outbox", [])]
         ledger.inflight = [_fill_in(f) for f in data.get("inflight", [])]
+        ledger.batch = int(data.get("batch", 0))
         ledger.halted_reason = data.get("halted_reason")
         ledger.pending_flats = {k: _inst_in(i) for k, i in data.get("pending_flats", {}).items()}
         ledger.pending_partials = {
             k: (_inst_in(v["instrument"]), float(v["quantity"])) for k, v in data.get("pending_partials", {}).items()
         }
-        ledger.stop_specs = {
-            k: StopSpec(
-                float(v["distance"]),
-                bool(v.get("trailing", False)),
-                bool(v.get("breakeven", False)),
-                float(v["best_ratio"]) if v.get("best_ratio") is not None else None,
-            )
-            for k, v in data.get("stop_specs", {}).items()
-        }
+        ledger.stop_specs = {k: _stop_in(v) for k, v in data.get("stop_specs", {}).items()}
         ledger.audit = list(data.get("audit", []))
         return ledger
 
     def save(self, path: Path | None) -> None:
-        """Escritura atómica (archivo temporal + ``os.replace``): un corte a mitad no deja el libro roto."""
-        if path is None:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            json.dump(self.to_dict(), fh, indent=1, sort_keys=True)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        """Escritura atómica (archivo temporal + reemplazo): un corte a mitad no deja el libro roto."""
+        if path is not None:
+            write_text(path, json.dumps(self.to_dict(), indent=1, sort_keys=True))
 
     @classmethod
     def load(cls, path: Path | None) -> Ledger:
@@ -341,7 +371,10 @@ class Ledger:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"{path} no es un libro válido")
-        return cls.from_dict(data)
+        try:
+            return cls.from_dict(data)
+        except (KeyError, TypeError, AttributeError) as exc:  # que diga qué archivo es, en vez de un KeyError suelto
+            raise ValueError(f"{path} no es un libro válido ({type(exc).__name__}: {exc})") from exc
 
 
 def _dt_out(value: datetime | None) -> str | None:
@@ -371,6 +404,20 @@ def _fill_out(f: Fill) -> dict[str, Any]:
 
 def _fill_in(f: dict[str, Any]) -> Fill:
     return Fill(_inst_in(f["instrument"]), _dt_in(f["filled_at"]), f["quantity"], f["price"], f["costs"])
+
+
+def _stop_out(s: StopSpec) -> dict[str, Any]:
+    return {"distance": s.distance, "trailing": s.trailing, "breakeven": s.breakeven, "best_ratio": s.best_ratio}
+
+
+def _stop_in(d: dict[str, Any]) -> StopSpec:
+    best = d.get("best_ratio")
+    return StopSpec(
+        float(d["distance"]),
+        bool(d.get("trailing", False)),
+        bool(d.get("breakeven", False)),
+        float(best) if best is not None else None,
+    )
 
 
 def _inst_out(i: Instrument) -> dict[str, Any]:

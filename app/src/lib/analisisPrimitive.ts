@@ -1,9 +1,11 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, SeriesType, Time } from "lightweight-charts";
 import type { AnalisisGrafico } from "./types";
+import { barsPerStep } from "./velas";
 
 // Dibujos de «Analizar este gráfico» (S37) como primitiva de lightweight-charts v5: se pintan en el propio lienzo del
 // gráfico, así siguen al zoom y al desplazamiento. Todo se coloca por posición de vela (índice lógico), también el
-// futuro (cajas y camino esperado), y por precio. Solo lee lo que calculó el motor: no calcula ni envía nada.
+// futuro (cajas y camino esperado, en pasos del análisis), y por precio. Solo lee lo que calculó el motor: no calcula
+// ni envía nada.
 
 export type Group = "niveles" | "liquidez" | "idea" | "camino";
 
@@ -24,24 +26,24 @@ interface Target {
   useBitmapCoordinateSpace(cb: (scope: Scope) => void): void;
 }
 
-/** Índice lógico (posición de vela) de un instante; más allá de la última vela, por pasos de tiempo. */
-export function logicalOf(times: number[], t: number, stepS: number): number {
-  const last = times.length - 1;
-  if (last < 0) return 0;
-  if (t > times[last]!) return last + Math.round((t - times[last]!) / stepS);
-  for (let i = 0; i <= last; i++) if (times[i]! >= t) return i;
-  return last;
+/** Índice lógico (posición de vela) de un instante. */
+function logicalOf(times: number[], t: number): number {
+  const i = times.findIndex((x) => x >= t);
+  return i >= 0 ? i : Math.max(0, times.length - 1);
 }
 
 export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType, Time> | null = null;
+  private readonly perStep: number; // velas del gráfico que ocupa un paso del análisis
 
   constructor(
     private data: AnalisisGrafico,
     private times: number[],
     private groups: Set<Group>,
-  ) {}
+  ) {
+    this.perStep = barsPerStep(times, data.paso_segundos);
+  }
 
   attached(p: SeriesAttachedParameter<Time>): void {
     this.chart = p.chart;
@@ -56,7 +58,7 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
   /** Cuántas velas de futuro hace falta dejar a la derecha para ver cajas y camino. */
   futureBars(): number {
     const h = Math.max(this.data.idea.horizonte_velas ?? 0, this.data.camino?.horizonte ?? 0);
-    return h + 6;
+    return h * this.perStep + 6;
   }
 
   paneViews() {
@@ -79,7 +81,6 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
     const series = this.series;
     if (!chart || !series) return;
     const d = this.data;
-    const step = d.paso_segundos;
     const lastIdx = this.times.length - 1;
     target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr, mediaSize }) => {
       const x = (logical: number) => {
@@ -109,7 +110,7 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
 
       if (this.groups.has("niveles")) {
         for (const n of d.niveles) {
-          const x0 = x(logicalOf(this.times, n.t_desde, step));
+          const x0 = x(logicalOf(this.times, n.t_desde));
           const x1 = x(lastIdx + this.futureBars());
           const yHi = y(n.alto);
           const yLo = y(n.bajo);
@@ -132,7 +133,7 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
 
       if (this.groups.has("liquidez")) {
         for (const l of d.liquidez) {
-          const x0 = x(logicalOf(this.times, l.t, step));
+          const x0 = x(logicalOf(this.times, l.t));
           const x1 = x(lastIdx + this.futureBars());
           const yy = y(l.precio);
           if (x0 === null || x1 === null || yy === null) continue;
@@ -150,8 +151,8 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
 
       if (this.groups.has("idea")) {
         for (const c of d.cajas) {
-          const x0 = x(lastIdx + c.paso_desde);
-          const x1 = x(lastIdx + c.paso_hasta);
+          const x0 = x(lastIdx + c.paso_desde * this.perStep);
+          const x1 = x(lastIdx + c.paso_hasta * this.perStep);
           const y0 = y(c.precio_desde);
           const y1 = y(c.precio_hasta);
           if (x0 === null || x1 === null || y0 === null || y1 === null) continue;
@@ -186,7 +187,7 @@ export class AnalisisPrimitive implements ISeriesPrimitive<Time> {
         let endX = 0;
         let endY = 0;
         for (const p of d.camino.puntos) {
-          const px = x(lastIdx + p.paso);
+          const px = x(lastIdx + p.paso * this.perStep);
           const py = y(p.precio);
           if (px === null || py === null) continue;
           if (started) ctx.lineTo(px, py);

@@ -46,9 +46,13 @@ class NewsEventSource:
         arrival = stored.received_at if stored.received_at is not None else stored.item.published_at + self._margin
         return max(arrival, stored.classification.classified_at)
 
+    def recent(self, as_of: datetime, max_age: timedelta) -> list[StoredNews]:
+        """Lo clasificado que pudo detectarse en los ``max_age`` anteriores a ``as_of`` (de más: falta el filtro)."""
+        return self._store.classified(since=as_of - max_age - self._margin)
+
     def events(self, *, as_of: datetime) -> list[MarketEvent]:
         out: list[MarketEvent] = []
-        for stored in self._store.classified():
+        for stored in self.recent(as_of, self._max_age):
             cls = stored.classification
             if cls is None or not cls.valid:
                 continue

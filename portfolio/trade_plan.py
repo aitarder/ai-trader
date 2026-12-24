@@ -29,7 +29,11 @@ from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.contracts import Direction, Instrument
+from core.contracts import AssetClass, Direction, Instrument
+from core.market_calendar import EARLY_CLOSE, NEW_YORK, UsMarketCalendar
+
+_SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # lo demás no tiene apertura diaria
+_US_CALENDAR = UsMarketCalendar()
 
 
 def _as_number(data: Mapping[str, Any], key: str, where: str, default: float) -> float:
@@ -183,25 +187,33 @@ class AvoidOpenConfig:
                 )
         return cls(_as_bool(data, "enabled", w, d.enabled), int(minutes), sessions)
 
-    def fills_in_open_window(self, instrument: Instrument, bar_close: datetime) -> bool:
-        """¿La orden decidida al cerrar la vela (``Bar.timestamp`` = su CIERRE, contrato de ``core``) se ejecutaría en
-        la subasta o en los primeros ``minutes`` de la sesión? La orden sale en ese mismo instante (``bar_close``):
-        si cae fuera de la sesión (tras el cierre o antes de abrir) se ejecutará en la apertura del día siguiente.
-        Bolsa desconocida → ``False``.
+    def fills_in_open_window(self, instrument: Instrument, sent_at: datetime) -> bool:
+        """¿Una orden enviada en ``sent_at`` se ejecutaría en la subasta o en los primeros ``minutes`` de la sesión?
 
-        Antes se sumaba una vela más (se trataba el sello de tiempo como el INICIO de la vela): con velas de 1 h
-        fechadas por su cierre eso bloqueaba por error la vela de las 15:30 ET y no detectaba nada más."""
+        El director lo pregunta para el cierre de la vela (``Bar.timestamp``: cuando sale la orden en el backtest) y
+        para la hora a la que decide (cuando sale en vivo). Fuera de la sesión (tras el cierre, antes de abrir o en fin
+        de semana) la orden espera a la siguiente apertura → ``True``. En Nueva York manda el calendario real: el 24 de
+        diciembre cierra a las 13:00 y una entrada de las 13:05 se quedaba en cola hasta el lunes. Una bolsa sin
+        horario propio usa el de ``default``, como en ``data/``. Cripto, forex y futuros → ``False``."""
+        if self.minutes == 0 or instrument.asset_class not in _SESSION_CLASSES:
+            return False
         key = "DEFAULT" if instrument.exchange is None else instrument.exchange.upper()
-        spec = self.sessions.get(key)
-        if spec is None or self.minutes == 0:
+        spec = self.sessions.get(key, self.sessions.get("DEFAULT"))
+        if spec is None:
             return False
         zone, opens, closes = spec
-        fill = bar_close.astimezone(ZoneInfo(zone))
-        at = fill.time()
-        if at >= closes or at < opens:
+        sent = sent_at.astimezone(ZoneInfo(zone))
+        if zone == NEW_YORK:
+            if not _US_CALENDAR.is_trading_day(sent.date()):
+                return True
+            if _US_CALENDAR.is_early_close(sent.date()):
+                closes = min(closes, EARLY_CLOSE)
+        elif sent.weekday() >= 5:
             return True
-        opened = fill.replace(hour=opens.hour, minute=opens.minute, second=0, microsecond=0)
-        return (fill - opened).total_seconds() < self.minutes * 60
+        if not opens <= sent.time() < closes:
+            return True
+        opened = sent.replace(hour=opens.hour, minute=opens.minute, second=0, microsecond=0)
+        return (sent - opened).total_seconds() < self.minutes * 60
 
 
 @dataclass(frozen=True, slots=True)

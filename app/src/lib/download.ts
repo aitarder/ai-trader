@@ -1,5 +1,5 @@
+import { ApiError, READ_TIMEOUT_MS, httpError } from "./api";
 import { demoRequest } from "./demo";
-import { ApiError } from "./api";
 import type { Settings } from "./settings";
 
 // Exportar a CSV (S7e): el motor genera el archivo (UTF-8, comas) y la app lo guarda con el navegador o, dentro
@@ -11,21 +11,11 @@ export async function fetchText(settings: Settings, path: string): Promise<strin
   if (settings.token.trim()) headers.Authorization = `Bearer ${settings.token.trim()}`;
   let res: Response;
   try {
-    res = await fetch(settings.apiUrl.replace(/\/+$/, "") + path, { headers, signal: AbortSignal.timeout(30_000) });
+    res = await fetch(settings.apiUrl.replace(/\/+$/, "") + path, { headers, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
   } catch {
     throw new ApiError("sin_conexion", "No se puede conectar con el motor.");
   }
-  if (res.status === 401) throw new ApiError("token", "El token de la API no es correcto.", 401);
-  if (!res.ok) {
-    let detail = `Error ${res.status}`;
-    try {
-      const body = (await res.json()) as { detail?: unknown };
-      if (typeof body.detail === "string") detail = body.detail;
-    } catch {
-      /* sin JSON */
-    }
-    throw new ApiError("peticion", detail, res.status);
-  }
+  if (!res.ok) throw httpError(res.status, await res.json().catch(() => null));
   return res.text();
 }
 

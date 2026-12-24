@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from core.contracts import Direction, Fill
+from core.contracts import Direction, Fill, RiskDecision
 from engine.journal import EquityPoint, JsonlJournal
 from engine_ai.client import ClaudeReply, LabConfig
 from product_api.app import ApiSettings, create_app
@@ -63,6 +64,40 @@ def test_filtro_desde() -> None:
     d, f, e = _book()
     s = agent_stats(d, f, e, since=(T0 + timedelta(days=15)).date())
     assert s["resumen"]["operaciones"] == 1
+
+
+def test_una_posicion_abierta_antes_del_periodo_no_descuadra_las_siguientes() -> None:
+    """``desde`` cae con la segunda operación abierta: su venta parecía un corto nuevo, la compra siguiente lo
+    «cerraba», y el periodo salía con una operación inventada, el resultado cambiado y una posición abierta de más."""
+    d, f, e = _book()
+    s = agent_stats(d, f, e, since=(T0 + timedelta(days=12)).date())  # la 2.ª se abre el día 11 y se cierra el 13
+    r = s["resumen"]
+    assert (r["operaciones"], r["resultado_neto"], r["abiertas"]) == (2, -12.0 + 8.0, 0)
+    assert [(o["direccion"], o["resultado_neto"]) for o in s["operaciones"]] == [("long", 8.0), ("long", -12.0)]
+    assert s["atribuidas"] == 2, "la decisión que la abrió es de antes del periodo, y cuenta"
+    # lo que sí es del periodo: decisiones, ejecuciones y costes
+    assert s["decisiones"]["total"] == 1 and r["ejecuciones"] == 3 and r["costes_totales"] == 3.0
+
+
+def test_la_decision_de_entrada_es_la_ultima_no_bloqueada_de_ese_sentido() -> None:
+    def at(hour: int) -> datetime:
+        return T0 + timedelta(hours=hour)
+
+    long, short = Direction.LONG, Direction.SHORT
+    blocked = decision(at(3), [signal("bloqueada", long, at(3))])
+    blocked = replace(blocked, verdict=replace(blocked.verdict, decision=RiskDecision.BLOCK, approved_quantity=0.0))
+    decisions = [
+        decision(at(2), [signal("buena", long, at(2))]),
+        decision(at(1), [signal("vieja", long, at(1))]),
+        blocked,
+        decision(at(3), [signal("al_reves", short, at(3))], short),
+        decision(at(9), [signal("tarde", long, at(9))]),
+    ]
+    fills = [Fill(SPY, at(4), 1.0, 100.0, 0.0), Fill(SPY, at(8), -1.0, 101.0, 0.0)]
+    s = agent_stats(decisions, fills, [])
+    assert [x["id"] for x in s["por_estrategia"]] == ["buena"]
+    s = agent_stats(decisions[-1:], fills, [])  # sin ninguna antes de abrir: no se atribuye a nadie
+    assert s["atribuidas"] == 0 and s["por_estrategia"] == []
 
 
 class FakeClaude:

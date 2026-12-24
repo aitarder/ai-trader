@@ -93,6 +93,14 @@ def test_actividad_con_linea_rota(tmp_path: Path) -> None:
     assert t.activity()["total"] == 1
 
 
+def test_una_nota_despues_de_un_corte_no_se_pierde(tmp_path: Path) -> None:
+    """Pegada a la línea que dejó a medias un corte de luz, la nota no se podía leer y crearla daba error."""
+    t = TeamService(tmp_path, enabled=True)
+    t.notes_path.write_text('{"op": "crear", "id": "a1", "tex', encoding="utf-8")
+    assert t.add_note("sebas", "Mirar SPY", None, None, T0)["texto"] == "Mirar SPY"
+    assert t.notes()["total"] == 1
+
+
 def test_notas_crear_editar_archivar(tmp_path: Path) -> None:
     t = TeamService(tmp_path, enabled=True)
     n = t.add_note("carlos", " Mirar el stop de SPY ", "activo", "SPY", T0)

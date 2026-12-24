@@ -15,6 +15,7 @@ from portfolio.params import load_params, params_from_dict
 from portfolio.trade_budget import BudgetConfig, TradeOutcome, compute_budget
 from portfolio.trade_plan import PartialExitConfig, VolSizingConfig, build_plan, volatility_scale
 from tests.helpers_portfolio import NOW, FakeCosts, params, sig, state
+from tests.helpers_risk import session_bars
 from tests.helpers_strategies import FakeReader, make_bars, stock
 
 AAA = stock("AAA")
@@ -232,7 +233,11 @@ def test_director_risks_less_when_recent_volatility_spikes() -> None:
 NYSE_AAA = Instrument("AAA", AssetClass.STOCK, exchange="NYSE")
 
 
+MARGIN = timedelta(minutes=5)  # retraso con el que se publica una vela intradía (config/data: intraday)
+
+
 def hourly(last_start: datetime, n: int = 300) -> tuple[FakeReader, datetime]:
+    """Velas de 1 h fechadas por su cierre (la última, en ``last_start``) y la hora a la que se conoce la última."""
     closes = noisy_up(n)
     bars: list[Bar] = []
     prev = closes[0]
@@ -242,7 +247,7 @@ def hourly(last_start: datetime, n: int = 300) -> tuple[FakeReader, datetime]:
             Bar(
                 NYSE_AAA,
                 ts,
-                ts + timedelta(hours=1),
+                ts + MARGIN,
                 prev,
                 max(prev, close) * 1.002,
                 min(prev, close) * 0.998,
@@ -251,7 +256,7 @@ def hourly(last_start: datetime, n: int = 300) -> tuple[FakeReader, datetime]:
             )
         )
         prev = close
-    return FakeReader({NYSE_AAA: bars}), last_start + timedelta(hours=1)
+    return FakeReader({NYSE_AAA: bars}), last_start + MARGIN
 
 
 def intraday_director(last_start: datetime, minutes: int = 30) -> tuple[VotingDirector, datetime]:
@@ -284,6 +289,67 @@ def test_entry_allowed_mid_session_and_window_is_configurable() -> None:
     assert last.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is not None
     wide, now = intraday_director(datetime(2026, 1, 13, 15, 30, tzinfo=UTC), minutes=90)
     assert wide.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
+
+
+@pytest.mark.parametrize("day", [datetime(2026, 1, 12, tzinfo=UTC), datetime(2026, 1, 13, tzinfo=UTC)])
+def test_no_entry_at_the_open_of_a_monday_either(day: datetime) -> None:
+    """Los lunes la vela anterior es de hace 66 h: parecían velas diarias y se entraba a las 9:45."""
+    now = day.replace(hour=14, minute=45)  # 9:45 de Nueva York: cierra la primera vela de 15 min
+    data = {**load_config("portfolio"), "avoid_open": {"enabled": True, "minutes": 30}}
+    p = params_from_dict(data, session_close=load_config("data")["session_close"])
+    bars = session_bars(NYSE_AAA, noisy_up(20), timedelta(minutes=15), now)
+    d = VotingDirector(FakeReader({NYSE_AAA: bars}), FakeCosts(), p)
+    assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
+    assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
+
+
+def utc(day: int, hour: int, minute: int = 0, month: int = 12) -> datetime:
+    return datetime(2026, month, day, hour, minute, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("last_close", "allowed"),
+    [
+        (utc(23, 18, 30), True),  # víspera de Nochebuena, 13:30 en Nueva York: sesión normal
+        (utc(24, 17, 45), True),  # Nochebuena, 12:45: aún queda un cuarto de hora
+        (utc(24, 18), False),  # 13:00: acaba de cerrar
+        (utc(24, 18, 30), False),  # la vela de 1 h que data/ fecha a las 13:30
+        (utc(27, 18, month=11), False),  # viernes tras Acción de Gracias: también cierra a las 13:00
+        (utc(28, 18, 30), True),  # el lunes siguiente, normal
+    ],
+)
+def test_no_entry_after_an_early_close(last_close: datetime, allowed: bool) -> None:
+    """El 24 de diciembre Nueva York cierra a las 13:00: una entrada decidida a las 13:05 se quedaba en cola en IBKR
+    hasta la apertura del lunes, que es justo lo que ``avoid_open`` evita los demás días."""
+    d, now = intraday_director(last_close)
+    proposal = d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now)
+    assert (proposal is not None) is allowed
+    if not allowed:
+        assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
+
+
+def test_no_entry_if_the_decision_comes_after_the_close() -> None:
+    """Un corte de red a las 15:30: la vela llega con la bolsa cerrada y la orden esperaría a la apertura siguiente."""
+    d, now = intraday_director(utc(22, 20, 30))
+    assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is not None  # a su hora, 15:35, sí
+    late = utc(22, 21, 10)  # 16:10
+    assert d.propose(NYSE_AAA, longs(NYSE_AAA, late), [], state(), late) is None
+    assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
+
+
+def test_open_window_of_each_market() -> None:
+    config = params_from_dict(load_config("portfolio"), session_close=load_config("data")["session_close"]).avoid_open
+    asks = config.fills_in_open_window
+    madrid = Instrument("SAN", AssetClass.STOCK, "EUR", "BME")
+    assert not asks(madrid, utc(24, 15))  # Madrid no sigue el calendario de Nueva York
+    assert asks(madrid, utc(24, 8, 10)) and asks(madrid, utc(24, 17)) and asks(madrid, utc(26, 11))  # sábado
+    assert asks(NYSE_AAA, utc(25, 16)) and asks(NYSE_AAA, utc(26, 16))  # Navidad y sábado
+    # Una bolsa sin horario propio (el escáner de IBKR también da AMEX y BATS) usa el de por defecto, como en data/.
+    amex = Instrument("AAA", AssetClass.STOCK, exchange="AMEX")
+    assert asks(amex, utc(22, 14, 35)) and not asks(amex, utc(22, 16))
+    # Cripto y forex no tienen apertura: sin bolsa heredaban el horario de Nueva York.
+    assert not asks(Instrument("BTC/USD", AssetClass.CRYPTO), utc(26, 3))
+    assert not asks(Instrument("EUR/USD", AssetClass.FOREX), utc(22, 3))
 
 
 def test_daily_bars_are_not_affected_by_avoid_open() -> None:

@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { NumberInput } from "../components/NumberInput";
 import { Card, Empty, ErrorState, Switch, useToast, Dialog } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, SLOW_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 
 // S40 · Configuración del bot: todo lo que antes pedía tocar archivos (.env, config/*.yaml), desde la app.
 // Los campos vienen del servidor (lista blanca); las claves van al llavero con /conexiones/secretos (S26).
@@ -38,16 +39,16 @@ const CLAVES: { nombre: string; etiqueta: string; ayuda: string; secreto: boolea
   { nombre: "API_TOKEN", etiqueta: "Token de acceso al panel", ayuda: "Mínimo 16 caracteres. Tras reiniciar el servidor, pon el nuevo token en Ajustes → Servidor del equipo.", secreto: true },
 ];
 
-const aVista = (c: Campo, v: number | boolean | null) => (v === null || typeof v === "boolean" ? "" : String(c.tipo === "pct" ? Math.round(v * 10000) / 100 : v));
-const deVista = (c: Campo, t: string) => (c.tipo === "pct" ? Number(t) / 100 : Number(t));
+// En pantalla los porcentajes van en tantos por ciento (0,015 → 1,5 %); el redondeo solo quita el ruido de los decimales.
+const aVista = (c: Campo, v: number) => (c.tipo === "pct" ? Number((v * 100).toFixed(6)) : v);
+const deVista = (c: Campo, n: number) => (c.tipo === "pct" ? Number((n / 100).toFixed(8)) : n);
 
 /** Valor en palabras: «Activado/Desactivado» para interruptores, números con formato español y «%» si toca. */
 function texto(c: Campo, v: unknown): string {
   if (v === null || v === undefined) return "sin valor";
   if (typeof v === "boolean") return v ? "Activado" : "Desactivado";
   if (typeof v !== "number") return String(v);
-  const n = c.tipo === "pct" ? Math.round(v * 10000) / 100 : v;
-  return `${n.toLocaleString("es-ES", { maximumFractionDigits: 4 })}${c.tipo === "pct" ? " %" : ""}`;
+  return `${aVista(c, v).toLocaleString("es-ES", { maximumFractionDigits: 4 })}${c.tipo === "pct" ? " %" : ""}`;
 }
 
 /** Línea bajo cada opción: el valor actual y, si es distinto, el de fábrica. */
@@ -71,40 +72,66 @@ export function ConfigBot() {
   if (res.error && !res.data) return <Card><ErrorState error={res.error} onRetry={res.refresh} /></Card>;
   if (!res.data) return <Card><Empty title="Cargando…" /></Card>;
   const d = res.data;
-  const msg = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-  async function guardar(confirmarRiesgo: boolean) {
+  /** Apunta un cambio sin guardar. Volver a lo que había, o dejar la casilla sin un número, lo quita. */
+  const cambiar = (c: Campo, v: number | boolean | null) =>
+    setEdit(({ [c.id]: _, ...otros }) => (v === null || v === c.valor ? otros : { ...otros, [c.id]: v }));
+
+  /** Manda algo al servidor. Un fallo queda escrito arriba y sale también en un aviso: la pantalla es muy larga. */
+  async function enviar(fn: () => Promise<void>) {
     setError(null);
     try {
-      const r = await api<Guardado>("/config-bot", { method: "PUT", body: { cambios: edit, confirmar_riesgo: confirmarRiesgo } });
-      setAvisos(r.avisos);
-      toast(r.mensaje);
-      setConfirmar(null);
-      setEdit({});
-      res.refresh();
+      await fn();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        setConfirmar(Object.entries(edit).filter(([id]) => d.secciones.some((s) => s.campos.some((c) => c.id === id && c.riesgo)))
-          .map(([id, despues]) => ({ campo: d.secciones.flatMap((s) => s.campos).find((c) => c.id === id)!, despues })));
-      } else setError(msg(e));
+      const m = e instanceof ApiError ? e.message : String(e);
+      setError(m);
+      toast(m);
     }
   }
-  async function estrategia(id: string, activa: boolean) {
-    try { toast((await api<{ mensaje: string }>("/config-bot/estrategias", { method: "PUT", body: { id, activa } })).mensaje); res.refresh(); } catch (e) { setError(msg(e)); }
-  }
-  async function aviso(id: string, v: boolean) {
-    try { await api("/config-bot/avisos", { method: "PUT", body: { recibir: { [id]: v } } }); res.refresh(); } catch (e) { setError(msg(e)); }
-  }
-  async function clave(nombre: string) {
-    const valor = (valores[nombre] ?? "").trim();
-    if (!valor) return;
-    try {
+  const guardar = (confirmarRiesgo: boolean) =>
+    enviar(async () => {
+      try {
+        const r = await api<Guardado>("/config-bot", { method: "PUT", body: { cambios: edit, confirmar_riesgo: confirmarRiesgo } });
+        setAvisos(r.avisos);
+        toast(r.mensaje);
+        setConfirmar(null);
+        setEdit({});
+        res.refresh();
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) {
+          setConfirmar(null); // el motivo sale en la pantalla, que el diálogo tapaba
+          throw e;
+        }
+        setConfirmar(d.secciones.flatMap((s) => s.campos).filter((c) => c.riesgo && c.id in edit)
+          .map((campo) => ({ campo, despues: edit[campo.id]! })));
+      }
+    });
+  const reiniciar = () =>
+    enviar(async () => {
+      const r = await api<{ reiniciado: boolean; mensaje: string }>("/config-bot/reiniciar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS });
+      toast(r.mensaje);
+      if (r.reiniciado) setAvisos([]);
+      res.refresh();
+    });
+  const estrategia = (id: string, activa: boolean) =>
+    enviar(async () => {
+      toast((await api<{ mensaje: string }>("/config-bot/estrategias", { method: "PUT", body: { id, activa } })).mensaje);
+      res.refresh();
+    });
+  const aviso = (id: string, v: boolean) =>
+    enviar(async () => {
+      await api("/config-bot/avisos", { method: "PUT", body: { recibir: { [id]: v } } });
+      res.refresh();
+    });
+  const clave = (nombre: string) =>
+    enviar(async () => {
+      const valor = (valores[nombre] ?? "").trim();
+      if (!valor) return;
       const r = await api<{ donde: string; aviso?: string }>("/conexiones/secretos", { method: "PUT", body: { nombre, valor } });
       setValores((v) => ({ ...v, [nombre]: "" }));
       toast(r.donde === "llavero" ? "Guardada en el llavero." : (r.aviso ?? "Guardada."));
       res.refresh();
-    } catch (e) { setError(msg(e)); }
-  }
+    });
   const sucio = Object.keys(edit).length > 0;
 
   return (
@@ -113,23 +140,23 @@ export function ConfigBot() {
       {d.pendiente_reinicio || avisos.length ? (
         <Card title="Reinicia el motor para aplicar">
           <p className="hint">Los cambios se guardan al momento, pero el motor los lee al arrancar.
-            {d.puede_reiniciar ? <> <button className="btn small" onClick={() => api("/config-bot/reiniciar", { method: "POST" }).then(() => toast("Motor reiniciado")).catch((e) => setError(msg(e)))}>Reiniciar ahora</button></> : null}</p>
+            {d.puede_reiniciar ? <> <button className="btn small" onClick={reiniciar}>Reiniciar ahora</button></> : null}</p>
           {avisos.map((a) => <p key={a} className="hint">⚠ {a}</p>)}
         </Card>
       ) : null}
       {d.secciones.map((s) => (
         <Card key={s.id} title={s.titulo} subtitle={s.ayuda}>
           {s.campos.map((c) => {
-            const v = c.id in edit ? edit[c.id] : c.valor;
+            const v = edit[c.id] ?? c.valor;
             return (
               <div className="field" key={c.id} style={{ marginBottom: 12 }}>
                 <label htmlFor={c.id}>{c.etiqueta}{c.riesgo ? " ⚠" : ""}</label>
                 {c.tipo === "bool" ? (
-                  <Switch checked={v === true} label={c.etiqueta} onChange={(x) => setEdit((e) => ({ ...e, [c.id]: x }))} />
+                  <Switch checked={v === true} label={c.etiqueta} onChange={(x) => cambiar(c, x)} />
                 ) : (
-                  <input id={c.id} className="input mono" inputMode="decimal" style={{ maxWidth: 140 }}
-                    value={c.id in edit ? String(c.tipo === "pct" ? Math.round((edit[c.id] as number) * 10000) / 100 : edit[c.id]) : aVista(c, c.valor)}
-                    onChange={(e) => e.target.value !== "" && !Number.isNaN(Number(e.target.value)) && setEdit((x) => ({ ...x, [c.id]: deVista(c, e.target.value) }))} />
+                  <NumberInput id={c.id} className="input mono" style={{ maxWidth: 140 }}
+                    value={typeof v === "number" ? aVista(c, v) : null}
+                    onChange={(n) => cambiar(c, n === null ? null : deVista(c, n))} />
                 )}
                 <span className="hint">{c.ayuda}</span>
                 <span className="hint">{estadoCampo(c)}</span>

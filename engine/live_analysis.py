@@ -30,6 +30,7 @@ JUMP = "salto"
 VOLUME = "volumen"
 NEWS = "noticia"
 QUOTE_SOURCES = ("yahoo", "ibkr")
+QUOTE_MAX_AGE = timedelta(minutes=5)  # con Yahoo caído el feed repite su último precio: más viejo ya no es «en directo»
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,13 +132,13 @@ class LiveAnalysis:
     started_at: datetime | None = None
     _history: dict[Instrument, deque[LiveQuote]] = field(default_factory=dict)
     _last_fired: dict[Instrument, datetime] = field(default_factory=dict)
-    _seen_news: set[str] = field(default_factory=set)
+    _seen_news: set[tuple[str, Instrument]] = field(default_factory=set)
     last_quotes: Mapping[Instrument, LiveQuote] = field(default_factory=dict)
 
     def poll(self, now: datetime) -> list[Trigger]:
         if self.started_at is None:
             self.started_at = now
-        quotes = self.feed.quotes(now)
+        quotes = {i: quote for i, quote in self.feed.quotes(now).items() if now - quote.at <= QUOTE_MAX_AGE}
         self.last_quotes = quotes
         keep = timedelta(minutes=max(self.config.volume_baseline_minutes, self.config.jump_window_minutes) * 1.5)
         for instrument, quote in quotes.items():
@@ -160,6 +161,16 @@ class LiveAnalysis:
             self._last_fired[trigger.instrument] = now
             out.append(trigger)
         return out
+
+    def continue_from(self, previous: LiveAnalysis) -> None:
+        """Sigue donde lo dejó ``previous``: al rotar la lista del día se monta otra sesión con su propio análisis.
+
+        Empezando de cero se repetían las noticias ya avisadas, se perdía el enfriamiento y los activos que siguen
+        en la lista pasaban media hora sin poder detectar un volumen anormal."""
+        self.started_at = previous.started_at
+        self._history = previous._history
+        self._last_fired = previous._last_fired
+        self._seen_news = previous._seen_news
 
     def provisional_bar(self, instrument: Instrument, last_bar: Bar, now: datetime) -> Bar | None:
         """Vela parcial desde el cierre de ``last_bar`` hasta ahora con los precios vistos (None si no hay datos)."""
@@ -219,16 +230,18 @@ class LiveAnalysis:
         out: list[Trigger] = []
         max_age = timedelta(minutes=self.config.news_max_age_minutes)
         for item in self.news.important_news(as_of=now):
-            if item.detected_at > now or item.news_id in self._seen_news:
+            if item.detected_at > now or now - item.detected_at > max_age:
                 continue
-            self._seen_news.add(item.news_id)
-            if item.importance < self.config.news_min_importance or now - item.detected_at > max_age:
+            if item.importance < self.config.news_min_importance:
                 continue
             for instrument in item.instruments:
-                if instrument in self._history:
-                    out.append(
-                        Trigger(NEWS, instrument, now, f"noticia importante ({item.importance:.2f}): {item.summary}")
-                    )
+                # Sin precio todavía (primer minuto de la sesión, Yahoo caído) la noticia espera: no se da por vista.
+                if instrument not in self.last_quotes or (item.news_id, instrument) in self._seen_news:
+                    continue
+                self._seen_news.add((item.news_id, instrument))
+                out.append(
+                    Trigger(NEWS, instrument, now, f"noticia importante ({item.importance:.2f}): {item.summary}")
+                )
         return out
 
 

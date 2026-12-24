@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, SLOW_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 
 // S42: instalar IB Gateway y Tailscale desde la app + guía paso a paso de «Este ordenador es el bot».
 
@@ -27,6 +27,8 @@ export function InstalarBoton({
   const [inst, setInst] = useState<Instalacion | null>(null);
   const [fallo, setFallo] = useState<string | null>(null);
   const avisado = useRef(false);
+  const alAcabar = useRef(onListo); // la de ahora: mientras se instala se ha podido guardar el usuario de IBKR
+  alAcabar.current = onListo;
   const ocupado = inst?.fase === "descargando" || inst?.fase === "instalando";
   const ruta = `/bot-local/${programa}/instalar`;
 
@@ -34,7 +36,7 @@ export function InstalarBoton({
     setInst(d);
     if (d.fase === "listo" && !avisado.current) {
       avisado.current = true;
-      onListo?.();
+      alAcabar.current?.();
     }
   };
   useEffect(() => {
@@ -83,6 +85,7 @@ interface Estado {
 }
 interface Gw {
   instalado: boolean;
+  puerto_abierto: boolean;
   ibc_listo: boolean;
   configurado: boolean;
   usuario_guardado: boolean;
@@ -140,7 +143,12 @@ export function PasosBot() {
 
   const preparar = () =>
     accion(
-      () => api("/bot-local/gateway/preparar", { method: "POST", body: { usuario: usuario || null, password: password || null } }),
+      () =>
+        api("/bot-local/gateway/preparar", {
+          method: "POST",
+          body: { usuario: usuario || null, password: password || null },
+          timeoutMs: SLOW_TIMEOUT_MS,
+        }),
       "Listo: el inicio de sesión automático está preparado.",
     ).then(() => setPassword(""));
 
@@ -151,8 +159,8 @@ export function PasosBot() {
       cuerpo: (
         <>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-            <input aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
-            <input aria-label="Contraseña de IBKR paper" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+            <input className="input" aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
+            <input className="input" aria-label="Contraseña de IBKR paper" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
           </div>
           <button
             className="btn primary"
@@ -205,7 +213,7 @@ export function PasosBot() {
           className="btn primary"
           onClick={() =>
             void accion(async () => {
-              await api("/bot-local/importar", { method: "POST", body: { carpeta: hallazgo.ruta } });
+              await api("/bot-local/importar", { method: "POST", body: { carpeta: hallazgo.ruta }, timeoutMs: SLOW_TIMEOUT_MS });
               setTraido(true);
             }, `Traído desde ${hallazgo.ruta}.`)
           }
@@ -225,8 +233,13 @@ export function PasosBot() {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn primary" onClick={() => void accion(async () => {
               await api("/bot-local/config", { method: "PUT", body: { activo: true } });
-              await api("/bot-local/gateway/arrancar", { method: "POST" }).catch(() => undefined);
-              await api("/bot-local/motor/arrancar", { method: "POST" });
+              // El motor arranca aunque falle el Gateway (espera a IBKR), pero hay que decir por qué no se ha abierto.
+              const fallo = await api("/bot-local/gateway/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }).then(
+                () => null,
+                (e: unknown) => e,
+              );
+              await api("/bot-local/motor/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS });
+              if (fallo && !g?.puerto_abierto) throw fallo;
             }, "Arrancando. Si IBKR usa verificación en dos pasos, aprueba el inicio de sesión en tu móvil (IBKR Mobile).")}>
               Arrancar el bot
             </button>

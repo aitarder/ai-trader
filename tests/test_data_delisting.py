@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import zipfile
 from datetime import UTC, date, datetime
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -160,6 +161,33 @@ def test_binance_load_listings_with_fake_fetch() -> None:
     uni = MemoryUniverse(listings)
     assert [x.id for x in uni.members(date(2023, 1, 2), now=TODAY)] == ["BINANCE:BTCUSDT"]
     assert survivorship_check(uni, date(2021, 1, 4), today=TODAY) == []
+
+
+def test_binance_listing_follows_every_page() -> None:
+    """S3 corta el listado en 1.000 pares: solo se leía la primera página y faltaban dos de cada tres, sin avisar."""
+    prefix = "<CommonPrefixes><Prefix>data/spot/monthly/klines/{}/</Prefix></CommonPrefixes>"
+    names = [f"A{i:04d}USDT" for i in range(2400)] + ["币安人生USDT"]
+
+    def fake(url: str) -> str:
+        url.encode("ascii")  # urlopen no admite otra cosa
+        params = dict(parse_qsl(urlsplit(url).query))
+        if "delimiter" not in params:
+            symbol = params["prefix"].split("/")[-3]
+            return _months_xml(symbol, ["2020-08", "2026-11"])
+        rest = [n for n in names if f"data/spot/monthly/klines/{n}/" > params.get("marker", "")]
+        page = rest[:1000]
+        cut = len(rest) > 1000
+        head = f"<IsTruncated>{'true' if cut else 'false'}</IsTruncated>"
+        head += f"<NextMarker>data/spot/monthly/klines/{page[-1]}/</NextMarker>" if cut else ""
+        return f"<ListBucketResult>{head}{''.join(prefix.format(n) for n in page)}</ListBucketResult>"
+
+    assert [x.id for x in bn.load_listings("USDT", today=TODAY, fetch=fake)] == [f"BINANCE:{n}" for n in names]
+    stuck = INDEX_XML.replace(
+        "<ListBucketResult>",
+        "<ListBucketResult><IsTruncated>true</IsTruncated><NextMarker>data/spot/a/</NextMarker>",
+    )
+    with pytest.raises(ValueError, match="no avanza"):
+        bn.load_listings("USDT", today=TODAY, fetch=lambda _: stuck)
 
 
 def test_fetch_text_rejects_non_https() -> None:

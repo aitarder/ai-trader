@@ -70,7 +70,7 @@ export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () =
         : "No se ha podido cargar";
   const text =
     error.kind === "sin_conexion"
-      ? "Arranca la API en el ordenador del motor con «python -m product_api» o revisa la dirección en Ajustes."
+      ? "Comprueba que la app está abierta en el ordenador del bot, o revisa la dirección en Ajustes."
       : error.kind === "token"
         ? "Copia en Ajustes el mismo API_TOKEN que tiene el archivo .env del motor."
         : error.message;
@@ -145,17 +145,21 @@ export function Dialog({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Solo al abrir y al cerrar: quien lo abre suele pasar otra función en cada repintado (la app se repinta cada 5 s),
+  // y repetirlo devolvía el cursor al primer campo a mitad de escribir.
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, textarea, button");
     first?.focus();
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && close.current();
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       prev?.focus();
     };
-  }, [onClose]);
+  }, []);
   // Al body con un portal: la barra superior y las tarjetas usan desenfoque/transform, que encerrarían el fondo fijo.
   return createPortal(
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -168,17 +172,74 @@ export function Dialog({
   );
 }
 
+// --- preguntas de sí o no -------------------------------------------------------------------------------------
+
+export interface Question {
+  title: string;
+  text: string;
+  /** Lo que dice el botón que sí lo hace («Parar todo», «Quitar acceso»…). */
+  yes: string;
+  danger?: boolean;
+}
+
+const ConfirmContext = createContext<(q: Question) => Promise<boolean>>(() => Promise.resolve(false));
+
+/** Pregunta con un cuadro de la propia app. ``window.confirm`` no vale: en la app de Mac no enseña nada y contesta
+ *  que no, así que los botones que preguntaban no hacían nada. */
+export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [question, setQuestion] = useState<Question | null>(null);
+  const pending = useRef<((yes: boolean) => void) | null>(null);
+  const answer = useCallback((yes: boolean) => {
+    pending.current?.(yes);
+    pending.current = null;
+    setQuestion(null);
+  }, []);
+  const ask = useCallback(
+    (q: Question) =>
+      new Promise<boolean>((resolve) => {
+        pending.current?.(false); // otra pregunta encima: la anterior queda en «no»
+        pending.current = resolve;
+        setQuestion(q);
+      }),
+    [],
+  );
+  return (
+    <ConfirmContext.Provider value={ask}>
+      {children}
+      {question ? (
+        <Dialog key={question.title} title={question.title} onClose={() => answer(false)}>
+          <p>{question.text}</p>
+          <div className="dialog-actions">
+            <button type="button" className="btn ghost" onClick={() => answer(false)}>
+              Cancelar
+            </button>
+            <button type="button" className={`btn ${question.danger ? "danger" : "primary"}`} onClick={() => answer(true)}>
+              {question.yes}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
+    </ConfirmContext.Provider>
+  );
+}
+
+/** ``const confirm = useConfirm(); if (await confirm({...})) …`` */
+export function useConfirm() {
+  return useContext(ConfirmContext);
+}
+
 // --- avisos breves -------------------------------------------------------------------------------------------
 
-const ToastContext = createContext<(msg: string) => void>(() => {});
+const ToastContext = createContext<(msg: string, ms?: number) => void>(() => {});
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  const show = useCallback((m: string) => {
+  // Sin ``ms``, lo que se tarda en leerlo: 3 segundos no dan para una frase larga.
+  const show = useCallback((m: string, ms = Math.max(3200, m.length * 65)) => {
     setMsg(m);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setMsg(null), 3200);
+    timer.current = window.setTimeout(() => setMsg(null), ms);
   }, []);
   return (
     <ToastContext.Provider value={show}>

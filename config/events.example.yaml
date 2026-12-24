@@ -94,7 +94,7 @@ news_v1:
   anonymize_entities: true      # sustituye los tickers por EMPRESA_A, EMPRESA_B... en el prompt
   publish_margin_hours: 2       # noticias sin hora de llegada: detected_at = publicación + 2 h
   max_age_hours: 72             # events(as_of) solo devuelve noticias detectadas en las últimas 72 h
-  max_tokens: 300               # tope de la respuesta de Haiku (el JSON ocupa ~60)
+  max_tokens: 300               # tope de la respuesta (el JSON ocupa ~60); lo que piensa antes va aparte
   store_path: var/news/news.sqlite   # var/ no se sube al repo
   anthropic_key_env: ANTHROPIC_API_KEY
   finnhub_key_env: FINNHUB_API_KEY
@@ -116,7 +116,8 @@ live_v1:
     macro_applies_to_crypto: false   # decisión #34: sin cripto por ahora
     # Datos macro (Finnhub gratis NO da calendario económico: va aquí a mano con el calendario oficial de la Fed/BLS).
     # Formato: {name, at (UTC, ISO 8601 con Z), importance (0..1)}. Las fechas de ejemplo NO son oficiales: rellenar.
-    # Fechas oficiales (BLS y Reserva Federal, revisadas el 14 dic 2026; horas en UTC). Revisar cada trimestre:
+    # Fechas oficiales de todo 2027 (BLS y Reserva Federal, revisadas el 24 dic 2026; horas en UTC). Un día que falte
+    # aquí, el bot opera como si nada: un test exige empleo e IPC en cada mes. Revisar cada trimestre:
     # https://www.bls.gov/schedule/2027/home.htm y https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
     macro_events:
       - {name: "Empleo EE. UU. (BLS)", at: "2027-01-08T13:30:00Z", importance: 0.8}
@@ -124,6 +125,7 @@ live_v1:
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-01-27T19:00:00Z", importance: 1.0}
       - {name: "Empleo EE. UU. (BLS)", at: "2027-02-05T13:30:00Z", importance: 0.8}
       - {name: "IPC EE. UU. (BLS)", at: "2027-02-11T13:30:00Z", importance: 0.8}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-03-05T13:30:00Z", importance: 0.8}
       - {name: "IPC EE. UU. (BLS)", at: "2027-03-10T13:30:00Z", importance: 0.8}
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-03-17T18:00:00Z", importance: 1.0}
       - {name: "Empleo EE. UU. (BLS)", at: "2027-04-02T12:30:00Z", importance: 0.8}
@@ -131,16 +133,28 @@ live_v1:
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-04-28T18:00:00Z", importance: 1.0}
       - {name: "Empleo EE. UU. (BLS)", at: "2027-05-07T12:30:00Z", importance: 0.8}
       - {name: "IPC EE. UU. (BLS)", at: "2027-05-12T12:30:00Z", importance: 0.8}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-06-04T12:30:00Z", importance: 0.8}
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-06-09T18:00:00Z", importance: 1.0}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-06-10T12:30:00Z", importance: 0.8}
       - {name: "Empleo EE. UU. (BLS)", at: "2027-07-02T12:30:00Z", importance: 0.8}
       - {name: "IPC EE. UU. (BLS)", at: "2027-07-14T12:30:00Z", importance: 0.8}
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-07-28T18:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-08-06T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-08-11T12:30:00Z", importance: 0.8}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-09-03T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-09-14T12:30:00Z", importance: 0.8}
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-09-15T18:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-10-08T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-10-14T12:30:00Z", importance: 0.8}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-11-05T12:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-11-10T13:30:00Z", importance: 0.8}
       - {name: "Reserva Federal: decisión de tipos (FOMC)", at: "2027-11-17T19:00:00Z", importance: 1.0}
+      - {name: "Empleo EE. UU. (BLS)", at: "2027-12-03T13:30:00Z", importance: 0.8}
+      - {name: "IPC EE. UU. (BLS)", at: "2027-12-10T13:30:00Z", importance: 0.8}
   # Informes con Claude (solo explican, nunca deciden). Sin ANTHROPIC_API_KEY se escribe texto plano.
   briefing:
     model_id: claude-haiku-5-5
     max_tokens: 600
     open_report_minutes_before_open: 30   # informe de apertura: 30 min antes de las 09:30 de Nueva York
-    close_report_minutes_after_close: 15  # informe de cierre: 15 min después de las 16:00 de Nueva York
+    close_report_minutes_after_close: 15  # informe de cierre: 15 min después de las 16:00 de Nueva York (o de las 13:00)
     max_news: 8                  # noticias importantes incluidas en cada informe

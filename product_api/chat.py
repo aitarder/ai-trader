@@ -29,7 +29,6 @@ from execution.settings import ROOT, read_dotenv
 
 MAX_HISTORY = 12  # turnos anteriores que se reenvían (los más recientes)
 MAX_QUESTION = 2000
-MAX_ANSWER_TOKENS = 4000
 
 SYSTEM = (
     "Eres el asistente de AI Trader, un sistema de trading algorítmico que opera en simulación (cuenta paper). "
@@ -112,7 +111,7 @@ def ask(
     now = now or datetime.now(UTC)
     ledger = SpendLedger.load(config.spend_path)
     client = BudgetedClient(factory(config), config, ledger, now)
-    reply = client.complete(SYSTEM, build_prompt(question, history, context), max_tokens=MAX_ANSWER_TOKENS)
+    reply = client.complete(SYSTEM, build_prompt(question, history, context), max_tokens=config.answer_tokens)
     text = reply.text.strip()
     if not text:
         raise LabUnavailableError("Claude no ha devuelto texto")

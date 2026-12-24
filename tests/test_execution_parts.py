@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import types
@@ -14,8 +15,11 @@ from typing import Any
 import pytest
 
 from core.contracts import AssetClass, Fill, Instrument
+from execution import ib_async_client
 from execution.ib_async_client import IbAsyncClient, _num
 from execution.ibkr_client import (
+    BrokerConnectionError,
+    BrokerError,
     ContractSpec,
     OrderAction,
     OrderRequest,
@@ -112,6 +116,23 @@ def test_dotenv_con_comentarios(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("# c\nIBKR_PORT=7497          # 7497 = paper\nIBKR_HOST='10.0.0.2'\nRARO\n\n")
     assert read_dotenv(tmp_path / ".env") == {"IBKR_PORT": "7497", "IBKR_HOST": "10.0.0.2"}
     assert read_dotenv(tmp_path / "no.env") == {}
+    # El Bloc de notas puede guardar una marca invisible al principio: la primera clave se perdía sin avisar.
+    (tmp_path / "b.env").write_bytes(b"\xef\xbb\xbfIBKR_IGNORAR=NVDA\r\nOTRA=1\r\n")
+    assert read_dotenv(tmp_path / "b.env") == {"IBKR_IGNORAR": "NVDA", "OTRA": "1"}
+    (tmp_path / "c.env").write_bytes(b"NTFY_NOMBRE=Jos\xe9\nIBKR_PORT=4002\n")  # guardado en ANSI, no en UTF-8
+    assert read_dotenv(tmp_path / "c.env")["IBKR_PORT"] == "4002"
+
+
+def test_un_ajuste_vacio_con_su_comentario_al_lado_sigue_vacio(tmp_path: Path) -> None:
+    """Así es ``.env.example``, que la app copia tal cual a ``.env`` al instalarse. Con el comentario por valor, el
+    servidor no arrancaba («NTFY_SERVIDOR debe empezar por https://») y el motor buscaba una cuenta que no existe."""
+    lines = "IBKR_ACCOUNT=           # cuenta paper (DU...)\nNTFY_TEMA=\t# nombre largo\nCLAVE=#1\nVACIA=\n"
+    (tmp_path / ".env").write_text(lines, encoding="utf-8")
+    assert read_dotenv(tmp_path / ".env") == {"IBKR_ACCOUNT": "", "NTFY_TEMA": "", "CLAVE": "#1", "VACIA": ""}
+
+    factory = read_dotenv(Path(__file__).resolve().parents[1] / ".env.example")
+    assert factory["IBKR_PORT"] == "7497" and factory["IBKR_ACCOUNT"] == factory["NTFY_SERVIDOR"] == ""
+    assert [name for name, value in factory.items() if "#" in value] == []
 
 
 def test_carga_entorno_y_config(tmp_path: Path) -> None:
@@ -207,6 +228,21 @@ def test_num(raw: object, expected: float | None) -> None:
     assert _num(raw) == expected
 
 
+class _Event:
+    """Como los eventos de ``ib_async``: se apuntan funciones con ``+=``."""
+
+    def __init__(self) -> None:
+        self.listeners: list[Any] = []
+
+    def __iadd__(self, listener: Any) -> _Event:
+        self.listeners.append(listener)
+        return self
+
+    def emit(self, *args: Any) -> None:
+        for listener in self.listeners:
+            listener(*args)
+
+
 class _FakeIB:
     def __init__(self) -> None:
         self.placed: list[tuple[Any, Any]] = []
@@ -214,15 +250,53 @@ class _FakeIB:
         self._fills: list[Any] = []
         self._trades: list[Any] = []
         self._positions: list[Any] = []
+        self._portfolio: list[Any] = []
+        self.connect_error: Exception | None = None
+        self.refreshed: list[str] = []
+        self.lines: list[Any] = []  # líneas de datos abiertas
+        self.min_ticks: list[Any] = [Decimal("0.01")]  # lo que contesta IBKR a cada consulta del contrato
+        self.unknown_symbols: set[str] = set()
+        self.errorEvent = _Event()
+        self.filters: list[Any] = []
 
-    def connect(self, *a: Any, **k: Any) -> None: ...
+    def connect(self, *a: Any, **k: Any) -> None:
+        if self.connect_error is not None:
+            raise self.connect_error
+
     def reqMarketDataType(self, t: int) -> None: ...  # noqa: N802
     def isConnected(self) -> bool:  # noqa: N802
         return True
 
     def sleep(self, s: float) -> None: ...
     def qualifyContracts(self, c: Any) -> list[Any]:  # noqa: N802
-        return [c]
+        return [None if c.symbol in self.unknown_symbols else c]
+
+    def reqAllOpenOrders(self) -> None:  # noqa: N802
+        self.refreshed.append("órdenes abiertas")
+
+    def reqCompletedOrders(self, api_only: bool) -> None:  # noqa: N802
+        self.refreshed.append("órdenes terminadas")
+
+    def reqExecutions(self) -> None:  # noqa: N802
+        self.refreshed.append("ejecuciones")
+
+    async def reqExecutionsAsync(self, wanted: Any) -> list[Any]:  # noqa: N802
+        self.filters.append(wanted)
+        return []
+
+    def reqPositions(self) -> None:  # noqa: N802
+        self.refreshed.append("posiciones")
+
+    def reqMktData(self, contract: Any, *a: Any) -> Any:  # noqa: N802
+        line = SimpleNamespace(contract=contract, marketDataType=1, marketPrice=lambda: 230.5, volume=1000.0)
+        self.lines.append(line)
+        return line
+
+    def cancelMktData(self, contract: Any) -> None:  # noqa: N802
+        self.lines = [line for line in self.lines if line.contract is not contract]
+
+    def reqContractDetails(self, contract: Any) -> list[Any]:  # noqa: N802
+        return [SimpleNamespace(minTick=tick) for tick in self.min_ticks[:1]]
 
     def placeOrder(self, contract: Any, order: Any) -> Any:  # noqa: N802
         order.orderId = 42
@@ -245,7 +319,7 @@ class _FakeIB:
         return self._positions
 
     def portfolio(self) -> list[Any]:
-        return []
+        return self._portfolio
 
 
 def _fake_lib() -> types.ModuleType:
@@ -261,6 +335,8 @@ def _fake_lib() -> types.ModuleType:
 
     mod.IB = _FakeIB  # type: ignore[attr-defined]
     mod.Order = Order  # type: ignore[attr-defined]
+    mod.ExecutionFilter = lambda lastNDays: SimpleNamespace(lastNDays=lastNDays)  # type: ignore[attr-defined]  # noqa: N803
+    mod.util = SimpleNamespace(run=asyncio.run)  # type: ignore[attr-defined]
     mod.Stock = contract("STK")  # type: ignore[attr-defined]
     mod.Crypto = contract("CRYPTO")  # type: ignore[attr-defined]
     return mod
@@ -291,6 +367,198 @@ def test_cliente_envia_orden_con_order_ref(ib_client: tuple[IbAsyncClient, _Fake
     assert ib.cancelled == [order]
 
 
+@pytest.mark.parametrize(
+    "order_type,prices,expected",
+    [
+        ("MKT", {}, {}),
+        ("LMT", {"limit_price": 99.9}, {"lmtPrice": 99.9}),
+        ("STP", {"stop_price": 95.0}, {"auxPrice": 95.0}),
+        ("STP LMT", {"stop_price": 95.0, "limit_price": 94.5}, {"auxPrice": 95.0, "lmtPrice": 94.5}),
+        ("TRAIL", {"trailing_percent": 4.0}, {"trailingPercent": 4.0}),
+        (
+            "TRAIL",
+            {"trailing_percent": 4.0, "trail_stop_price": 100.0},
+            {"trailingPercent": 4.0, "trailStopPrice": 100.0},
+        ),
+    ],
+)
+def test_cada_precio_de_la_orden_va_en_su_campo_de_ibkr(
+    ib_client: tuple[IbAsyncClient, _FakeIB], order_type: str, prices: dict[str, float], expected: dict[str, float]
+) -> None:
+    """Un precio en el campo que no es deja el stop en otro sitio; los que no se usan no se rellenan."""
+    client, ib = ib_client
+    client.place_order(OrderRequest("aitrader-1", "DU1", SPY_C, OrderAction.SELL, 5, order_type, "GTC", **prices))
+    order = ib.placed[0][1]
+    fields = ("lmtPrice", "auxPrice", "trailingPercent", "trailStopPrice")
+    assert {f: getattr(order, f) for f in fields if hasattr(order, f)} == expected
+    assert (order.orderType, order.tif, order.transmit) == (order_type, "GTC", True)
+
+
+def test_cancelar_toca_solo_la_orden_pedida_y_avisa_si_ya_no_esta(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    for ref in ("aitrader-1", "aitrader-2"):
+        client.place_order(OrderRequest(ref, "DU1", SPY_C, OrderAction.BUY, 5, "MKT", "DAY"))
+    client.cancel_order("aitrader-2")
+    assert [o.orderRef for o in ib.cancelled] == ["aitrader-2"]
+    with pytest.raises(BrokerError, match="aitrader-3"):
+        client.cancel_order("aitrader-3")
+    assert len(ib.cancelled) == 1
+
+
+def test_un_simbolo_que_ibkr_no_conoce_no_manda_la_orden_y_se_vuelve_a_preguntar(
+    ib_client: tuple[IbAsyncClient, _FakeIB],
+) -> None:
+    client, ib = ib_client
+    ib.unknown_symbols = {"SPY"}
+    order = OrderRequest("aitrader-1", "DU1", SPY_C, OrderAction.BUY, 5, "MKT", "DAY")
+    with pytest.raises(BrokerError, match="no reconoce el contrato STK:SPY:USD"):
+        client.place_order(order)
+    assert ib.placed == []
+    ib.unknown_symbols = set()
+    assert client.place_order(order) == 42
+
+
+def test_si_el_gateway_no_contesta_es_un_error_de_conexion(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    ib.connect_error = TimeoutError()
+    with pytest.raises(BrokerConnectionError, match="127.0.0.1:4002"):
+        client.connect("127.0.0.1", 4002, 21, 1.0)
+
+
+def test_al_reconectar_se_pide_todo_lo_que_pudo_cambiar(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    client.refresh()
+    assert sorted(ib.refreshed) == ["ejecuciones", "posiciones", "órdenes abiertas", "órdenes terminadas"]
+
+
+@pytest.mark.parametrize(("code", "lines_lost"), [(1101, True), (1102, False)])
+def test_cuando_el_gateway_recupera_su_conexion_con_ibkr_se_pide_todo_otra_vez(
+    ib_client: tuple[IbAsyncClient, _FakeIB], code: int, lines_lost: bool
+) -> None:
+    """Un corte de internet no cierra la conexión del motor con IB Gateway, así que no hay reconexión que lo pida: sin
+    esto, tras un «data lost» las posiciones se quedaban como estaban y la siguiente operación parecía un descuadre."""
+    client, ib = ib_client
+    client.subscribe_quote(SPY_C)
+    ib.errorEvent.emit(-1, 1100, "Connectivity between IB and the TWS has been lost.", None)
+    client.pump()
+    assert ib.refreshed == []  # sin conexión no hay nada que preguntar
+    ib.errorEvent.emit(-1, code, "Connectivity between IB and TWS has been restored", None)
+    assert ib.refreshed == []  # nunca desde el propio aviso
+    client.pump()
+    client.pump()
+    assert sorted(ib.refreshed) == ["ejecuciones", "posiciones", "órdenes abiertas", "órdenes terminadas"]
+    assert (client.read_tick(SPY_C) is None) is lines_lost
+
+
+def test_si_vuelve_a_caerse_al_pedirlo_se_pide_en_la_lectura_siguiente(
+    ib_client: tuple[IbAsyncClient, _FakeIB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ib = ib_client
+    ib.errorEvent.emit(-1, 1102, "Connectivity between IB and TWS has been restored", None)
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(ib, "reqAllOpenOrders", lambda: (_ for _ in ()).throw(ConnectionError("Not connected")))
+        client.pump()
+    client.pump()
+    assert len(ib.refreshed) == 4
+
+
+def test_las_ejecuciones_de_otros_dias_se_piden_con_su_filtro(
+    ib_client: tuple[IbAsyncClient, _FakeIB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ib = ib_client
+    client.request_past_executions(7)
+    assert [f.lastNDays for f in ib.filters] == [7]
+
+    async def never(_filter: Any) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(ib, "reqExecutionsAsync", never)
+    monkeypatch.setattr(ib_async_client, "_PAST_EXECUTIONS_TIMEOUT_S", 0.01)
+    with pytest.raises(TimeoutError):  # un Gateway que no contesta no deja colgado el motor
+        client.request_past_executions(7)
+
+
+def test_una_version_vieja_de_ib_async_no_sabe_pedirlas(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, _ = ib_client
+    client._lib.ExecutionFilter = lambda clientId=0, acctCode="": None  # noqa: N803
+    with pytest.raises(BrokerError, match="ib_async"):
+        client.request_past_executions(7)
+
+
+def test_las_lineas_de_precio_se_abren_una_vez_y_de_nuevo_tras_reconectar(
+    ib_client: tuple[IbAsyncClient, _FakeIB],
+) -> None:
+    client, ib = ib_client
+    assert client.read_tick(SPY_C) is None
+    client.subscribe_quote(SPY_C)
+    client.subscribe_quote(SPY_C)
+    assert len(ib.lines) == 1
+    tick = client.read_tick(SPY_C)
+    assert tick is not None and (tick.price, tick.day_volume, tick.source) == (230.5, 1000.0, "ibkr_vivo")
+
+    ib.lines.clear()  # se cae la conexión: IBKR olvida las líneas
+    client.connect("127.0.0.1", 4002, 21, 1.0)
+    assert client.read_tick(SPY_C) is None
+    client.subscribe_quote(SPY_C)
+    assert len(ib.lines) == 1
+    client.unsubscribe_quote(SPY_C)
+    client.unsubscribe_quote(SPY_C)
+    assert ib.lines == [] and client.read_tick(SPY_C) is None
+
+
+def test_el_tick_minimo_se_pregunta_una_vez_y_nunca_vale_cero(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    ib.min_ticks = []
+    with pytest.raises(BrokerError, match="no conoce"):
+        client.min_tick(SPY_C)
+    for bad in (Decimal("0"), None, 1.7976931348623157e308):  # el último es el «sin valor» de IBKR
+        ib.min_ticks = [bad]
+        with pytest.raises(BrokerError, match="tick mínimo inválido"):
+            client.min_tick(SPY_C)
+    ib.min_ticks = [Decimal("0.01")]
+    assert client.min_tick(SPY_C) == 0.01
+    ib.min_ticks = [Decimal("0.05")]
+    assert client.min_tick(SPY_C) == 0.01
+
+
+def test_las_posiciones_de_opciones_o_futuros_no_son_del_bot(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    ib._positions = [
+        SimpleNamespace(
+            account="DU1",
+            contract=SimpleNamespace(secType=kind, symbol="SPY", currency="USD", exchange="SMART"),
+            position=Decimal("2"),
+            avgCost=Decimal("400"),
+        )
+        for kind in ("OPT", "STK", "FUT")
+    ]
+    assert [p.contract.key for p in client.positions("DU1")] == ["STK:SPY:USD"]
+
+
+def test_el_precio_de_lo_que_se_tiene_sale_de_la_cartera(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
+    client, ib = ib_client
+    held = SimpleNamespace(secType="STK", symbol="SPY", currency="USD", exchange="ARCA")
+    ib._portfolio = [SimpleNamespace(contract=held, marketPrice=401.5)]
+    assert (client.market_price(SPY_C), client.price_source(SPY_C)) == (401.5, "ibkr_cartera")
+    ib._portfolio = [SimpleNamespace(contract=held, marketPrice=0.0)]  # IBKR aún no lo ha valorado
+    ib.reqTickers = lambda *c: [  # type: ignore[attr-defined]
+        SimpleNamespace(marketPrice=lambda: 402.0, close=None, marketDataType=1)
+    ]
+    assert (client.market_price(SPY_C), client.price_source(SPY_C)) == (402.0, "ibkr_vivo")
+
+
+def test_las_ordenes_de_una_posicion_salen_por_smart_aunque_ibkr_diga_su_bolsa(
+    ib_client: tuple[IbAsyncClient, _FakeIB],
+) -> None:
+    """IBKR da las posiciones con su bolsa (NASDAQ): un stop o un cierre enviado directo a ella se rechaza."""
+    client, ib = ib_client
+    stk = SimpleNamespace(secType="STK", symbol="AAPL", currency="USD", exchange="NASDAQ")
+    ib._positions = [SimpleNamespace(account="DU1", contract=stk, position=Decimal("5"), avgCost=Decimal("200"))]
+    (pos,) = client.positions("DU1")
+    client.place_order(OrderRequest("aitrader-1", "DU1", pos.contract, OrderAction.SELL, 5, "MKT", "DAY"))
+    assert ib.placed[0][0].exchange == "SMART"
+
+
 def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
     client, ib = ib_client
     stk = SimpleNamespace(secType="STK", symbol="SPY", currency="USD", exchange="ARCA")
@@ -302,6 +570,7 @@ def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -
         acctNumber="DU1",
         side="BOT",
         shares=Decimal("5"),
+        cumQty=Decimal("9"),
         price=Decimal("400.5"),
         time=datetime(2026, 12, 7, 15, 0, tzinfo=UTC),
     )
@@ -312,9 +581,10 @@ def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -
         SimpleNamespace(contract=opt, execution=ex, commissionReport=with_comm),  # opciones: no son nuestras
     ]
     (rep,) = client.executions()
-    assert (rep.side, rep.shares, rep.price, rep.commission, rep.contract.key) == (
+    assert (rep.side, rep.shares, rep.cumulative, rep.price, rep.commission, rep.contract.key) == (
         OrderAction.BUY,
         5.0,
+        9.0,
         400.5,
         None,
         "STK:SPY:USD",
@@ -340,6 +610,42 @@ def test_cliente_traduce_estados_y_posiciones(ib_client: tuple[IbAsyncClient, _F
     ib._positions = [SimpleNamespace(account="DU1", contract=stk, position=Decimal("-3"), avgCost=Decimal("401"))]
     (pos,) = client.positions("DU1")
     assert (pos.contract.key, pos.quantity, pos.avg_cost) == ("STK:SPY:USD", -3, 401)
+
+
+def _entry(status: str, message: str = "", code: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(status=status, message=message, errorCode=code)
+
+
+@pytest.mark.parametrize(
+    ("log", "status"),
+    [
+        ([_entry("Cancelled", "Error 201, reqId 43: Order rejected - reason:No permission", 201)], "rejected"),
+        ([_entry("Cancelled", "Error 202, reqId 43: Order Canceled - reason:Size too small", 202)], "rejected"),
+        # Alguien la cancela desde TWS: IBKR no da ningún motivo.
+        ([_entry("Cancelled", "Error 202, reqId 43: Order Canceled - reason:, contract: Stock(1)", 202)], "cancelled"),
+        # La cancela el bot: aunque IBKR ponga un motivo, es lo que se le pidió.
+        (
+            [_entry("PendingCancel"), _entry("Cancelled", "Error 202: Order Canceled - reason:by API", 202)],
+            "cancelled",
+        ),
+        # Un aviso de antes (la orden esperaba a la apertura) no es un rechazo.
+        ([_entry("ValidationError", "Warning 399: held until 09:30", 399), _entry("Cancelled")], "cancelled"),
+    ],
+)
+def test_una_orden_que_ibkr_no_acepta_no_es_una_cancelada(
+    ib_client: tuple[IbAsyncClient, _FakeIB], log: list[SimpleNamespace], status: str
+) -> None:
+    """ib_async deja las dos en «Cancelled»: un stop rechazado parecía cancelado y se mandaba otro sin esperar."""
+    client, ib = ib_client
+    ib._trades = [
+        SimpleNamespace(
+            order=SimpleNamespace(orderRef="aitrader-2", orderId=43),
+            orderStatus=SimpleNamespace(status="Cancelled", filled=Decimal("0"), remaining=Decimal("5")),
+            log=log,
+        )
+    ]
+    (update,) = client.order_updates()
+    assert update.status == OrderStatus(status) and "contract" not in update.message
 
 
 def test_sin_datos_en_vivo_usa_el_ultimo_cierre_del_historico(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:

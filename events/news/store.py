@@ -160,23 +160,38 @@ class NewsStore:
             except sqlite3.IntegrityError:
                 raise ValueError(f"{c.provider}/{c.news_id} ya está clasificada: no se reclasifica") from None
 
-    def unclassified(self, limit: int | None = None) -> list[NewsItem]:
-        """Noticias sin clasificar, de la más antigua a la más reciente (por llegada)."""
+    def unclassified(self, limit: int | None = None, *, since: datetime | None = None) -> list[NewsItem]:
+        """Noticias sin clasificar, de la más antigua a la más reciente (por llegada).
+
+        Con ``since`` (en vivo) solo las llegadas desde esa hora y al revés, la más reciente primero: si hay muchas y
+        ``limit`` corta, las que se quedan para luego son las viejas."""
         sql = (
             "SELECT n.* FROM news n LEFT JOIN news_classifications c "
             "ON c.provider=n.provider AND c.news_id=n.news_id WHERE c.news_id IS NULL "
-            "ORDER BY COALESCE(n.received_at, n.published_at), n.news_id"
         )
-        rows = self._db.execute(sql + ("" if limit is None else f" LIMIT {int(limit)}")).fetchall()
+        if since is None:
+            sql += "ORDER BY COALESCE(n.received_at, n.published_at), n.news_id"
+        else:
+            sql += "AND COALESCE(n.received_at, n.published_at) >= ? ORDER BY n.published_at DESC, n.news_id"
+        rows = self._db.execute(
+            sql + ("" if limit is None else f" LIMIT {int(limit)}"), () if since is None else (_iso(since),)
+        ).fetchall()
         return [self._item(r) for r in rows]
 
-    def classified(self) -> list[StoredNews]:
-        """Todas las noticias CON clasificación (el filtro por fecha lo hace quien consulta)."""
+    def classified(self, *, since: datetime | None = None) -> list[StoredNews]:
+        """Noticias CON clasificación. ``since``: solo las que llegaron, se publicaron o se clasificaron desde entonces
+        (en vivo se consulta en cada vuelta y el almacén no para de crecer); el filtro exacto lo hace quien consulta."""
+        recent = (
+            ""
+            if since is None
+            else "WHERE c.classified_at >= :since OR COALESCE(n.received_at, n.published_at) >= :since "
+        )
         rows = self._db.execute(
             "SELECT n.*, c.classified_at, c.model_id, c.prompt_version, c.input_text, c.raw_response, c.valid, "
             "c.tickers, c.category, c.severity, c.direction, c.is_scheduled, c.novelty, c.confidence "
             "FROM news n JOIN news_classifications c ON c.provider=n.provider AND c.news_id=n.news_id "
-            "ORDER BY n.provider, n.news_id"
+            f"{recent}ORDER BY n.provider, n.news_id",
+            {} if since is None else {"since": _iso(since)},
         ).fetchall()
         out: list[StoredNews] = []
         for r in rows:

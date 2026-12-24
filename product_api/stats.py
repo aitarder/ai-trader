@@ -16,12 +16,13 @@ Números no definidos (sin operaciones, sin pérdidas…) salen como ``null`` en
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from typing import Any
 
-from core.contracts import DecisionRecord, Direction, Fill, RiskDecision
+from core.contracts import DecisionRecord, Direction, Fill, Instrument, RiskDecision
 from engine.journal import EquityPoint
 from product_api.velas import FrameAt
 from validation.metrics import (
@@ -80,19 +81,21 @@ def _streaks(trades: Sequence[Trade]) -> tuple[int, int]:
     return best_w, best_l
 
 
-def _entry_decision(decisions: Sequence[DecisionRecord], trade: Trade) -> DecisionRecord | None:
-    best: DecisionRecord | None = None
-    for d in decisions:
-        p = d.verdict.proposal
-        if (
-            p.instrument == trade.instrument
-            and p.direction is trade.direction
-            and d.verdict.decision is not RiskDecision.BLOCK
-            and d.decided_at <= trade.opened_at
-            and (best is None or d.decided_at >= best.decided_at)
-        ):
-            best = d
-    return best
+class EntryDecisions:
+    """La decisión que originó cada operación (ver «Atribución» arriba), sin recorrer el diario entero por cada una."""
+
+    def __init__(self, decisions: Iterable[DecisionRecord]) -> None:
+        self._rows: dict[tuple[Instrument, Direction], list[DecisionRecord]] = defaultdict(list)
+        for d in decisions:
+            if d.verdict.decision is not RiskDecision.BLOCK:
+                self._rows[d.verdict.proposal.instrument, d.verdict.proposal.direction].append(d)
+        for rows in self._rows.values():
+            rows.sort(key=lambda d: d.decided_at)  # estable: a igual fecha manda la última apuntada
+
+    def origin(self, trade: Trade) -> DecisionRecord | None:
+        rows = self._rows.get((trade.instrument, trade.direction), [])
+        i = bisect_right(rows, trade.opened_at, key=lambda d: d.decided_at)
+        return rows[i - 1] if i else None
 
 
 def _equity_metrics(points: Sequence[EquityPoint]) -> dict[str, Any]:
@@ -143,11 +146,15 @@ def agent_stats(
     def keep(at: datetime) -> bool:
         return since is None or at.date() >= since
 
+    # Las operaciones y la decisión que las originó salen del diario entero. Con solo las ejecuciones desde ``since``,
+    # el cierre de una posición abierta antes parecía una entrada al revés, inventaba una posición abierta y
+    # descuadraba todas las operaciones siguientes de ese activo.
+    book = build_trade_book(fills)
+    trades = [t for t in book.closed if keep(t.closed_at)]
+    entries = EntryDecisions(decisions)
     decisions = [d for d in decisions if keep(d.decided_at)]
     fills = [f for f in fills if keep(f.filled_at)]
     curve = _dedupe_curve(e for e in equity if keep(e.at))
-    book = build_trade_book(fills)
-    trades = list(book.closed)
 
     wins = [t for t in trades if t.net_pnl > 0]
     losses = [t for t in trades if t.net_pnl < 0]
@@ -186,7 +193,7 @@ def agent_stats(
     attributed = 0
     listed: list[dict[str, Any]] = []
     for t in trades:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         votes: dict[str, str] = {}
         if entry is not None:
             attributed += 1

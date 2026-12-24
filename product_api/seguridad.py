@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from core.files import append_lines, read_lines, read_text, write_text
 from core.paths import REPO_DIR
 
 PIN_MIN, PIN_MAX = 4, 12
@@ -81,17 +82,14 @@ def wait_seconds(fails: int) -> int:
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(dict(data), ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text(path, json.dumps(dict(data), ensure_ascii=False, indent=2))
     with contextlib.suppress(OSError):
         path.chmod(0o600)
 
@@ -333,9 +331,8 @@ class SecurityService:
             "detalle": dict(detail or {}),
         }
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            with self._lock, self.events_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            with self._lock:
+                append_lines(self.events_path, [json.dumps(row, ensure_ascii=False)])
         except OSError:
             pass
         # «sin manifiesto» es lo normal al programar: queda en el registro de seguridad y en Salud, no en la actividad
@@ -346,7 +343,7 @@ class SecurityService:
     def events(self, limit: int = 100) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         try:
-            for line in self.events_path.read_text(encoding="utf-8").splitlines():
+            for line in read_lines(self.events_path):
                 try:
                     item = json.loads(line)
                 except ValueError:

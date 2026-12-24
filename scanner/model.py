@@ -92,7 +92,7 @@ class ScannerSource(Protocol):
     ``today(now)``: lista de activos del día (``now`` con zona horaria), de mejor a peor puntuación, nunca más de
     ``max_picks``. Si hoy aún no se escaneó, escanea; si ya se hizo (o se reinició el motor), devuelve la misma lista
     guardada, más las rotaciones intradía si están encendidas. No lanza por fallos de datos: devuelve la última lista
-    buena (``kind == "stale"``) o ``[]``.
+    buena (``kind == "stale"`` si es de otro día) o ``[]``, y el motor la vuelve a pedir cada media hora.
     """
 
     def today(self, now: datetime) -> list[ScannerPick]: ...

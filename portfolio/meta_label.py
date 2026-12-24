@@ -36,6 +36,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision, TradeProposal
+from core.files import write_text
 from portfolio.ml_weights import _entry_decision, _sigmoid
 from portfolio.voting import signal_vote
 
@@ -144,19 +145,21 @@ def samples_from_journal(decisions: Sequence[DecisionRecord], fills: Sequence[Fi
         own.sort(key=lambda f: f.filled_at)
         position = 0.0
         cash = 0.0
+        invested = 0.0  # valor de TODAS las compras de la entrada: IBKR puede ejecutar una orden en varios trozos
         opened_at: datetime | None = None
-        first: Fill | None = None
         for f in own:
             if opened_at is None and position == 0:
-                opened_at, cash, first = f.filled_at, 0.0, f
+                opened_at, cash, invested = f.filled_at, 0.0, 0.0
+            if position * f.quantity >= 0:  # abre o amplía (no reduce)
+                invested += abs(f.quantity) * f.price
             position += f.quantity
             cash += -f.quantity * f.price - f.costs
-            if abs(position) < 1e-9 and opened_at is not None and first is not None:
+            if abs(position) < 1e-9 and opened_at is not None:
                 decision = _entry_decision(entries.get(instrument, []), opened_at)
                 if decision is not None:
                     proposal = decision.verdict.proposal
                     sign = _SIGN[proposal.direction]
-                    risked = abs(first.quantity) * first.price * proposal.stop_distance
+                    risked = invested * proposal.stop_distance
                     won = cash > 0
                     net_r = cash / risked if risked > 0 else (1.0 if won else -1.0)
                     votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
@@ -172,7 +175,7 @@ def samples_from_journal(decisions: Sequence[DecisionRecord], fills: Sequence[Fi
                             won,
                         )
                     )
-                position, opened_at, first = 0.0, None, None
+                position, opened_at = 0.0, None
     out.sort(key=lambda s: s.closed_at)
     return out
 
@@ -444,15 +447,12 @@ class MetaStore:
         )
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
         payload = {
             "versions": [v.to_dict() for v in self.versions],
             "active_version": self.active_version,
             "pinned": self.pinned,
         }
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        write_text(self.path, json.dumps(payload, indent=2))
 
     @property
     def last(self) -> MetaModel | None:

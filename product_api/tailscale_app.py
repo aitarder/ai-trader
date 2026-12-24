@@ -10,6 +10,7 @@ internet, solo a tu red privada.
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 import threading
@@ -102,7 +103,13 @@ def _run_status(cmd: str) -> Run:  # pragma: no cover - programa real
     def run(args: Sequence[str]) -> str:
         # Con la sesión cerrada, tailscale puede salir con error pero aun así da el JSON.
         done = subprocess.run(  # noqa: S603
-            [cmd, *args], capture_output=True, text=True, timeout=6, check=False, stdin=subprocess.DEVNULL
+            [cmd, *args],
+            capture_output=True,
+            encoding="utf-8",  # el JSON es UTF-8: con la codificación de Windows, un nombre con «Á» lo rompía
+            errors="replace",
+            timeout=6,
+            check=False,
+            stdin=subprocess.DEVNULL,
         )
         return done.stdout
 
@@ -170,25 +177,62 @@ def estado(
     return base
 
 
+LOST_AFTER = 2  # comprobaciones seguidas sin respuesta para dar por perdida la dirección
+
+
+def accepts_connections(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 class TeamListener:
     """Segundo servidor (mismo ``app``) en la IP de Tailscale, para los compañeros. Un hilo, parable."""
 
-    def __init__(self, server_factory: Callable[[Any, str, int], Any] | None = None) -> None:
+    def __init__(
+        self,
+        server_factory: Callable[[Any, str, int], Any] | None = None,
+        probe: Callable[[str, int], bool] = accepts_connections,
+    ) -> None:
         self._factory = server_factory or self._uvicorn
+        self._probe = probe
         self._server: Any = None
         self._thread: threading.Thread | None = None
+        self._bound: tuple[str, int] | None = None
+        self._misses = 0
         self.address: str | None = None
         self.problem: str | None = None
 
     @staticmethod
-    def _uvicorn(app: Any, host: str, port: int) -> Any:  # pragma: no cover - servidor real
+    def _uvicorn(app: Any, host: str, port: int) -> Any:
         import uvicorn  # type: ignore[import-not-found,unused-ignore]
 
-        return uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False))
+        from product_api.red import event_loop
+
+        config = uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False, loop=event_loop())
+        return uvicorn.Server(config)
 
     @property
     def listening(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def lost(self) -> bool:
+        """``True`` si ya no contesta nadie en la dirección: la suelta para que se vuelva a abrir.
+
+        El hilo puede seguir vivo con el puerto cerrado (al hibernar) o con una dirección que ya no es la de este
+        ordenador (otra cuenta de Tailscale): la app decía «escuchando» y el móvil no entraba."""
+        if self._bound is None:
+            return False
+        if self._probe(*self._bound):
+            self._misses, self.problem = 0, None
+            return False
+        self._misses += 1
+        if self._misses < LOST_AFTER:
+            return False
+        self.stop()
+        return True
 
     def start(self, app: Any, *, ip: str | None, port: int, allowed: bool, why_not: str | None = None) -> bool:
         """``True`` si ha empezado a escuchar. ``allowed`` = hay tokens (``check_exposed_host`` o equipo en la app)."""
@@ -200,11 +244,17 @@ class TeamListener:
         if not allowed:
             self.problem = why_not or "Sin usuarios de equipo no abro la API a la red: crea el equipo primero."
             return False
+        closed_itself = self._thread is not None  # el intento anterior no ha podido abrir el puerto
         server = self._factory(app, ip, port)
         self._server = server
         self._thread = threading.Thread(target=server.run, name="panel-equipo", daemon=True)
         self._thread.start()
-        self.address, self.problem = f"http://{ip}:{port}", None
+        self.address, self._bound, self._misses = f"http://{ip}:{port}", (ip, port), 0
+        self.problem = (
+            f"No se puede abrir {ip}:{port}: puede que otro programa ya use ese puerto. Lo sigo intentando."
+            if closed_itself
+            else None
+        )
         return True
 
     def stop(self) -> None:
@@ -213,4 +263,4 @@ class TeamListener:
         if self._thread is not None:
             self._thread.join(5)
         self._thread = None
-        self.address = None
+        self.address, self._bound = None, None

@@ -5,7 +5,7 @@
 - Stops de las posiciones abiertas (dirección, tipo y ``stop_distance`` de la propuesta que las abrió).
 - Órdenes enviadas aún sin ejecutar (para no duplicarlas) y entradas soltadas sin ejecución (canceladas o
   anuladas por el kill-switch: si su ejecución llega tarde, recupera su stop aunque el motor se haya reiniciado).
-- Último lote de ejecuciones apuntado en el diario (si el broker lo repite tras un reinicio, no se apunta dos veces).
+- Número del último lote de ejecuciones apuntado en el diario (para que el broker no lo repita tras un reinicio).
 - Última vela evaluada de cada activo (para no volver a decidir sobre la misma vela tras reiniciar).
 - Último ``now`` (el reloj nunca retrocede).
 - S36: libro de operaciones cerradas (presupuesto diario del director) y contador del techo diario de ``risk/``.
@@ -16,14 +16,14 @@ Se guarda en JSON con escritura atómica (archivo temporal + renombrado).
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Fill, Instrument, StopKind
-from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
+from core.contracts import Direction, Instrument, StopKind
+from core.files import write_text
+from engine.journal import instrument_from_dict, instrument_to_dict, parse_dt
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +87,19 @@ class PendingOrder:
     # S38: niveles de salida parcial del plan del director para esta entrada (``PartialState.to_dict``), guardados
     # con la orden: si el motor se reinicia antes de ver la ejecución, el plan del director (en memoria) ya no está.
     partials: dict[str, Any] | None = None
+    # Lo ya ejecutado (sin signo). IBKR reparte una orden en varias ejecuciones: así la segunda se reconoce como de la
+    # misma orden y no como un stop del broker o una orden manual.
+    filled: float = 0.0
+
+    def takes(self, fill_quantity: float) -> bool:
+        """True si una ejecución con signo puede ser de esta orden: mismo sentido y, en una salida parcial, sin pasar
+        de lo que le falta (una venta mayor es el stop del broker, que saltó antes de poder cancelarlo)."""
+        if self.direction is Direction.FLAT:
+            if self.base_quantity and (fill_quantity > 0) == (self.base_quantity > 0):
+                return False
+            left = self.quantity - self.filled
+            return not self.partial or abs(fill_quantity) <= left + 1e-9 * max(1.0, self.quantity)
+        return (fill_quantity > 0) == (self.direction is Direction.LONG)
 
     def remaining(self, current_quantity: float) -> float:
         """Cantidad aún por ejecutar de una entrada, vista la posición actual (ejecuciones parciales)."""
@@ -106,7 +119,7 @@ class EngineState:
     stops: dict[Instrument, StopInfo] = field(default_factory=dict)
     pending: dict[Instrument, PendingOrder] = field(default_factory=dict)
     released: dict[Instrument, PendingOrder] = field(default_factory=dict)
-    last_fills: list[Fill] = field(default_factory=list)
+    last_batch: int | None = None
     last_seen: dict[Instrument, datetime] = field(default_factory=dict)
     last_now: datetime | None = None
     director: dict[str, Any] = field(default_factory=dict)  # memoria del director (salida por tiempo, S9)
@@ -143,7 +156,7 @@ class EngineState:
             ],
             "pending": [_pending_out(i, p) for i, p in self.pending.items()],
             "released": [_pending_out(i, p) for i, p in self.released.items()],
-            "last_fills": [fill_to_dict(f) for f in self.last_fills],
+            "last_batch": self.last_batch,
             "last_seen": [
                 {"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.last_seen.items()
             ],
@@ -184,7 +197,7 @@ class EngineState:
             },
             pending=dict(_pending_in(e) for e in data["pending"]),
             released=dict(_pending_in(e) for e in data.get("released", [])),
-            last_fills=[fill_from_dict(e) for e in data.get("last_fills", [])],
+            last_batch=None if data.get("last_batch") is None else int(data["last_batch"]),
             last_seen={instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in data["last_seen"]},
             last_now=parse_dt(data["last_now"]) if data.get("last_now") else None,
             director=dict(data.get("director") or {}),
@@ -223,6 +236,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "base_quantity": p.base_quantity,
         "partial": p.partial,
         "partials": p.partials,
+        "filled": p.filled,
     }
 
 
@@ -239,18 +253,13 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         base_quantity=None if base is None else float(base),
         partial=bool(e.get("partial", False)),
         partials=e.get("partials") if isinstance(e.get("partials"), dict) else None,
+        filled=float(e.get("filled", 0.0)),
     )
 
 
 def save_state(state: EngineState, path: Path) -> None:
     """Escritura atómica: nunca queda un archivo a medias."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(state.to_dict(), fh, ensure_ascii=False, indent=2, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    write_text(path, json.dumps(state.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def load_state(path: Path) -> EngineState | None:

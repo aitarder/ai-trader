@@ -8,6 +8,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from engine.backtest import run_backtest, summary
 from engine.narrator import daily_summary, explain, read_entries, sync_notices
 from engine.runner import EngineConfig
@@ -89,6 +91,26 @@ def test_estrategias_aprobadas_con_plazo_de_veto(tmp_path: Path) -> None:
     assert default_strategies(reader, UNIVERSE, now=now, path=tmp_path / "no-hay.json", veto_hours=24)
 
 
+def test_aprobada_con_parametros_que_ya_no_existen_no_para_el_motor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, now = tmp_path / "aprobadas.json", datetime(2026, 12, 14, tzinfo=UTC)
+    good = {"trend_v2": (True, "PASA"), "tsmom_v1": (True, "PASA"), "breakout_v1": (True, "PASA")}
+    record_validation(path, good, now, params={"trend_v2": {"slow_ma": 100.0}, "tsmom_v1": {"ya_no_existe": 1.0}})
+
+    def voting() -> dict[str, object]:
+        chosen = default_strategies(memory_reader(_bars()), UNIVERSE, now=now + timedelta(days=2), path=path)
+        return {s.strategy_id: s.metadata.params.get("slow_ma") for s in chosen[3:]}
+
+    assert voting() == {"breakout_v1": None, "trend_v2": 100.0}
+    assert "tsmom_v1 no se puede montar como se validó" in capsys.readouterr().err
+    # Una aprobación anterior a este cambio no dice con qué se validó: sigue votando con la config.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trend_v2"]["params"], data["tsmom_v1"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert voting() == {"breakout_v1": None, "trend_v2": 50.0}
+
+
 def test_avisos_en_lenguaje_llano(tmp_path: Path) -> None:
     _run(72.0, tmp_path / "bt")
     journal = tmp_path / "bt" / "journal.jsonl"
@@ -113,3 +135,18 @@ def test_avisos_en_lenguaje_llano(tmp_path: Path) -> None:
     }
     assert explain(blocked) == "No abro XOM largo: kill-switch activo (prueba): no se abren posiciones."
     assert explain({"type": "equity"}) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "symbol"),
+    [
+        ("sistema detenido, no abre posiciones (sí las cierra) hasta que lo mire una persona: descuadre", None),
+        ("el stop saltó en IBKR sin el bot conectado: -10", "SPY"),
+        ("la orden se ejecutó en IBKR sin el bot conectado: +10", "SPY"),
+        ("no se pudo dejar puesto el stop en IBKR (Error 201): se vuelve a intentar", "SPY"),
+        ("el stop vuelve a estar puesto en IBKR", "SPY"),
+    ],
+)
+def test_lo_que_cuenta_el_broker_sale_en_el_resumen_del_dia(message: str, symbol: str | None) -> None:
+    entry = {"type": "note", "message": message, "instrument": {"symbol": symbol} if symbol else None}
+    assert explain(entry) == (f"{symbol}: {message}" if symbol else message)

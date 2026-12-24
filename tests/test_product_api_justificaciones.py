@@ -137,6 +137,54 @@ def test_salida_parcial_y_stop_del_motor(tmp_path: Path) -> None:
     assert all(e["tipo"] == "venta" for e in out["eventos"][:2])
 
 
+def test_una_orden_rechazada_no_sale_como_compra(tmp_path: Path) -> None:
+    """16-12: IBKR rechazó los ETF (Error 201) y la pantalla decía «Vendió en corto … de SPY»."""
+    spy = Instrument("SPY", AssetClass.ETF)
+    short = rec(spy, Direction.SHORT, signals=(sig("trend_v2", Direction.SHORT, spy),))
+    entry = rec(AAPL, Direction.LONG, at_h=1)
+    exit_ = rec(AAPL, Direction.FLAT, at_h=2, reason="cerrar posición larga: la votación se vuelve en contra (x)")
+    again = rec(AAPL, Direction.FLAT, at_h=3, reason="cerrar posición larga: la votación se vuelve en contra (x)")
+
+    def note(at_h: float, message: str, inst: Instrument) -> Note:
+        return Note(T0 + timedelta(hours=at_h), message, inst)
+
+    notes = [
+        note(0.1, "entrada short cancelada o rechazada por el broker sin ejecutarse; se devuelve su hueco", spy),
+        note(2, "orden no enviada, el broker no la acepta: sin precio", AAPL),
+        note(2.1, "cierre (FLAT) cancelado o rechazado por el broker: la posición sigue abierta", AAPL),
+    ]
+    out = jus.justifications(write(tmp_path, [short, entry, exit_, again], [], notes), tmp_path / "no.json")
+    assert out["conteo"] == {"compra": 1, "venta": 1, "no_entra": 2, "mantener": 0}
+    venta, no_cerro, compra, rechazada = out["eventos"]
+    assert rechazada["que"].startswith("No vendió en corto SPY") and rechazada["a_favor"]
+    assert "cancelada o rechazada" in rechazada["puntos"][0]
+    assert no_cerro["que"].startswith("No cerró AAPL") and "sin precio" in no_cerro["puntos"][0]
+    assert compra["que"].startswith("Compró 10") and venta["que"].startswith("Vendió 10")
+
+
+def test_textos_en_singular_y_stop_que_acompana(tmp_path: Path) -> None:
+    entry = rec(AAPL, Direction.LONG, signals=(sig("trend_v2", Direction.LONG),))
+    stop = rec(AAPL, Direction.FLAT, at_h=9, reason="stop: cierre 109 cruza 110 (trailing, precio medio 100, x)")
+    out = jus.justifications(write(tmp_path, [entry, stop], []), tmp_path / "no.json")
+    salida, compra = out["eventos"]
+    assert "1 estrategia votó a que sube y ninguna en contra." in compra["puntos"]
+    assert "acompaña al precio" in salida["titular"] and "en contra hasta" not in salida["titular"]
+
+
+def test_mantener_no_mezcla_con_la_operacion_anterior(tmp_path: Path) -> None:
+    """Los «cambios recientes» de una posición nueva enseñaban las parciales de la anterior en el mismo valor."""
+    old, new = rec(AAPL, Direction.LONG), rec(AAPL, Direction.LONG, at_h=48)
+    notes = [
+        Note(T0 + timedelta(hours=5), "salida parcial 1/2 ejecutada", AAPL),
+        Note(T0 + timedelta(hours=50), "stop subido a la entrada", AAPL),
+    ]
+    path = write(tmp_path, [old, new], [], notes)
+    st = status(tmp_path, [{"symbol": "AAPL", "quantity": 10, "avg_price": 100.0, "last_price": 103.0, "stop": 96.3}])
+    (h,) = jus.justifications(path, st)["mantener"]
+    assert h["cambios_recientes"] == ["stop subido a la entrada"]
+    assert "apostando a que sube" in h["puntos"][0]
+
+
 def test_mantener_explica_por_que_sigue_abierta(tmp_path: Path) -> None:
     entry = rec(AAPL, Direction.LONG, signals=(sig("tsmom_v1", Direction.LONG),))
     path = write(tmp_path, [entry], [Fill(AAPL, T0 + timedelta(hours=1), 10, 100.0, 1.0)])

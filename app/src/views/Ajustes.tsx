@@ -2,12 +2,14 @@ import { BuscarBot } from "../components/BuscarBot";
 import { DineroReal } from "./DineroReal";
 import { ListoParaReal } from "./ListoParaReal";
 import { useEffect, useState } from "react";
+import { version } from "../../package.json";
 import { Icon } from "../components/Icon";
+import { NumberInput } from "../components/NumberInput";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
-import { ApiError, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
+import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
 import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
-import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
+import { DEFAULT_API_URL, cleanApiUrl, useSettings, type Theme } from "../lib/settings";
 import type { Mode, Status } from "../lib/types";
 import { useTeamMe } from "../lib/equipo";
 import type { TeamMe } from "../lib/typesEquipo";
@@ -40,25 +42,38 @@ export function Ajustes({ status, onAsistente, onLock }: { status: Resource<Stat
       <Preferences />
       <Alertas />
       <p className="muted" style={{ fontSize: 12, textAlign: "center" }}>
-        AI Trader 0.1 · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
+        AI Trader {version} · La app nunca habla con el broker: solo lee el motor y le deja órdenes de control.
       </p>
     </div>
   );
 }
 
-function Connection({ status }: { status: Resource<Status> }) {
-  const { settings, update } = useSettings();
+/**
+ * Dirección y token que se escriben en «Conexión con el motor» y en «Servidor del equipo». Son los mismos de la app: si
+ * cambian en otro sitio (la otra tarjeta, «Conectar mi móvil»), aquí también. Con los de antes en pantalla, guardar
+ * borraba el acceso recién creado.
+ */
+function useServerFields() {
+  const { settings } = useSettings();
   const [url, setUrl] = useState(settings.apiUrl);
   const [token, setToken] = useState(settings.token);
+  useEffect(() => setUrl(settings.apiUrl), [settings.apiUrl]);
+  useEffect(() => setToken(settings.token), [settings.token]);
+  return { url, setUrl, token, setToken, target: { apiUrl: cleanApiUrl(url) || DEFAULT_API_URL, token: token.trim() } };
+}
+
+function Connection({ status }: { status: Resource<Status> }) {
+  const { settings, update } = useSettings();
+  const { url, setUrl, token, setToken, target } = useServerFields();
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const dirty = url !== settings.apiUrl || token !== settings.token;
+  const dirty = target.apiUrl !== settings.apiUrl || target.token !== settings.token;
 
   const probe = async () => {
     setBusy(true);
     setTest(null);
     try {
-      const s = await apiRequest<Status>({ ...settings, apiUrl: url, token, demo: false }, "/estado");
+      const s = await apiRequest<Status>({ ...settings, ...target, demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS });
       setTest({ ok: true, text: s.motor ? "Conectado. El motor responde." : "Conectado. La API responde; el motor aún no ha dado ningún paso." });
       return true;
     } catch (e) {
@@ -70,13 +85,13 @@ function Connection({ status }: { status: Resource<Status> }) {
   };
 
   return (
-    <Card title="Conexión con el motor" subtitle="Dónde escucha la API local (python -m product_api)">
+    <Card title="Conexión con el motor" subtitle="Dirección del ordenador del bot. Si es este mismo, déjala como está">
       <form
         style={{ display: "flex", flexDirection: "column", gap: 14 }}
         onSubmit={async (e) => {
           e.preventDefault();
           await probe();
-          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim() });
+          update(target);
           status.refresh();
         }}
       >
@@ -119,16 +134,10 @@ function Capital({ status }: { status: Resource<Status> }) {
   const api = useApiClient();
   const toast = useToast();
   const current = status.data?.motor?.allocated_capital ?? null;
-  const [value, setValue] = useState("");
+  const [edit, setEdit] = useState<number | null>(null); // lo escrito, si vale; si no, sigue el del motor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (current !== null && value === "") setValue(String(current));
-  }, [current, value]);
-
-  const n = Number(value);
-  const valid = value.trim() !== "" && Number.isFinite(n) && n > 0;
+  const changed = edit !== null && edit !== current;
 
   return (
     <Card title="Capital asignado" subtitle="Todos los tamaños se calculan sobre esta cifra, nunca sobre el saldo total de la cuenta">
@@ -136,12 +145,12 @@ function Capital({ status }: { status: Resource<Status> }) {
         className="form-row"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!valid) return;
+          if (!changed) return;
           setBusy(true);
           setError(null);
           try {
-            await api("/capital", { method: "PUT", body: { valor: n } });
-            toast(`Capital de ${money(n, "USD", 0)} enviado: el motor lo aplica en segundos`);
+            await api("/capital", { method: "PUT", body: { valor: edit } });
+            toast(`Capital de ${money(edit, "USD", 0)} enviado: el motor lo aplica en segundos`);
             status.refresh();
           } catch (err) {
             setError(err instanceof ApiError ? err.message : String(err));
@@ -152,11 +161,13 @@ function Capital({ status }: { status: Resource<Status> }) {
       >
         <div className="field" style={{ width: 220 }}>
           <label htmlFor="capital">USD</label>
-          <input id="capital" className="input" type="number" min={1} step="any" value={value} onChange={(e) => setValue(e.target.value)} disabled={current === null} />
+          <NumberInput id="capital" className="input" thousands min={1} value={edit ?? current} onChange={setEdit} disabled={current === null} />
         </div>
-        <button type="submit" className="btn primary" disabled={!valid || busy || n === current}>Aplicar</button>
+        <button type="submit" className="btn primary" disabled={!changed || busy}>Aplicar</button>
         <span className="muted" style={{ fontSize: 12.5, alignSelf: "center" }}>
-          {current === null ? "Disponible cuando el motor esté conectado." : `Ahora: ${money(current, "USD", 0)}`}
+          {current === null
+            ? "Disponible cuando el motor esté conectado."
+            : `Ahora: ${money(current, "USD", 0)}${changed ? ` · Pasará a: ${money(edit, "USD", 0)}` : ""}`}
         </span>
       </form>
       {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5, marginTop: 8 }}>{error}</div> : null}
@@ -260,18 +271,18 @@ function Preferences() {
 function TeamServer({ status }: { status: Resource<Status> }) {
   const { settings, update } = useSettings();
   const me = useTeamMe();
+  const { url, setUrl, token, setToken, target } = useServerFields();
   const [user, setUser] = useState(settings.user);
-  const [url, setUrl] = useState(settings.apiUrl);
-  const [token, setToken] = useState(settings.token);
+  useEffect(() => setUser(settings.user), [settings.user]);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const probe = async () => {
     setBusy(true);
     setTest(null);
-    const trial = { ...settings, apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), demo: false };
+    const trial = { ...settings, ...target, demo: false };
     try {
-      await apiRequest<Status>(trial, "/estado");
+      await apiRequest<Status>(trial, "/estado", { timeoutMs: PING_TIMEOUT_MS });
     } catch (e) {
       setTest({ ok: false, text: e instanceof ApiError ? e.message : String(e) });
       setBusy(false);
@@ -304,7 +315,7 @@ function TeamServer({ status }: { status: Resource<Status> }) {
         onSubmit={async (e) => {
           e.preventDefault();
           await probe();
-          update({ apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), user: user.trim().toLowerCase() });
+          update({ ...target, user: user.trim().toLowerCase() });
           status.refresh();
           me.refresh();
         }}

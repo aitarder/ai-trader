@@ -220,7 +220,7 @@ def test_posicion_adoptada_toma_el_instrument_del_universo(tmp_path: Path) -> No
     settings = make_settings(tmp_path, on_startup_mismatch="adopt")
     client = FakeIbkrClient()
     client.manual_trade(IbkrBroker(client, FakeCosts(), make_settings(), initial_cash=1.0)._contract(SPY), 7, 400.0)
-    plain = IbkrBroker(client, FakeCosts(), settings, initial_cash=10_000.0)
+    plain = IbkrBroker(client, FakeCosts(), settings, initial_cash=10_000.0, sleep=lambda _: None)
     plain.configure(allocated_capital=10_000.0, kill_switch_active=False)
     plain.connect(T0)
     assert [p.instrument for p in plain.state(T0).positions] == [contract_to_instrument(plain._contract(SPY))]

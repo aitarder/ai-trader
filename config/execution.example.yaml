@@ -33,7 +33,8 @@ ibkr:
   # posición cambia. Déjalo en true: protege la posición aunque el sistema se caiga.
   protective_stops: true
   # Tras enviar una entrada se espera hasta estos segundos a que IBKR la ejecute y su stop sale en ese mismo paso
-  # (antes salía en el paso siguiente: la posición pasaba un paso sin stop en IBKR). 0 = sin espera.
+  # (antes salía en el paso siguiente: la posición pasaba un paso sin stop en IBKR). Lo mismo al cancelar un stop
+  # para cerrar, vender una parte o cambiarlo: lo que esperaba a la cancelación sale en ese paso. 0 = sin espera.
   entry_fill_wait_s: 5
   ledger_path: var/ibkr_paper_ledger.json   # libro propio del sistema (cash, posiciones, órdenes); no se sube
 

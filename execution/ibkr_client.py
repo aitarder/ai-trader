@@ -148,6 +148,7 @@ class ExecutionReport:
     time: datetime
     commission: float | None = None
     commission_currency: str = ""
+    cumulative: float = 0.0  # lo que llevaba ejecutado la orden, contando esta
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +195,12 @@ class IbkrClient(Protocol):
         ...
 
     def refresh(self) -> None:
-        """Vuelve a pedir a IBKR órdenes abiertas/terminadas y ejecuciones (tras reconectar)."""
+        """Vuelve a pedir a IBKR órdenes abiertas/terminadas y ejecuciones (tras reconectar). Solo da las de hoy."""
+        ...
+
+    def request_past_executions(self, days: int) -> None:
+        """Pide también las ejecuciones de los últimos ``days`` días (máximo 7); si IBKR las da, salen en
+        ``executions``. IB Gateway puede no darlas: su documentación solo promete las de hoy."""
         ...
 
     def positions(self, account: str) -> Sequence[BrokerPosition]: ...

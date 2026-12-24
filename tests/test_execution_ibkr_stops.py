@@ -10,7 +10,14 @@ import pytest
 
 from core.contracts import Direction, StopKind
 from execution.ibkr_broker import IbkrBroker
-from execution.ibkr_client import BrokerError, ContractSpec, OrderAction, OrderStatus, SecType
+from execution.ibkr_client import (
+    BrokerConnectionError,
+    BrokerError,
+    ContractSpec,
+    OrderAction,
+    OrderStatus,
+    SecType,
+)
 from tests.helpers_execution import AAPL, BTC, SPY, T0, FakeCosts, FakeIbkrClient, make_broker, make_settings, verdict
 
 T1 = T0 + timedelta(minutes=5)
@@ -134,12 +141,11 @@ def test_flat_cancels_the_stop_first_and_closes_after_the_confirmation() -> None
     assert live_stops(broker) == [] and len(client.placed) == 3  # ni se repone el stop ni queda la especificación
 
 
-def test_flat_with_instant_cancellation_closes_on_the_next_sync() -> None:
+def test_flat_with_instant_cancellation_closes_in_the_same_call() -> None:
     broker, client = stop_world()
     enter(broker, client)
     broker.submit(verdict(SPY, Direction.FLAT, 10), T2)
-    broker.fills(T2)
-    assert client.placed[-1].order_type == "MKT"
+    assert (client.placed[-1].order_type, client.placed[-1].quantity) == ("MKT", 10)
 
 
 def test_a_stop_that_fires_while_the_flat_waits_leaves_nothing_to_close() -> None:
@@ -189,8 +195,33 @@ def test_a_rejected_stop_is_retried_on_the_next_sync(caplog: pytest.LogCaptureFi
     with caplog.at_level(logging.ERROR):
         broker.fills(T1)
     assert "stop de STK:SPY:USD no enviado" in caplog.text and broker.protective_orders() == []
+    ((instrument, note),) = broker.take_notes()  # también al diario: hasta que lo haya, IBKR no protege nada
+    assert instrument == SPY and note.startswith("no se pudo dejar puesto el stop") and "fuera de rango" in note
     broker.fills(T2)
     assert len(live_stops(broker)) == 1 and client.placed[-1].order_type == "STP"
+
+
+def test_a_stop_without_a_valid_tick_is_retried_until_ibkr_gives_one(caplog: pytest.LogCaptureFixture) -> None:
+    broker, client = stop_world()
+    client.ticks[SPY_C.key] = 0.0
+    enter(broker, client)
+    assert "stop de STK:SPY:USD no enviado" in caplog.text and broker.protective_orders() == []
+    client.ticks[SPY_C.key] = 0.01
+    broker.fills(T2)
+    assert [o.quantity for o in broker.protective_orders()] == [10]
+
+
+def test_a_connection_lost_while_sending_the_stop_leaves_exactly_one() -> None:
+    broker, client = stop_world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    client.drop_on_place = True
+    with pytest.raises(BrokerConnectionError):
+        broker.fills(T1)
+    broker.fills(T2)
+    broker.fills(T3)
+    alive = [o for o in client.orders.values() if o.request.order_type == "STP" and not o.status.is_terminal]
+    assert len(alive) == 1 and live_stops(broker) == [alive[0].request.order_ref]
 
 
 def test_a_stop_lost_after_reconnecting_is_replaced() -> None:
@@ -346,9 +377,8 @@ def test_a_partial_exit_keeps_the_level_a_trailing_stop_had_reached() -> None:
     for price in (120.0, 116.0):
         client.prices[SPY_C.key] = price
         broker.state(T2)
-    broker.submit_partial(verdict(SPY, Direction.FLAT, 4), T2)
     assert broker.trail_stop(SPY)
-    broker.fills(T3)
+    broker.submit_partial(verdict(SPY, Direction.FLAT, 4), T2)
     stop = client.placed[-1]
     assert (stop.quantity, stop.trail_stop_price) == (6, 114.0)  # antes volvía a la entrada (100)
 

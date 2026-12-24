@@ -25,11 +25,14 @@ from portfolio.trade_plan import TradePlan
 
 @runtime_checkable
 class SupportsPartialExit(Protocol):
-    """Broker que sabe cerrar solo una parte de una posición y subir su stop a la entrada."""
+    """Broker que sabe cerrar solo una parte de una posición y subir su stop a la entrada.
 
-    def submit_partial(self, verdict: RiskVerdict, now: Any) -> None: ...
+    Orden de las llamadas: primero ``move_stop_to_breakeven`` (y ``trail_stop``) y después ``submit_partial``. Un broker
+    real tiene que reponer el stop con la cantidad que queda al enviar la parcial, y lo repone con lo que ya sabe."""
 
     def move_stop_to_breakeven(self, instrument: Instrument) -> bool: ...
+
+    def submit_partial(self, verdict: RiskVerdict, now: Any) -> None: ...
 
 
 @runtime_checkable

@@ -6,16 +6,20 @@ bajo y el Sharpe deflactado sale optimista: por eso aquí se registra todo, tamb
 
 Reglas:
 - Archivo JSON Lines (una prueba por línea) que **solo crece**: nada se borra ni se reescribe. Una línea corrupta es
-  un error, nunca se salta (saltarla contaría menos pruebas).
+  un error, nunca se salta (saltarla contaría menos pruebas). La única excepción es la última si quedó a medias
+  (apagón, o la app se actualizó con la validación en marcha): esa prueba no llegó a registrarse y se repite al
+  relanzar. Antes, una línea cortada dejaba sin poder validar nada más hasta arreglar el archivo a mano.
 - Sharpe, asimetría y curtosis se guardan **por periodo, sin anualizar** (curtosis no en exceso: normal = 3), que es
   como los usa el Sharpe deflactado. Pruebas con distinta frecuencia (``periods_per_year``, p. ej. 365 con un
   universo con cripto y 252 solo con acciones) no se comparan tal cual: ``stats(..., periods_per_year=x)`` pasa cada
   Sharpe por periodo a la frecuencia ``x`` (mismo Sharpe anualizado: ``SR · sqrt(ppy / x)``) y **cuentan todas** en
   el nº de pruebas (no se descarta ninguna: eso haría el Sharpe deflactado menos exigente). Sin ``periods_per_year``
   y con frecuencias mezcladas, ``stats`` da error.
-- Huella (``fingerprint``) = estrategia + parámetros + ventana de datos + frecuencia. Repetir exactamente la misma
-  prueba queda anotado, pero cuenta una sola vez: si no, las copias inflarían el nº de pruebas y, peor, encogerían la
-  varianza de Sharpes (lo que haría el Sharpe deflactado **menos** exigente). Cuenta la primera aparición.
+- Huella (``fingerprint``) = estrategia + parámetros + ventana de datos + frecuencia + ``dataset`` (qué activos y qué
+  velas). Repetir exactamente la misma prueba queda anotado, pero cuenta una sola vez: si no, las copias inflarían el
+  nº de pruebas y, peor, encogerían la varianza de Sharpes (lo que haría el Sharpe deflactado **menos** exigente).
+  Cuenta la primera aparición. Sin ``dataset``, validar lo mismo con otros activos (ETF y luego acciones) o con velas
+  de 1 h pasaba por una repetición: no sumaba pruebas y se deflactaba con los Sharpes de los otros datos.
 - Una prueba sin Sharpe definido (sin operaciones o retornos constantes) cuenta en el nº de pruebas (se intentó)
   pero no en la varianza de Sharpes.
 - Si hay varias pruebas pero menos de 2 con Sharpe definido, la varianza de Sharpes no se puede estimar y
@@ -64,6 +68,7 @@ class Trial:
     fingerprint: str
     notes: str = ""
     returns: tuple[float, ...] | None = field(default=None, repr=False)  # solo si se pidió guardarlos (para la PBO)
+    dataset: str = ""  # activos y velas usados; vacío en los registros antiguos
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,15 +87,18 @@ def fingerprint(
     data_start: datetime,
     data_end: datetime,
     periods_per_year: float,
+    dataset: str = "",
 ) -> str:
     """Huella estable de una prueba (no depende del orden de los parámetros)."""
-    payload = {
+    payload: dict[str, Any] = {
         "strategy_id": strategy_id,
         "params": {k: float(v) for k, v in sorted(params.items())},
         "data_start": data_start.astimezone(UTC).isoformat(),
         "data_end": data_end.astimezone(UTC).isoformat(),
         "periods_per_year": float(periods_per_year),
     }
+    if dataset:  # sin él, la huella es la de siempre
+        payload["dataset"] = dataset
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -118,6 +126,7 @@ class TrialRegistry:
         notes: str = "",
         store_returns: bool = False,
         now: datetime | None = None,
+        dataset: str = "",
     ) -> Trial:
         """Registra una prueba a partir de sus retornos por periodo **netos de costes** y la devuelve.
 
@@ -159,9 +168,10 @@ class TrialRegistry:
             sharpe=sharpe,
             skew=skew,
             kurtosis=kurt,
-            fingerprint=fingerprint(strategy_id, clean_params, data_start, data_end, periods_per_year),
+            fingerprint=fingerprint(strategy_id, clean_params, data_start, data_end, periods_per_year, dataset),
             notes=notes,
             returns=tuple(values) if store_returns else None,
+            dataset=dataset,
         )
         self._append(trial)
         return trial
@@ -245,9 +255,9 @@ class TrialRegistry:
         missing = [t.trial_id for t in unique if t.returns is None]
         if missing:
             raise ValueError(f"{len(missing)} pruebas de {scope} no guardaron sus retornos (store_returns=True)")
-        keys = {(t.data_start, t.data_end, t.periods_per_year, t.n_obs) for t in unique}
+        keys = {(t.data_start, t.data_end, t.periods_per_year, t.n_obs, t.dataset) for t in unique}
         if len(keys) > 1:
-            raise ValueError("las pruebas no comparten ventana de datos, frecuencia y nº de observaciones")
+            raise ValueError("las pruebas no comparten datos: ventana, frecuencia, nº de observaciones o activos")
         return unique, tuple(t.returns for t in unique if t.returns is not None)
 
     # --- persistencia ---
@@ -255,8 +265,18 @@ class TrialRegistry:
     def _append(self, trial: Trial) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(_to_json(trial), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        lead = ""
+        if self._path.exists():
+            data = self._path.read_bytes()
+            tail = data[data.rfind(b"\n") + 1 :]
+            if tail:  # el último registro se cortó: pegado a él, el nuevo también se perdería
+                try:
+                    json.loads(tail)
+                    lead = "\n"  # estaba entero: solo le faltaba el salto de línea
+                except ValueError:
+                    os.truncate(self._path, len(data) - len(tail))
         with self._path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+            fh.write(lead + line + "\n")
             fh.flush()
             os.fsync(fh.fileno())
 
@@ -274,6 +294,8 @@ class TrialRegistry:
                         raise TypeError("la línea no es un objeto JSON")
                     trials.append(_from_json(raw))
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    if not line.endswith("\n"):
+                        break  # la última, a medias: ver el docstring del módulo
                     raise ValueError(f"{self._path}:{number}: línea de registro corrupta ({exc})") from exc
         return trials
 
@@ -303,6 +325,7 @@ def _to_json(trial: Trial) -> dict[str, Any]:
         "fingerprint": trial.fingerprint,
         "notes": trial.notes,
         "returns": list(trial.returns) if trial.returns is not None else None,
+        "dataset": trial.dataset,
     }
 
 
@@ -336,4 +359,5 @@ def _from_json(raw: dict[str, Any]) -> Trial:
         fingerprint=str(raw["fingerprint"]),
         notes=str(raw["notes"]),
         returns=None if returns is None else tuple(float(r) for r in returns),
+        dataset=str(raw.get("dataset", "")),
     )

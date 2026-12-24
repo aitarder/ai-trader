@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
+import pytest
 from fastapi.testclient import TestClient
 
 from engine_ai.client import ClaudeReply, LabConfig
@@ -31,15 +34,16 @@ SEC = f"""<?xml version="1.0" encoding="ISO-8859-1" ?><feed xmlns="http://www.w3
 
 
 class FakeHttp:
-    def __init__(self, fail: set[str] | None = None) -> None:
+    def __init__(self, fail: set[str] | None = None, error: Exception | None = None) -> None:
         self.urls: list[str] = []
         self.fail = fail or set()
+        self.error = error or OSError("caída")
 
     def __call__(self, url: str, headers: Mapping[str, str]) -> str:
         self.urls.append(url)
         for part in self.fail:
             if part in url:
-                raise OSError("caída")
+                raise self.error
         if "finnhub.io/api/v1/news?" in url:
             return json.dumps([{"id": 1, "headline": "Fed holds rates steady", "datetime": TS, "source": "Reuters"}])
         if "company-news" in url:
@@ -128,6 +132,23 @@ def test_sin_clave_y_fuente_caida_no_paran_lo_demas(tmp_path: Path) -> None:
     assert any("Yahoo Finanzas" in n["fuentes"] for n in v["noticias"])
 
 
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (URLError("getaddrinfo failed"), "sin conexión"),
+        (HTTPError("https://x", 401, "Unauthorized", Message(), None), "la clave no vale"),
+        (HTTPError("https://x", 429, "Too Many Requests", Message(), None), "demasiadas peticiones seguidas"),
+        (HTTPError("https://x", 502, "Bad Gateway", Message(), None), "su servidor da error 502"),
+        (json.JSONDecodeError("Expecting value", "<html>", 0), "su respuesta no se entiende"),
+    ],
+)
+def test_por_que_falla_una_fuente_se_dice_en_palabras(tmp_path: Path, error: Exception, reason: str) -> None:
+    """La pantalla enseñaba el nombre del error de Python («AAPL: URLError»)."""
+    http = FakeHttp(fail={"finnhub", "yahoo"}, error=error)
+    details = {f["id"]: f["detalle"] for f in _svc(tmp_path, http).vista()["fuentes"]}
+    assert details["yahoo"] == f"AAPL: {reason}" and details["finnhub"].startswith(f"mercado: {reason}; ")
+
+
 def test_filtros(tmp_path: Path) -> None:
     svc = _svc(tmp_path, FakeHttp())
     assert {n["tipo"] for n in svc.vista(tipo="analistas")["noticias"]} == {"analistas"}
@@ -167,6 +188,79 @@ def test_merge_y_classify_son_deterministas() -> None:
     assert classify(a) == classify(a)
     down = classify(Noticia("z", "Citi downgrades Tesla to Sell", NOW, ("C",)))
     assert down.tipo == "analistas" and down.tono == "negativa"
+
+
+def test_mismo_titular_otro_dia_es_otra_noticia() -> None:
+    """«Stock market today» sale cada día: juntas, la de hoy tomaba la hora de la de ayer y desaparecía de la lista."""
+    today = Noticia("x:2", "Stock market today: live updates", NOW, ("Yahoo",))
+    older = Noticia("x:1", "Stock market today: live updates", NOW - timedelta(days=1), ("Yahoo",))
+    assert [n.hora for n in merge([[today, older]])] == [today.hora, older.hora]
+    # Los titulares sin letras latinas (o solo con signos) tampoco se juntan entre sí
+    raros = [
+        Noticia("a", "東京株式市場", NOW, ("A",)),
+        Noticia("b", "日本銀行", NOW, ("A",)),
+        Noticia("c", "…", NOW, ()),
+    ]
+    assert len(merge([[*raros, Noticia("d", "!!", NOW, ())]])) == 4
+
+
+def test_la_hora_del_pacifico_no_es_un_precio_objetivo() -> None:
+    call = Noticia("x", "Nvidia to host quarterly earnings call", NOW, ("A",), resumen="Today at 2:00 p.m. PT")
+    assert classify(call).tipo == "resultados"
+    for text, tono in (("PT raised to $200 at Citi", "positiva"), ("Citi cuts PT on Tesla", "negativa")):
+        assert (classify(Noticia("y", text, NOW, ("A",))).tipo, classify(Noticia("y", text, NOW, ("A",))).tono) == (
+            "analistas",
+            tono,
+        )
+
+
+def test_una_caida_momentanea_no_vacia_la_pantalla(tmp_path: Path) -> None:
+    """Si una fuente falla en una pasada, se enseña lo último que dio (marcada como caída), no una pantalla vacía."""
+    http = FakeHttp()
+    now = [NOW]
+    svc = NoticiasService(
+        lambda: None, lambda: ("AAPL",), lambda: "k", http_get=http, clock=lambda: now[0], background=False
+    )
+    before = svc.vista()
+    http.fail = {"finnhub", "yahoo", "sec.gov"}
+    now[0] += timedelta(minutes=6)
+    after = svc.vista()
+    assert {f["estado"] for f in after["fuentes"] if f["id"] != "motor"} == {"error"}
+    assert [n["id"] for n in after["noticias"]] == [n["id"] for n in before["noticias"]] != []
+    assert after["consenso"] == before["consenso"] != [] and after["proximos_resultados"] != []
+
+
+def test_buscar_con_una_pasada_en_marcha_no_se_pierde(tmp_path: Path) -> None:
+    """El valor buscado mientras se actualizaba (o el 13.º buscado) no salía hasta 5 minutos después."""
+    http = FakeHttp()
+    svc = _svc(tmp_path, http, held=())
+    svc._running = True  # hay una pasada en marcha que salió sin TSLA
+    svc.vista(simbolo="TSLA")
+    svc._running = False
+    svc.vista(simbolo="TSLA")
+    assert any("symbol=TSLA" in u for u in http.urls)
+    for i in range(14):
+        svc.vista(simbolo=f"AA{i}")
+        assert any(f"symbol=AA{i}&" in u for u in http.urls), i
+    n = len(http.urls)
+    svc.vista(simbolo="AA13")  # ya está: no se vuelve a pedir hasta que toque
+    assert len(http.urls) == n
+
+
+def test_almacen_danado_no_impide_explicar(tmp_path: Path) -> None:
+    bad = tmp_path / "news.sqlite"
+    bad.write_bytes(b"esto no es una base de datos" * 50)
+    svc = NoticiasService(
+        lambda: bad, lambda: ("AAPL",), lambda: "k", http_get=FakeHttp(), clock=lambda: NOW, background=False
+    )
+    v = svc.vista()
+    assert next(f for f in v["fuentes"] if f["id"] == "motor")["estado"] == "error"
+    assert svc.buscar(v["noticias"][0]["id"]) is not None
+
+
+def test_los_contadores_cuentan_con_los_demas_filtros(tmp_path: Path) -> None:
+    v = _svc(tmp_path, FakeHttp()).vista(solo_cartera=True)
+    assert sum(v["tipos"].values()) == v["total"]
 
 
 class FakeClaude:

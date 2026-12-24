@@ -8,6 +8,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -39,9 +40,9 @@ def test_parquet_lee_de_memoria_y_nota_si_otro_proceso_cambia_el_archivo(tmp_pat
     reads: list[Path] = []
     original = backend._read
 
-    def counting(path: Path, instrument: Instrument) -> list[Bar]:
+    def counting(path: Path, instrument: Instrument, only: Literal["first", "last"] | None = None) -> list[Bar]:
         reads.append(path)
-        return original(path, instrument)
+        return original(path, instrument, only)
 
     backend._read = counting  # type: ignore[method-assign]
     for _ in range(50):
@@ -146,6 +147,49 @@ def test_yahoo_en_paralelo_avisos_en_orden_y_se_salta_lo_que_no_toca() -> None:
     assert sorted(SlowSource.calls) == sorted(symbols[:-1])
     assert 1 < SlowSource.peak <= 4
     assert len(notes) == 1 and "FAIL" in notes[0]
+
+
+class SlowYahoo:
+    """Cada petición cuesta ``seconds`` del reloj de mentira (compartido) y trae ``bars``."""
+
+    name = "yahoo"
+    session_timeframe = "1h"
+
+    def __init__(self, seconds: float, bars: Sequence[RawBar] = ()) -> None:
+        self.seconds, self.bars = seconds, list(bars)
+        self.now = 0.0
+        self.asked: list[str] = []
+        self._lock = threading.Lock()
+
+    def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
+        with self._lock:
+            self.now += self.seconds
+            self.asked.append(instrument.symbol)
+        return self.bars
+
+
+def test_si_yahoo_no_contesta_el_paso_no_pasa_del_tiempo_del_vigilante() -> None:
+    """Con Yahoo mudo, 90 valores eran 31 minutos: el vigilante cerraba el motor a los 20, una y otra vez."""
+    store = BarStore(MemoryBackend())
+    cfg: DataConfig = load_data_config()
+
+    def step(yahoo: SlowYahoo, count: int) -> list[str]:
+        assets = [LiveAsset(stock(f"S{i}"), "yahoo:1h") for i in range(count)]
+        return refresh_bars(
+            assets, store, cfg, T0 + timedelta(minutes=10), refresh_days=10, history_start=T0 - timedelta(days=30),
+            source_factory=lambda spec, c: yahoo, clock=lambda: yahoo.now,
+        )  # fmt: skip
+
+    mute = SlowYahoo(20.0)
+    notes = step(mute, 90)
+    assert len(mute.asked) <= 8 and mute.now <= 160.0
+    assert notes and all("Yahoo no contesta" in note for note in notes)
+    refused = SlowYahoo(0.2)  # contesta enseguida que no hay nada: se pregunta por todos
+    assert step(refused, 90) == [] and len(refused.asked) == 90
+    slow = SlowYahoo(12.0, [RawBar(T0, 10.0, 11.0, 9.0, 10.5, 100.0)])  # lento, pero trae velas
+    assert step(slow, 30) == [] and len(slow.asked) == 30
+    endless = SlowYahoo(60.0, slow.bars)
+    assert step(endless, 90) and endless.now <= 480.0 + 5 * 60.0
 
 
 # --- ritmo fijo ------------------------------------------------------------------------------------------------------

@@ -20,6 +20,7 @@ from engine.live_analysis import (
     LiveAnalysis,
     LiveAnalysisConfig,
 )
+from engine.realtime import RealtimeConfig
 from engine.runner import EngineConfig
 from execution.ibkr_client import ContractSpec
 from execution.live_quotes import IbkrQuoteFeed, LiveQuote, RawTick, streamable
@@ -137,6 +138,56 @@ def test_noticia_importante_no_se_repite_y_filtra() -> None:
     assert an.poll(T0 + timedelta(minutes=2)) == []
 
 
+def test_la_noticia_espera_a_que_haya_un_precio_reciente() -> None:
+    """Con Yahoo caído (o en el primer minuto de la sesión) la noticia se daba por vista sin decidir nada; y si el feed
+    repetía su último precio, se decidía con uno de hacía una hora."""
+
+    class OldFeed(FakeFeed):
+        def quotes(self, now: datetime) -> Mapping[Instrument, LiveQuote]:
+            return {i: LiveQuote(i, p, v, self.now) for i, (p, v) in self.data.items()}
+
+    feed = OldFeed()
+    news = FakeNews([ImportantNews("n1", T0 + timedelta(minutes=60), (SPY,), 0.9, "Powell sorprende")])
+    an = LiveAnalysis(LiveAnalysisConfig(enabled=True), feed, news)
+    assert an.poll(T0 + timedelta(minutes=61)) == []  # sin precio
+    feed.set(SPY, 100.0, 1)
+    assert an.poll(T0 + timedelta(minutes=62)) == [] and not an.last_quotes  # el precio es de hace una hora
+    feed.now = T0 + timedelta(minutes=63)
+    assert [t.kind for t in an.poll(T0 + timedelta(minutes=64))] == ["noticia"]
+    assert an.poll(T0 + timedelta(minutes=80)) == []
+    late = LiveAnalysis(LiveAnalysisConfig(enabled=True), feed, news)
+    feed.now = T0 + timedelta(minutes=95)
+    assert late.poll(T0 + timedelta(minutes=95)) == []  # media hora después ya no es noticia
+
+
+def test_al_rotar_la_lista_del_dia_el_analisis_sigue_donde_estaba() -> None:
+    """La rotación monta otra sesión: su análisis empezaba de cero, repetía la última noticia, olvidaba el
+    enfriamiento y no podía ver un volumen anormal en media hora."""
+    feed = FakeFeed()
+    news = FakeNews([ImportantNews("n1", T0 + timedelta(minutes=55), (SPY,), 0.9, "Powell sorprende")])
+    config = LiveAnalysisConfig(enabled=True, cooldown_minutes=10)
+    before = LiveAnalysis(config, feed, news)
+    volume = 0.0
+    fired = []
+    for minute in range(60):
+        volume += 10
+        for instrument in (SPY, QQQ):
+            feed.set(instrument, 100.0, volume)
+        fired += before.poll(T0 + timedelta(minutes=minute))
+    assert [(t.kind, t.instrument) for t in fired] == [("noticia", SPY)]
+
+    after = LiveAnalysis(config, feed, news)
+    after.continue_from(before)
+    fired = []
+    for minute in range(60, 66):  # el volumen se multiplica por 5 en los dos; SPY está en enfriamiento hasta el 65
+        volume += 50
+        for instrument in (SPY, QQQ):
+            feed.set(instrument, 100.0, volume)
+        fired += after.poll(T0 + timedelta(minutes=minute))
+    assert [(t.kind, t.instrument) for t in fired] == [("volumen", QQQ), ("volumen", SPY)]
+    assert fired[0].at < fired[1].at == T0 + timedelta(minutes=65)
+
+
 def make_session(
     tmp_path: Path, feed: FakeFeed | None, journal: MemoryJournal
 ) -> tuple[LiveSession, FakeIbkrClient, list[Bar]]:
@@ -205,6 +256,23 @@ def test_kill_switch_bloquea_la_decision_extra(tmp_path: Path) -> None:
     session.analyze(now + timedelta(minutes=3))
     assert len(client.placed) == placed
     assert any("nada que hacer" in n.message for n in journal.notes)
+
+
+def test_con_la_bolsa_cerrada_no_se_piden_precios(tmp_path: Path) -> None:
+    """Nochebuena cierra a las 13:00 y Navidad no abre: el análisis seguía pidiendo precios y decisiones extra."""
+    asked: list[datetime] = []
+
+    class Feed(FakeFeed):
+        def quotes(self, now: datetime) -> Mapping[Instrument, LiveQuote]:
+            asked.append(now)
+            return {}
+
+    session, _, _ = make_session(tmp_path, Feed(), MemoryJournal())
+    session.config = replace(session.config, realtime=RealtimeConfig(enabled=True))
+    trading = datetime(2026, 12, 24, 17, 0, tzinfo=UTC)
+    for now in (trading, trading.replace(hour=19, minute=5), trading.replace(day=25)):
+        assert session.analyze(now) == []
+    assert asked == [trading]
 
 
 def test_tras_una_reconexion_se_vuelven_a_abrir_las_lineas() -> None:

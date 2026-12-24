@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,9 @@ from execution.settings import REAL_MONEY_PORTS, IbkrSettings, read_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVIDOR = ROOT / "servidor"
+# En Windows también suele haber un «sh» (el de Git), pero no entiende el PATH de estos tests: en vez del «sleep» falso
+# usaba el de verdad, con «infinity», y el test no acababa nunca.
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="estos scripts corren en el servidor, que es Linux")
 
 
 def _compose() -> dict[str, Any]:
@@ -91,6 +95,7 @@ def _run_entrypoint(tmp_path: Path, env: dict[str, str]) -> subprocess.Completed
     )
 
 
+@linux_only
 def test_arranque_monta_las_opciones(tmp_path: Path) -> None:
     result = _run_entrypoint(tmp_path, {"IBKR_ACCOUNT": "DUR933797", "IB_IGNORAR": "NVDA", "BOT_OPCIONES": "--x 1"})
     assert result.returncode == 0, result.stderr
@@ -98,6 +103,7 @@ def test_arranque_monta_las_opciones(tmp_path: Path) -> None:
     assert "--adoptar-posiciones" not in result.stdout
 
 
+@linux_only
 def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     script = (SERVIDOR / "arrancar_motor.sh").read_text(encoding="utf-8")
     assert "exec sleep infinity" in script  # no se relanza en bucle: espera a una persona
@@ -108,6 +114,31 @@ def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     assert "no es una cuenta paper" in result.stderr
     assert "DORMIDO" in result.stdout
     assert "ARGS:" not in result.stdout
+
+
+@linux_only
+def test_reiniciar_aplica_lo_cambiado_en_el_env(tmp_path: Path) -> None:
+    """``bot reiniciar`` es lo que piden la guía y los avisos tras cambiar servidor/.env (IB_IGNORAR, la cuenta...).
+
+    «docker compose restart» vuelve a arrancar los mismos contenedores, con las variables con las que se crearon: el
+    motor seguía parado por el mismo descuadre aunque se hubiera corregido el archivo.
+    """
+    shell = shutil.which("bash")
+    if shell is None:
+        pytest.skip("sin bash")
+    for name, body in {"docker": 'echo "DOCKER: $*"', "id": "echo 0", "sudo": "exit 9"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    result = subprocess.run(
+        [shell, str(SERVIDOR / "bot.sh"), "reiniciar"],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DOCKER: compose up -d" in result.stdout
+    assert "--force-recreate" in result.stdout
 
 
 WINDOWS = SERVIDOR / "windows"

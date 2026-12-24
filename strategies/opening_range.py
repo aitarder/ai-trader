@@ -11,7 +11,8 @@ seguir durante el día. No depende de la tendencia de días ni de la reversión,
   sesiones anteriores (si hay tantas; si no, no se exige).
 - Disparo: cierre por encima del máximo del rango → LONG; por debajo del mínimo → SHORT. Se mantiene mientras el
   cierre siga más allá de la mitad del rango; si vuelve a cruzarla, FLAT (ruptura fallida).
-- Pasados ``flat_after_minutes`` desde la apertura, FLAT: es una operación del día (el director puede cerrarla).
+- Pasados ``flat_after_minutes`` desde la apertura, FLAT: es una operación del día (el director puede cerrarla). Los
+  días que la bolsa cierra a las 13:00, tres horas antes: si no, la operación se quedaba abierta hasta otra sesión.
 - ``strength`` = 0,5 + 0,5 x clip(distancia al nivel roto / ancho del rango, 0, 1). ``confidence`` = 0,5.
 - ``suggested_stop`` = mitad del rango (el stop habitual de esta operación).
 """
@@ -26,7 +27,7 @@ from core.contracts import Bar, Direction, Horizon, Instrument, Signal
 from strategies.base_strategy import BaseStrategy, StrategyMetadata
 from strategies.indicators import clip01
 from strategies.params import require_positive, require_window, resolve_params
-from strategies.us_sessions import is_intraday, is_us_equity, minutes_since_open, sessions
+from strategies.us_sessions import is_intraday, is_us_equity, minutes_cut, minutes_since_open, sessions
 
 STRATEGY_ID = "opening_range_v1"
 
@@ -78,7 +79,7 @@ class OpeningRangeStrategy(BaseStrategy):
         if today[-1] is not last:
             return self._flat(instrument, now, "la última vela no es de la sesión regular")
         elapsed = minutes_since_open(last.timestamp)
-        if elapsed > self.flat_after_minutes:
+        if elapsed > self.flat_after_minutes - minutes_cut(day):
             return self._flat(instrument, now, "final de la sesión: la ruptura de apertura ya no vale")
         rng, complete = _opening_range(today, self.range_minutes)
         if not complete:
