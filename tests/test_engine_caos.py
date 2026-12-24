@@ -8,6 +8,7 @@ desde lo que dejó en disco. Pase lo que pase, al asentarse todo cuadra: el diar
 from __future__ import annotations
 
 import math
+import os
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -274,6 +275,13 @@ class _Votes(ScriptedStrategy):
     def _generate(self, instrument: Instrument, bars: Any, now: datetime) -> Signal:
         self.script = {bars[-1].timestamp: self.world.votes[instrument, bars[-1].timestamp]}
         return super()._generate(instrument, bars, now)
+
+
+@pytest.fixture(autouse=True)
+def quick_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guardan decenas de miles de veces, y esperar cada vez al disco (``fsync``) son muchos minutos en Windows. Aquí
+    los apagones son una excepción: lo ya escrito sigue en el archivo con ``fsync`` o sin él."""
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
 @pytest.mark.parametrize("seed", range(20))

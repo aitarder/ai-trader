@@ -8,6 +8,7 @@ pierden. Los demás tests prueban cada caso por separado; este prueba las mezcla
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -92,6 +93,13 @@ class Session:
             self.client.connected = False
         elif action == "reinicio":
             self.start()
+
+
+@pytest.fixture(autouse=True)
+def quick_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guardan decenas de miles de veces, y esperar cada vez al disco (``fsync``) son muchos minutos en Windows. Aquí
+    los apagones son una excepción: lo ya escrito sigue en el archivo con ``fsync`` o sin él."""
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
 @pytest.mark.parametrize("seed", range(25))

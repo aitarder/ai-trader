@@ -24,7 +24,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev,data,api]" pytest-xdist
-      - run: python -m pytest -q -n 4 --dist loadfile
+      # Repartidos test a test y en el disco rápido (D:); si uno se cuelga, a los 5 minutos dice dónde.
+      - run: python -m pytest -q -n 4 --dist worksteal --basetemp "$env:RUNNER_TEMP\pytest" --durations=10 -o faulthandler_timeout=300
   app:
     runs-on: ubuntu-latest
     defaults:
