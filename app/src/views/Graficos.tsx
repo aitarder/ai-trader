@@ -5,6 +5,7 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  TickMarkType,
   createChart,
   createSeriesMarkers,
   type IChartApi,
@@ -18,10 +19,12 @@ import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
 import { AnalisisPrimitive, GROUPS, type Group } from "../lib/analisisPrimitive";
 import { CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
-import { DIRECTION, VERDICT, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
+import { DIRECTION, VERDICT, clock, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { bollinger, donchian, num as param, rsi, sma, type Series } from "../lib/indicators";
+import { uniqueKeys } from "../lib/keys";
 import { useSettings } from "../lib/settings";
 import type { AnalisisGrafico, Asset, CandleData, SavedRun, Strategy } from "../lib/types";
+import { isIntraday } from "../lib/velas";
 
 // Gráfico de velas estilo TradingView (lightweight-charts, de TradingView, licencia Apache 2.0):
 // velas y volumen, indicadores de cada estrategia con SUS parámetros, entradas y salidas, stop de cada operación,
@@ -43,6 +46,12 @@ const LAYERS_KEY = "ai-trader.graficos.capas.v1";
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#888";
+}
+
+/** Cuándo es una vela o una operación: el día y, si hay varias velas al día, también la hora (la de aquí). */
+function whenText(t: number, intraday: boolean): string {
+  const at = new Date(t * 1000);
+  return intraday ? `${dateLong(at)}, ${clock(at)}` : dateLong(at);
 }
 
 /** Serie de líneas con huecos donde el indicador aún no tiene valor. */
@@ -103,21 +112,28 @@ export function Graficos() {
   const [asking, setAsking] = useState(false);
   const [aError, setAError] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
+  const request = useRef<AbortController | null>(null);
   useEffect(() => {
-    setAnalysis(null); // otro activo o marco: los dibujos de antes ya no valen
+    setAnalysis(null); // otro activo o marco: los dibujos de antes ya no valen, ni los que vengan en camino
     setAError(null);
+    return () => request.current?.abort();
   }, [symbol, marco]);
   const analyze = (q: string) => {
     if (!symbol || asking) return;
+    const control = new AbortController();
+    request.current = control;
     setAsking(true);
     setAError(null);
     const qs = `marco=${marco}&claude=1${q.trim() ? `&pregunta=${encodeURIComponent(q.trim().slice(0, 500))}` : ""}`;
-    api<AnalisisGrafico>(`/analisis/grafico/${encodeURIComponent(symbol)}?${qs}`, { timeoutMs: CLAUDE_TIMEOUT_MS })
+    api<AnalisisGrafico>(`/analisis/grafico/${encodeURIComponent(symbol)}?${qs}`, { timeoutMs: CLAUDE_TIMEOUT_MS, signal: control.signal })
       .then((a) => {
+        if (control.signal.aborted) return;
         setAnalysis(a);
         setShown(new Set(GROUPS.map((g) => g.id)));
       })
-      .catch((e: unknown) => setAError(e instanceof Error ? e.message : "No se pudo analizar el gráfico."))
+      .catch((e: unknown) => {
+        if (!control.signal.aborted) setAError(e instanceof Error ? e.message : "No se pudo analizar el gráfico.");
+      })
       .finally(() => setAsking(false));
   };
   const toggleGroup = (id: Group) =>
@@ -244,6 +260,10 @@ function TradingChart({ data, layers, params, analysis, shown }: { data: CandleD
   const chartRef = useRef<IChartApi | null>(null);
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [theme, setTheme] = useState(0);
+  const intraday = useMemo(() => isIntraday(data.velas.map((b) => b.t)), [data]);
+  // Trozo que se está mirando, en velas desde la última. El gráfico se rehace al llegar datos (cada minuto) y al poner
+  // o quitar una capa: sin esto, cada vez se perdía el zoom.
+  const zoom = useRef<{ of: string; from: number; to: number } | null>(null);
 
   // Repinta al cambiar claro/oscuro (los colores salen de las variables CSS).
   useEffect(() => {
@@ -280,9 +300,15 @@ function TradingChart({ data, layers, params, analysis, shown }: { data: CandleD
       },
       grid: { vertLines: { color: grid }, horzLines: { color: grid } },
       rightPriceScale: { borderColor: grid },
-      timeScale: { borderColor: grid, timeVisible: data.clase === "crypto" || analysis?.marco === "1h", rightOffset: 6 },
+      timeScale: {
+        borderColor: grid,
+        timeVisible: intraday,
+        rightOffset: 6,
+        // La hora de aquí, como en el resto de la app: la librería pone la universal.
+        tickMarkFormatter: (t: Time, type: TickMarkType) => (type >= TickMarkType.Time ? clock(new Date((t as number) * 1000)) : null),
+      },
       crosshair: { mode: CrosshairMode.Normal },
-      localization: { locale: "es-ES" },
+      localization: { locale: "es-ES", timeFormatter: (t: Time) => whenText(t as number, intraday) },
     });
     chartRef.current = chart;
 
@@ -385,12 +411,19 @@ function TradingChart({ data, layers, params, analysis, shown }: { data: CandleD
     }
 
     chart.timeScale().fitContent();
+    const of = `${data.simbolo}|${analysis?.as_of ?? ""}`;
+    const last = data.velas.length - 1;
+    if (zoom.current?.of === of) {
+      chart.timeScale().setVisibleLogicalRange({ from: last + zoom.current.from, to: last + zoom.current.to });
+    }
     chart.subscribeCrosshairMove((p) => setHoverT(p.time === undefined ? null : (p.time as number)));
     return () => {
+      const seen = chart.timeScale().getVisibleLogicalRange();
+      zoom.current = seen && { of, from: seen.from - last, to: seen.to - last };
       chart.remove();
       chartRef.current = null;
     };
-  }, [data, layers, params, theme, analysis, shown]);
+  }, [data, intraday, layers, params, theme, analysis, shown]);
 
   const info = useMemo(() => {
     const t = hoverT ?? data.velas[data.velas.length - 1]?.t ?? null;
@@ -413,7 +446,7 @@ function TradingChart({ data, layers, params, analysis, shown }: { data: CandleD
         <strong>{data.simbolo}</strong>
         {b ? (
           <>
-            <span>{dateLong(new Date(b.t * 1000))}</span>
+            <span>{whenText(b.t, intraday)}</span>
             <span>A {num(b.o, 2)}</span>
             <span>M {num(b.h, 2)}</span>
             <span>m {num(b.l, 2)}</span>
@@ -449,6 +482,8 @@ function snap(times: Time[], t: number): Time {
 
 function TradesTable({ data }: { data: CandleData }) {
   const ops = [...data.operaciones].reverse();
+  const keys = uniqueKeys(ops, (o) => `${o.entrada}-${o.salida}`);
+  const intraday = isIntraday(data.velas.map((b) => b.t));
   return (
     <Card title={`Operaciones en ${data.simbolo}`} subtitle="Entrada, salida, stop inicial y resultado neto de costes" flush>
       <div style={{ maxHeight: 320, overflow: "auto" }}>
@@ -465,10 +500,10 @@ function TradesTable({ data }: { data: CandleData }) {
             </tr>
           </thead>
           <tbody>
-            {ops.map((o) => (
-              <tr key={`${o.entrada}-${o.salida}`}>
-                <td>{dateLong(new Date(o.entrada * 1000))}</td>
-                <td>{dateLong(new Date(o.salida * 1000))}</td>
+            {ops.map((o, i) => (
+              <tr key={keys[i]}>
+                <td>{whenText(o.entrada, intraday)}</td>
+                <td>{whenText(o.salida, intraday)}</td>
                 <td>{DIRECTION[o.direccion] ?? o.direccion}</td>
                 <td className="num">{money(o.precio_entrada)}</td>
                 <td className="num">{o.stop_inicial === null ? "—" : money(o.stop_inicial)}</td>

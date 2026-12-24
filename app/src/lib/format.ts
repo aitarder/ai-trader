@@ -62,6 +62,11 @@ export function dateLong(iso: string | Date): string {
   return new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
 }
 
+/** Solo la hora: «15:30». */
+export function clock(iso: string | Date): string {
+  return new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+}
+
 /** "hace 40 s", "hace 3 min", "hace 2 h", "hace 5 días". */
 export function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
