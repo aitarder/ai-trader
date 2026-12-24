@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
 import { AnalisisPrimitive, GROUPS, type Group } from "../lib/analisisPrimitive";
-import { useApiClient, useResource } from "../lib/api";
+import { CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 import { DIRECTION, VERDICT, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { bollinger, donchian, num as param, rsi, sma, type Series } from "../lib/indicators";
 import { useSettings } from "../lib/settings";
@@ -112,7 +112,7 @@ export function Graficos() {
     setAsking(true);
     setAError(null);
     const qs = `marco=${marco}&claude=1${q.trim() ? `&pregunta=${encodeURIComponent(q.trim().slice(0, 500))}` : ""}`;
-    api<AnalisisGrafico>(`/analisis/grafico/${encodeURIComponent(symbol)}?${qs}`)
+    api<AnalisisGrafico>(`/analisis/grafico/${encodeURIComponent(symbol)}?${qs}`, { timeoutMs: CLAUDE_TIMEOUT_MS })
       .then((a) => {
         setAnalysis(a);
         setShown(new Set(GROUPS.map((g) => g.id)));

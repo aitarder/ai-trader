@@ -1,0 +1,24 @@
+import { cleanup } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+
+// Lo que jsdom no trae y las pantallas usan. No cambia nada de lo que se prueba.
+class NoResize {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+vi.stubGlobal("ResizeObserver", NoResize);
+Element.prototype.scrollIntoView = () => {};
+// El de verdad cuenta con el reloj real: así un plazo también corre con el reloj simulado de los tests.
+AbortSignal.timeout = (ms: number): AbortSignal => {
+  const control = new AbortController();
+  setTimeout(() => control.abort(new DOMException("Timeout", "TimeoutError")), ms);
+  return control.signal;
+};
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  localStorage.clear();
+  sessionStorage.clear();
+});

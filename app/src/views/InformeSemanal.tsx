@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 import { dateLong, dateShort, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import type { ChatReply } from "../lib/types";
 import type { WeeklyReport } from "../lib/typesFuncional";
@@ -21,7 +21,7 @@ export function InformeSemanal() {
   const ask = async () => {
     setExplain({ busy: true, reply: null, error: null });
     try {
-      const reply = await api<ChatReply>("/informe-semanal/explicar", { method: "POST", body: { hasta: until } });
+      const reply = await api<ChatReply>("/informe-semanal/explicar", { method: "POST", body: { hasta: until }, timeoutMs: CLAUDE_TIMEOUT_MS });
       setExplain({ busy: false, reply, error: null });
     } catch (e) {
       setExplain({ busy: false, reply: null, error: e instanceof ApiError ? e.message : String(e) });

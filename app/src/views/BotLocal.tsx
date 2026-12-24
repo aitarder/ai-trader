@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { InstalarBoton, PasosBot } from "../components/PasosBot";
 import { Card, Switch } from "../components/ui";
-import { ApiError, apiRequest, useApiClient, useResource } from "../lib/api";
+import { ApiError, SLOW_TIMEOUT_MS, apiRequest, useApiClient, useResource } from "../lib/api";
 import { useSettings } from "../lib/settings";
 import { showCode, type Invite, type TeamJoined, type TeamState } from "../lib/typesEquipo";
 import { abrirEnlace, autoarranqueActivo, enApp, ponerAutoarranque } from "../lib/tauri";
@@ -63,7 +63,7 @@ export function BotLocal() {
     est.refresh();
     log.refresh();
   };
-  const motor = (accion: string) => run(() => api(`/bot-local/motor/${accion}`, { method: "POST" }), `Motor: ${accion} enviado.`);
+  const motor = (accion: string) => run(() => api(`/bot-local/motor/${accion}`, { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }), `Motor: ${accion} enviado.`);
   const m = est.data?.motor;
   const gw = useResource<Gateway>("/bot-local/gateway", 5000);
   const ts = useResource<Tailscale>("/bot-local/tailscale", 15000);
@@ -123,7 +123,7 @@ export function BotLocal() {
             <button
               key={f.ruta}
               className="btn"
-              onClick={() => void run(() => api("/bot-local/importar", { method: "POST", body: { carpeta: f.ruta } }), `Traído desde ${f.ruta} (el origen no se toca).`)}
+              onClick={() => void run(() => api("/bot-local/importar", { method: "POST", body: { carpeta: f.ruta }, timeoutMs: SLOW_TIMEOUT_MS }), `Traído desde ${f.ruta} (el origen no se toca).`)}
             >
               Traer mi bot de {f.ruta}
             </button>
@@ -142,7 +142,7 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
   const [password, setPassword] = useState("");
   if (!gw) return null;
   const falta = !gw.usuario_guardado || !gw.password_guardada;
-  const accion = (a: string) => run(() => api(`/bot-local/gateway/${a}`, { method: "POST" }), `IB Gateway: ${a} enviado.`).then(refresh);
+  const accion = (a: string) => run(() => api(`/bot-local/gateway/${a}`, { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }), `IB Gateway: ${a} enviado.`).then(refresh);
   return (
     <section style={{ marginTop: 16 }}>
       <h4 style={{ margin: "0 0 6px" }}>IB Gateway (paper)</h4>
@@ -162,7 +162,7 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
               refresh();
               // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
               if (gw.usuario_guardado && gw.password_guardada) {
-                void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {} }), "IB Gateway instalado e IBC preparado.").then(refresh);
+                void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {}, timeoutMs: SLOW_TIMEOUT_MS }), "IB Gateway instalado e IBC preparado.").then(refresh);
               }
             }}
           />
@@ -186,7 +186,12 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
           disabled={!gw.instalado}
           onClick={() =>
             void run(
-              () => api("/bot-local/gateway/preparar", { method: "POST", body: { usuario: usuario || null, password: password || null } }),
+              () =>
+                api("/bot-local/gateway/preparar", {
+                  method: "POST",
+                  body: { usuario: usuario || null, password: password || null },
+                  timeoutMs: SLOW_TIMEOUT_MS,
+                }),
               "IBC preparado.",
             ).then(() => {
               setPassword("");

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { Card } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 import { money } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { ChatAvailability, ChatMessage, ChatReply } from "../lib/types";
@@ -56,7 +56,7 @@ export function Chat() {
     setDraft("");
     setBusy(true);
     try {
-      const r = await api<ChatReply>("/chat", { method: "POST", body: { pregunta: q, historial: history } });
+      const r = await api<ChatReply>("/chat", { method: "POST", body: { pregunta: q, historial: history }, timeoutMs: CLAUDE_TIMEOUT_MS });
       setMessages((m) => [...m, { rol: "agente", texto: r.respuesta, at: new Date().toISOString() }]);
       if (r.presupuesto_mes > 0) setSpend({ gastado: r.gastado_mes, presupuesto: r.presupuesto_mes });
     } catch (e) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, SLOW_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 
 // S42: instalar IB Gateway y Tailscale desde la app + guía paso a paso de «Este ordenador es el bot».
 
@@ -140,7 +140,12 @@ export function PasosBot() {
 
   const preparar = () =>
     accion(
-      () => api("/bot-local/gateway/preparar", { method: "POST", body: { usuario: usuario || null, password: password || null } }),
+      () =>
+        api("/bot-local/gateway/preparar", {
+          method: "POST",
+          body: { usuario: usuario || null, password: password || null },
+          timeoutMs: SLOW_TIMEOUT_MS,
+        }),
       "Listo: el inicio de sesión automático está preparado.",
     ).then(() => setPassword(""));
 
@@ -205,7 +210,7 @@ export function PasosBot() {
           className="btn primary"
           onClick={() =>
             void accion(async () => {
-              await api("/bot-local/importar", { method: "POST", body: { carpeta: hallazgo.ruta } });
+              await api("/bot-local/importar", { method: "POST", body: { carpeta: hallazgo.ruta }, timeoutMs: SLOW_TIMEOUT_MS });
               setTraido(true);
             }, `Traído desde ${hallazgo.ruta}.`)
           }
@@ -225,8 +230,8 @@ export function PasosBot() {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn primary" onClick={() => void accion(async () => {
               await api("/bot-local/config", { method: "PUT", body: { activo: true } });
-              await api("/bot-local/gateway/arrancar", { method: "POST" }).catch(() => undefined);
-              await api("/bot-local/motor/arrancar", { method: "POST" });
+              await api("/bot-local/gateway/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }).catch(() => undefined);
+              await api("/bot-local/motor/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS });
             }, "Arrancando. Si IBKR usa verificación en dos pasos, aprueba el inicio de sesión en tu móvil (IBKR Mobile).")}>
               Arrancar el bot
             </button>

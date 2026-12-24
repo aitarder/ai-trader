@@ -4,7 +4,7 @@ import { ListoParaReal } from "./ListoParaReal";
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
-import { ApiError, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
+import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
 import { money } from "../lib/format";
 import { notificationsAllowed, notify } from "../lib/notify";
 import { DEFAULT_API_URL, useSettings, type Theme } from "../lib/settings";
@@ -58,7 +58,7 @@ function Connection({ status }: { status: Resource<Status> }) {
     setBusy(true);
     setTest(null);
     try {
-      const s = await apiRequest<Status>({ ...settings, apiUrl: url, token, demo: false }, "/estado");
+      const s = await apiRequest<Status>({ ...settings, apiUrl: url, token, demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS });
       setTest({ ok: true, text: s.motor ? "Conectado. El motor responde." : "Conectado. La API responde; el motor aún no ha dado ningún paso." });
       return true;
     } catch (e) {
@@ -271,7 +271,7 @@ function TeamServer({ status }: { status: Resource<Status> }) {
     setTest(null);
     const trial = { ...settings, apiUrl: url.trim() || DEFAULT_API_URL, token: token.trim(), demo: false };
     try {
-      await apiRequest<Status>(trial, "/estado");
+      await apiRequest<Status>(trial, "/estado", { timeoutMs: PING_TIMEOUT_MS });
     } catch (e) {
       setTest({ ok: false, text: e instanceof ApiError ? e.message : String(e) });
       setBusy(false);

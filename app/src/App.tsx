@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { BrandMark, Icon, type IconName } from "./components/Icon";
 import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
 import { activeAlerts, newBlocked } from "./lib/alerts";
-import { useResource } from "./lib/api";
+import { PING_TIMEOUT_MS, useResource } from "./lib/api";
 import { ago } from "./lib/format";
 import { useConnected, useHeartbeat, useTeamMe } from "./lib/equipo";
 import { Avatar } from "./components/Presence";
@@ -92,7 +92,7 @@ const MODE_LABEL: Record<string, string> = {
 export function App() {
   const { settings } = useSettings();
   const [section, setSection] = useState<Section>("panel");
-  const status = useResource<Status>("/estado", 5000);
+  const status = useResource<Status>("/estado", 5000, PING_TIMEOUT_MS);
   const s = status.data;
   const motor = s?.motor ?? null;
   const online = status.data !== null && status.error === null;

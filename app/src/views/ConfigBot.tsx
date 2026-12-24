@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Card, Empty, ErrorState, Switch, useToast, Dialog } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { ApiError, SLOW_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
 
 // S40 · Configuración del bot: todo lo que antes pedía tocar archivos (.env, config/*.yaml), desde la app.
 // Los campos vienen del servidor (lista blanca); las claves van al llavero con /conexiones/secretos (S26).
@@ -113,7 +113,7 @@ export function ConfigBot() {
       {d.pendiente_reinicio || avisos.length ? (
         <Card title="Reinicia el motor para aplicar">
           <p className="hint">Los cambios se guardan al momento, pero el motor los lee al arrancar.
-            {d.puede_reiniciar ? <> <button className="btn small" onClick={() => api("/config-bot/reiniciar", { method: "POST" }).then(() => toast("Motor reiniciado")).catch((e) => setError(msg(e)))}>Reiniciar ahora</button></> : null}</p>
+            {d.puede_reiniciar ? <> <button className="btn small" onClick={() => api("/config-bot/reiniciar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }).then(() => toast("Motor reiniciado")).catch((e) => setError(msg(e)))}>Reiniciar ahora</button></> : null}</p>
           {avisos.map((a) => <p key={a} className="hint">⚠ {a}</p>)}
         </Card>
       ) : null}

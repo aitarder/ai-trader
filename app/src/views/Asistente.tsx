@@ -3,7 +3,7 @@ import { useState } from "react";
 import { PasosBot } from "../components/PasosBot";
 import { Icon } from "../components/Icon";
 import { Card, Segmented } from "../components/ui";
-import { ApiError, apiRequest, useApiClient } from "../lib/api";
+import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient } from "../lib/api";
 import { useSettings } from "../lib/settings";
 
 // Asistente de conexión (S26): cuenta del equipo, dónde corre el bot, IBKR paper, IA y fuentes de datos.
@@ -227,7 +227,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
                   disabled={busy !== null}
                   onClick={() => {
                     setBusy("equipo");
-                    apiRequest({ ...settings, apiUrl: url.trim(), token: token.trim(), demo: false }, "/estado")
+                    apiRequest({ ...settings, apiUrl: url.trim(), token: token.trim(), demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS })
                       .then(() => setPruebas((p) => ({ ...p, equipo: { ok: true, mensaje: "El servidor del equipo responde." } })))
                       .catch((e) => setPruebas((p) => ({ ...p, equipo: { ok: false, mensaje: errorText(e) } })))
                       .finally(() => setBusy(null));
