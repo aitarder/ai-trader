@@ -110,6 +110,30 @@ def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     assert "ARGS:" not in result.stdout
 
 
+def test_reiniciar_aplica_lo_cambiado_en_el_env(tmp_path: Path) -> None:
+    """``bot reiniciar`` es lo que piden la guía y los avisos tras cambiar servidor/.env (IB_IGNORAR, la cuenta...).
+
+    «docker compose restart» vuelve a arrancar los mismos contenedores, con las variables con las que se crearon: el
+    motor seguía parado por el mismo descuadre aunque se hubiera corregido el archivo.
+    """
+    shell = shutil.which("bash")
+    if shell is None:
+        pytest.skip("sin bash")
+    for name, body in {"docker": 'echo "DOCKER: $*"', "id": "echo 0", "sudo": "exit 9"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    result = subprocess.run(
+        [shell, str(SERVIDOR / "bot.sh"), "reiniciar"],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DOCKER: compose up -d" in result.stdout
+    assert "--force-recreate" in result.stdout
+
+
 WINDOWS = SERVIDOR / "windows"
 
 
