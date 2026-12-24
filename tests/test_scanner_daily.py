@@ -13,7 +13,7 @@ from core.contracts import AssetClass, Instrument, LookAheadError
 from scanner import DailyScanner, ScannerConfig, ScannerError, ScannerPick, ScannerSource, run_scan, score_candidates
 from scanner.model import PICK_HELD, PICK_ROTATION, PICK_STALE
 from scanner.providers import ConfigSymbols, candidate_from_rows
-from tests.helpers_scanner import NOW, FakeCandidates, FakeSymbols, cand, config, inst
+from tests.helpers_scanner import NOW, PREV_CLOSE, FakeCandidates, FakeSymbols, cand, config, inst
 
 
 def test_ejemplo_de_config_es_valido_y_deja_sitio_en_las_100_lineas() -> None:
@@ -44,6 +44,12 @@ def test_liquidez_descarta_y_cuenta_motivos(tmp_path: Path) -> None:
     assert [p.instrument.symbol for p in res.picks] == ["OK"]
     assert res.rejected == {"precio_minimo": 1, "volumen_dolares": 1, "spread": 1}
     assert res.reviewed == 4
+
+
+def test_un_valor_que_dejo_de_cotizar_no_entra_en_la_lista(tmp_path: Path) -> None:
+    cands = [cand("VIVO"), cand("COMPRADO", as_of=PREV_CLOSE - timedelta(days=14), gap_pct=0.4, volume_ratio=9.0)]
+    res = run_scan([c.instrument for c in cands], FakeCandidates(cands), config(tmp_path), NOW)
+    assert [p.instrument.symbol for p in res.picks] == ["VIVO"] and res.rejected == {"sin_cotizar": 1}
 
 
 def test_puntuacion_premia_oportunidad_y_vol_util(tmp_path: Path) -> None:

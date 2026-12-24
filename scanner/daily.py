@@ -43,6 +43,9 @@ NY = ZoneInfo("America/New_York")
 # valor nuevo apenas tendría tiempo de operar.
 ROTATION_FROM = time(10, 0)
 ROTATION_UNTIL = time(15, 0)
+# Un valor que deja de cotizar (lo compran, lo suspenden) conserva semanas en Yahoo su último día, a menudo con un salto
+# enorme que lo ponía de los primeros de la lista, ocupando un puesto sin tener velas nuevas.
+MAX_DATA_LAG = timedelta(days=5)
 
 
 class SymbolSource(Protocol):
@@ -163,12 +166,13 @@ def run_scan(
     candidates = source.candidates(instruments, now, config)
     rejected: dict[str, int] = {}
     liquid: list[Candidate] = []
+    newest = max((c.as_of for c in candidates), default=now)
     for c in candidates:
         if c.as_of > now:
             raise LookAheadError(
                 f"{c.instrument.symbol}: datos de {c.as_of.isoformat()} posteriores a {now.isoformat()}"
             )
-        why = liquidity_rejection(c, config)
+        why = "sin_cotizar" if newest - c.as_of > MAX_DATA_LAG else liquidity_rejection(c, config)
         if why:
             rejected[why] = rejected.get(why, 0) + 1
         else:
