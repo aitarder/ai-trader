@@ -361,6 +361,18 @@ class IbkrBroker:
             return
         self._ledger.stop_specs[key] = spec.advanced(price / pos.avg_price, long=pos.quantity > 0)
 
+    def note_trailing_best(self, instrument: Instrument, best_ratio: float) -> None:
+        """Mejor cierre / precio medio que guarda el motor: si mejora lo que tiene el libro (p. ej. una posición de
+        antes de que lo apuntara), el stop que se reponga arranca en ese nivel. No toca la orden viva."""
+        key = self._contract(instrument).key
+        position = self._ledger.positions.get(key)
+        if position is None or not (_valid_number(best_ratio) and best_ratio > 0):
+            return
+        before = self._ledger.stop_specs.get(key)
+        self._advance_trailing(key, best_ratio * position.avg_price)
+        if self._ledger.stop_specs.get(key) != before:
+            self._save()
+
     def take_execution_records(self) -> list[ExecutionRecord]:
         """S31: registros de ahorro de las órdenes limitadas o al cierre ya terminadas, desde la última llamada."""
         out, self._exec_records = self._exec_records, []

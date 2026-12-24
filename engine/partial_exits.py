@@ -39,6 +39,13 @@ class SupportsTrailAfterPartial(Protocol):
     def trail_stop(self, instrument: Instrument) -> bool: ...
 
 
+@runtime_checkable
+class SupportsTrailingBest(Protocol):
+    """Broker que admite el mejor precio que conoce el motor, para que su stop trailing no retroceda al reponerlo."""
+
+    def note_trailing_best(self, instrument: Instrument, best_ratio: float) -> None: ...
+
+
 def quantity_step(instrument: Instrument) -> float:
     """Paso de cantidad: unidades enteras en acciones, ETF e índices (IBKR no acepta fracciones por API)."""
     if instrument.asset_class in (AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX):
@@ -129,4 +136,4 @@ class PartialState:
         )
 
 
-__all__ = ["PartialState", "SupportsPartialExit", "SupportsTrailAfterPartial", "quantity_step"]
+__all__ = ["PartialState", "SupportsPartialExit", "SupportsTrailAfterPartial", "SupportsTrailingBest", "quantity_step"]

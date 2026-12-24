@@ -351,3 +351,16 @@ def test_a_partial_exit_keeps_the_level_a_trailing_stop_had_reached() -> None:
     broker.fills(T3)
     stop = client.placed[-1]
     assert (stop.quantity, stop.trail_stop_price) == (6, 114.0)  # antes volvía a la entrada (100)
+
+
+def test_the_engine_best_price_raises_the_level_of_a_resent_stop() -> None:
+    """Posición de antes de apuntar el mejor precio: el motor sabe que llegó a 120 y el stop se repone en 114."""
+    broker, client = stop_world()
+    enter(broker, client, kind=StopKind.TRAILING)
+    client.prices[SPY_C.key] = 110.0
+    broker.state(T2)
+    broker.note_trailing_best(SPY, 1.2)
+    broker.note_trailing_best(SPY, 1.05)  # uno peor no lo baja
+    client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    broker.fills(T3)
+    assert client.placed[-1].trail_stop_price == 114.0
