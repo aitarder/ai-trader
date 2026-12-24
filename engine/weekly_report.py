@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import Direction, Instrument
+from core.files import write_text
 from engine.journal import MemoryJournal, read_journal
 from engine.trade_ledger import TradeLedger
 from execution.order_style import parse_execution_note, summarize
@@ -182,8 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     text, data = weekly_report(sources, read_journal(args.backtest) if args.backtest else None, end)
     args.salida.mkdir(parents=True, exist_ok=True)
     stem = args.salida / f"semanal-{end.date()}"
-    stem.with_suffix(".md").write_text(text, encoding="utf-8")
-    stem.with_suffix(".json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text(stem.with_suffix(".md"), text)
+    write_text(stem.with_suffix(".json"), json.dumps(data, indent=2, ensure_ascii=False))
     print(text)
     return 0
 

@@ -12,9 +12,10 @@ Dos piezas:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import os
 import re
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
+from core.files import publish, replace_file, temporary_for
 from data.corporate_actions import ADJUSTABLE_CLASSES, CorporateActionSource, adjust_bars, applicable_actions
 
 # Tope de velas en memoria de ``ParquetBackend`` (~300 bytes cada una → ~120 MB como mucho). Cabe de sobra el universo
@@ -83,7 +85,8 @@ class ParquetBackend:
 
     Parquet se lee directamente desde DuckDB o Polars para análisis. Necesita ``pyarrow``
     (``pip install -e ".[data]"``). La escritura es atómica (archivo temporal + renombrado) para no dejar
-    archivos a medias si se corta la luz o el proceso.
+    archivos a medias si se corta la luz o el proceso. Si aun así un archivo no se puede leer, se aparta (``.roto``) y
+    el activo cuenta como si no tuviera velas: se vuelven a bajar. Antes un solo archivo dañado paraba el motor entero.
     """
 
     _COLUMNS = ("timestamp", "available_at", "open", "high", "low", "close", "volume")
@@ -145,9 +148,7 @@ class ParquetBackend:
         return bars
 
     def _read(self, path: Path, instrument: Instrument) -> list[Bar]:
-        import pyarrow.parquet as pq
-
-        rows: list[dict[str, Any]] = pq.read_table(path, columns=list(self._COLUMNS)).to_pylist()
+        rows = _read_rows(path, self._COLUMNS)
         return [
             Bar(
                 instrument=instrument,
@@ -185,9 +186,9 @@ class ParquetBackend:
         )
         path = self._path(instrument)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".parquet.tmp")
+        tmp = temporary_for(path)
         pq.write_table(table, tmp)
-        os.replace(tmp, path)
+        publish(tmp, path)
         signature = self._signature(path)
         if signature is not None:
             self._remember(path, signature, tuple(bars))
@@ -195,18 +196,37 @@ class ParquetBackend:
     def instruments(self) -> list[Instrument]:
         if not self._root.exists():
             return []
-        import pyarrow.parquet as pq
-
         out: list[Instrument] = []
         for path in sorted(self._root.glob("*/*.parquet")):
-            meta = pq.read_table(path, columns=["symbol", "asset_class", "currency", "exchange"]).slice(0, 1)
-            rows: list[dict[str, Any]] = meta.to_pylist()
+            rows = _read_rows(path, ("symbol", "asset_class", "currency", "exchange"), first_only=True)
             if rows:
                 r = rows[0]
                 out.append(
                     Instrument(str(r["symbol"]), AssetClass(r["asset_class"]), str(r["currency"]), r["exchange"])
                 )
         return out
+
+
+def _read_rows(path: Path, columns: Sequence[str], *, first_only: bool = False) -> list[dict[str, Any]]:
+    """Filas de un Parquet. Si está dañado se aparta (``<nombre>.roto``), se avisa y cuenta como vacío."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    try:
+        table = pq.read_table(path, columns=list(columns))
+        rows: list[dict[str, Any]] = (table.slice(0, 1) if first_only else table).to_pylist()
+        return rows
+    except (pa.ArrowException, OSError, UnicodeDecodeError) as exc:
+        if isinstance(exc, OSError) and exc.errno is not None:
+            raise  # no se ha podido abrir (bloqueado por otro programa, permisos): el archivo está bien
+        broken = path.with_name(f"{path.name}.roto")
+        print(
+            f"AVISO: velas dañadas en {path} ({exc}): se apartan en {broken.name} y se vuelven a bajar.",
+            file=sys.stderr,
+        )
+        with contextlib.suppress(OSError):
+            replace_file(path, broken)
+        return []
 
 
 def _as_utc(value: datetime) -> datetime:

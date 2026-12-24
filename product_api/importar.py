@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import write_text
+
 SKIP_PATTERNS = ("*.lock", "*.pid", "*.tmp", "__pycache__")
 MARKERS = ("engine_state", ".env", "engine", "config")
 
@@ -133,7 +135,7 @@ def _merge_ignored(env_src: Path, env_dst: Path) -> bool:
         if not (line.partition("=")[0].strip() == "IBKR_IGNORAR" and not line.lstrip().startswith("#"))
     ]
     lines.append(f"IBKR_IGNORAR={','.join(current + missing)}")
-    env_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_text(env_dst, "\n".join(lines) + "\n")
     return True
 
 

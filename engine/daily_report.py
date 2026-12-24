@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,6 +38,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.config import load_config
+from core.files import write_text
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
 from engine.narrator import explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
@@ -422,9 +422,7 @@ def write_report(journal_path: Path, day: date, out_dir: Path) -> tuple[Path, Da
     path = out_dir / f"informe_diario_{day.isoformat()}.md"
     text = report.markdown()
     for target in (path, out_dir / "ultimo_informe_diario.md"):
-        tmp = target.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        write_text(target, text)
     return path, report
 
 
@@ -455,7 +453,7 @@ class DailyReportRunner:
         try:
             path, report = write_report(self.journal_path, day, self.out_dir)
             self.last_day = day
-            (self.out_dir / STATE_NAME).write_text(json.dumps({"last_day": day.isoformat()}), encoding="utf-8")
+            write_text(self.out_dir / STATE_NAME, json.dumps({"last_day": day.isoformat()}))
             # Primera línea: el titular (Diario de la app); el resto, el resumen para el móvil (notificaciones).
             note = f"{NOTE_PREFIX}{report.headline()} ({path.name})\n{report.phone_text()}"
             self.journal.record_note(Note(now, note), self.mode)

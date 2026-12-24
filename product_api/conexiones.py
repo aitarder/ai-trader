@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
+from core.files import write_text
 from execution.settings import PAPER_ACCOUNT_PREFIXES, REAL_MONEY_PORTS, read_dotenv
 
 KEYRING_SERVICE = "AI Trader"
@@ -141,8 +142,7 @@ class ConexionesService:
         if data["bot_donde"] not in ("", "local", "equipo"):
             raise ConexionError("«Dónde corre el bot» debe ser «local» o «equipo».")
         data.update(ibkr_host=host, ibkr_puerto=port, ibkr_cuenta=account, ollama_url=url.rstrip("/"))
-        self.home.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(self.path, json.dumps(data, ensure_ascii=False, indent=2))
         self._apply_ibkr_env(data)
         return data
 
@@ -197,7 +197,6 @@ class ConexionesService:
         }
 
     def _write_env(self, name: str, value: str) -> None:
-        self.home.mkdir(parents=True, exist_ok=True)
         lines = self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.exists() else []
         new = f"{name}={value}"
         for i, line in enumerate(lines):
@@ -206,7 +205,7 @@ class ConexionesService:
                 break
         else:
             lines.append(new)
-        self.env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_text(self.env_path, "\n".join(lines) + "\n")
         with contextlib.suppress(OSError):
             os.chmod(self.env_path, 0o600)
 

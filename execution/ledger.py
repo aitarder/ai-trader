@@ -14,7 +14,6 @@ vuelo.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import AssetClass, Fill, Instrument
+from core.files import write_text
 from execution.ibkr_client import ContractSpec, OrderAction, OrderStatus, SecType
 
 LEDGER_VERSION = 1
@@ -323,16 +323,9 @@ class Ledger:
         return ledger
 
     def save(self, path: Path | None) -> None:
-        """Escritura atómica (archivo temporal + ``os.replace``): un corte a mitad no deja el libro roto."""
-        if path is None:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            json.dump(self.to_dict(), fh, indent=1, sort_keys=True)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        """Escritura atómica (archivo temporal + reemplazo): un corte a mitad no deja el libro roto."""
+        if path is not None:
+            write_text(path, json.dumps(self.to_dict(), indent=1, sort_keys=True))
 
     @classmethod
     def load(cls, path: Path | None) -> Ledger:
@@ -341,7 +334,10 @@ class Ledger:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"{path} no es un libro válido")
-        return cls.from_dict(data)
+        try:
+            return cls.from_dict(data)
+        except (KeyError, TypeError, AttributeError) as exc:  # que diga qué archivo es, en vez de un KeyError suelto
+            raise ValueError(f"{path} no es un libro válido ({type(exc).__name__}: {exc})") from exc
 
 
 def _dt_out(value: datetime | None) -> str | None:

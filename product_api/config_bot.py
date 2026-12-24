@@ -25,7 +25,6 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os
 import re
 import shutil
 from collections.abc import Callable, Iterable, Mapping
@@ -37,6 +36,7 @@ from typing import Any
 import yaml
 
 from core.config import _reject_non_finite, load_config
+from core.files import read_lines, write_text
 
 KEEP_BACKUPS = 20
 AVISO_CATEGORIAS: dict[str, str] = {
@@ -695,9 +695,7 @@ class ConfigBotService:
             ejemplo = self.config_dir / f"{nombre}.example.yaml"
             original = ejemplo.read_text(encoding="utf-8")
         texto = render(original, candidato, cambios)
-        tmp = local.with_name(local.name + ".tmp")
-        tmp.write_bytes(texto.encode("utf-8"))
-        os.replace(tmp, local)
+        write_text(local, texto)
         return copias
 
     def _backup(self, nombre: str, local: Path) -> str:
@@ -731,7 +729,7 @@ class ConfigBotService:
 
     def historial(self, limite: int = 50) -> list[dict[str, Any]]:
         try:
-            lines = self.audit_path.read_text(encoding="utf-8").splitlines()
+            lines = read_lines(self.audit_path)
         except OSError:
             return []
         out: list[dict[str, Any]] = []
@@ -819,10 +817,7 @@ class ConfigBotService:
         if bool(aprobadas[sid].get("vetoed")) == (not activa):
             return {"id": sid, "activa": activa, "mensaje": "Ya estaba así."}
         aprobadas[sid]["vetoed"] = not activa
-        self.approvals_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.approvals_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(aprobadas, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.approvals_path)
+        write_text(self.approvals_path, json.dumps(aprobadas, ensure_ascii=False, indent=2, sort_keys=True))
         self._audit(usuario, "config_estrategia", {"estrategia": sid, "activa": activa})
         reiniciado = self._reiniciar_si_hay()
         return {
@@ -857,7 +852,6 @@ class ConfigBotService:
             raise ConfigBotError(f"Tipo de aviso desconocido: {', '.join(bad)}.")
         prefs = self.avisos_prefs()
         prefs.update({k: bool(v) for k, v in recibir.items()})
-        self.home.mkdir(parents=True, exist_ok=True)
-        self.avisos_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(self.avisos_path, json.dumps(prefs, ensure_ascii=False, indent=2))
         self._audit(usuario, "config_avisos", {"recibir": prefs})
         return prefs

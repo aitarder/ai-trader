@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
+from core.files import write_text
 
 NOTICES_NAME = "avisos.jsonl"
 CURSOR_NAME = "avisos_estado.json"
@@ -164,8 +165,7 @@ def sync_notices(journal_path: Path, folder: Path | None = None) -> list[str]:
         with (folder / NOTICES_NAME).open("a", encoding="utf-8") as fh:
             for row in rows:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    cursor_path.parent.mkdir(parents=True, exist_ok=True)
-    cursor_path.write_text(json.dumps({"journal": str(journal_path), "line": line}), encoding="utf-8")
+    write_text(cursor_path, json.dumps({"journal": str(journal_path), "line": line}))
     return texts
 
 

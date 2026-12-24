@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import AssetClass, Instrument
+from core.files import write_text
 from engine.journal import EngineJournal, Note
 from engine.live_analysis import ImportantNews
 from events.live.briefing import BriefingData, build_briefing, due_report, generate_briefing
@@ -268,7 +269,7 @@ class BriefingRunner:
             try:
                 raw = json.loads(index.read_text(encoding="utf-8"))
                 self.last_sent = {str(k): datetime.fromisoformat(str(v)) for k, v in raw.get("last_sent", {}).items()}
-            except (ValueError, OSError):
+            except (ValueError, OSError, AttributeError):
                 self.last_sent = {}  # índice ilegible: como mucho se repite un informe
 
     def tick(self, now: datetime) -> str | None:
@@ -308,21 +309,15 @@ class BriefingRunner:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         day = now.astimezone(UTC).date().isoformat()
         for name in (f"{day}_{kind}.txt", f"ultimo_{kind}.txt"):
-            _atomic_write(self.out_dir / name, text + "\n")
+            write_text(self.out_dir / name, text + "\n")
         self.last_sent[kind] = now
-        _atomic_write(
+        write_text(
             self.out_dir / "informes.json",
             json.dumps({"last_sent": {k: v.isoformat() for k, v in self.last_sent.items()}}, indent=2),
         )
         self.journal.record_note(
             Note(now, f"informe de {kind} guardado en {self.out_dir / f'{day}_{kind}.txt'}"), self.mode
         )
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------------------------------------------- montaje

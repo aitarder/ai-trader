@@ -51,6 +51,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.files import write_text
 from core.interfaces import BarReader
 from portfolio.params import PortfolioParams
 from portfolio.voting import signal_vote
@@ -419,10 +420,7 @@ class ModelStore:
         return cls(path, [WeightModel.from_dict(v) for v in data.get("versions", [])])
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"versions": [v.to_dict() for v in self.versions]}, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        write_text(self.path, json.dumps({"versions": [v.to_dict() for v in self.versions]}, indent=2))
 
     @property
     def last(self) -> WeightModel | None:

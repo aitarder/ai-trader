@@ -112,6 +112,11 @@ def test_dotenv_con_comentarios(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("# c\nIBKR_PORT=7497          # 7497 = paper\nIBKR_HOST='10.0.0.2'\nRARO\n\n")
     assert read_dotenv(tmp_path / ".env") == {"IBKR_PORT": "7497", "IBKR_HOST": "10.0.0.2"}
     assert read_dotenv(tmp_path / "no.env") == {}
+    # El Bloc de notas puede guardar una marca invisible al principio: la primera clave se perdía sin avisar.
+    (tmp_path / "b.env").write_bytes(b"\xef\xbb\xbfIBKR_IGNORAR=NVDA\r\nOTRA=1\r\n")
+    assert read_dotenv(tmp_path / "b.env") == {"IBKR_IGNORAR": "NVDA", "OTRA": "1"}
+    (tmp_path / "c.env").write_bytes(b"NTFY_NOMBRE=Jos\xe9\nIBKR_PORT=4002\n")  # guardado en ANSI, no en UTF-8
+    assert read_dotenv(tmp_path / "c.env")["IBKR_PORT"] == "4002"
 
 
 def test_carga_entorno_y_config(tmp_path: Path) -> None:

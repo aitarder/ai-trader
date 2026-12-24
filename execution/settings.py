@@ -25,7 +25,8 @@ def read_dotenv(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     if not path.exists():
         return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    # -sig: el Bloc de notas y PowerShell pueden dejar una marca invisible al principio, y se perdía la primera clave.
+    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

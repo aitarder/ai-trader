@@ -40,6 +40,7 @@ from core.contracts import (
     StopKind,
     TradeProposal,
 )
+from core.files import read_lines
 
 # ---------------------------------------------------------------------------------------------- serialización
 
@@ -383,7 +384,7 @@ def read_journal(path: Path) -> MemoryJournal:
     out = MemoryJournal()
     if not path.exists():
         return out
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = read_lines(path)
     for i, line in enumerate(lines):
         if not line.strip():
             continue

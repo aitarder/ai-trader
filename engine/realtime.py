@@ -19,8 +19,8 @@ Apagado por defecto (``realtime.enabled: false``): apagado, el motor es exactame
 
 from __future__ import annotations
 
+import contextlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.contracts import AssetClass, Instrument
+from core.files import write_text
 from engine.market_calendar import UsMarketCalendar
 from engine.timeframes import parse_timeframes, scanner_source_for
 
@@ -274,13 +275,8 @@ class RealtimeUniverse:
             "left_out": list(plan.left_out),
             "warnings": list(plan.warnings),
         }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError:
-            pass  # el registro es informativo: nunca para el motor
+        with contextlib.suppress(OSError):  # el registro es informativo: nunca para el motor
+            write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 def us_market_open(calendar: UsMarketCalendar, now: datetime, *, after_close: Callable[[datetime], datetime]) -> bool:

@@ -36,6 +36,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision, TradeProposal
+from core.files import write_text
 from portfolio.ml_weights import _entry_decision, _sigmoid
 from portfolio.voting import signal_vote
 
@@ -444,15 +445,12 @@ class MetaStore:
         )
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
         payload = {
             "versions": [v.to_dict() for v in self.versions],
             "active_version": self.active_version,
             "pinned": self.pinned,
         }
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        write_text(self.path, json.dumps(payload, indent=2))
 
     @property
     def last(self) -> MetaModel | None:

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
+from core.files import read_lines
 from engine.journal import read_journal
 from engine_ai.client import LabConfig
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal
@@ -346,7 +347,7 @@ def proposals_info(path: Path, current: dict[str, Any] | None = None) -> dict[st
     items: list[dict[str, Any]] = []
     unreadable = 0
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in read_lines(path):
             if not line.strip():
                 continue
             try:

@@ -124,6 +124,48 @@ def test_invalid_split_is_rejected() -> None:
 # --- Parquet (solo si pyarrow está instalado: en CI sí) ------------------------------------------------------------
 
 
+def damage(path: Path, how: str) -> None:
+    data = path.read_bytes()
+    path.write_bytes({"vacío": b"", "ceros": b"\x00" * len(data), "cortado": data[: len(data) // 2]}[how])
+
+
+@pytest.mark.parametrize("how", ["vacío", "ceros", "cortado"])
+def test_a_damaged_file_is_set_aside_and_the_rest_still_works(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    """Un corte de luz puede dejar un Parquet así. Antes, un solo valor dañado paraba el motor entero."""
+    pytest.importorskip("pyarrow")
+    BarStore(ParquetBackend(tmp_path)).write([bar(0), bar(1), bar(0, instrument=BTC)])
+    path = next(p for p in tmp_path.glob("*/*.parquet") if p.name.startswith("SPY"))
+    damage(path, how)
+    store = BarStore(ParquetBackend(tmp_path))
+    assert store.instruments() == [BTC]
+    reader = PointInTimeReader(store)
+    now = T0 + timedelta(days=3)
+    assert reader.bars(SPY, T0, T0 + timedelta(days=1), as_of=now) == []
+    assert reader.bars(BTC, T0, T0 + timedelta(days=1), as_of=now) == [bar(0, instrument=BTC)]
+    assert not path.exists() and path.with_name(path.name + ".roto").exists(), "se guarda, por si hay que mirarlo"
+    assert "velas dañadas" in capsys.readouterr().err
+    store.write([bar(0), bar(1)])  # se vuelven a bajar
+    assert reader.bars(SPY, T0, T0 + timedelta(days=1), as_of=now) == [bar(0), bar(1)]
+
+
+def test_a_file_that_cannot_be_opened_is_not_a_damaged_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bloqueado por otro programa: el archivo está bien; se deja en su sitio y el error se ve."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    BarStore(ParquetBackend(tmp_path)).write([bar(0)])
+    path = next(tmp_path.glob("*/*.parquet"))
+
+    def denied(*_a: object, **_k: object) -> None:
+        raise PermissionError(13, "Acceso denegado")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pq, "read_table", denied)
+        with pytest.raises(PermissionError):
+            ParquetBackend(tmp_path).load(SPY)
+    assert path.exists() and ParquetBackend(tmp_path).load(SPY) == [bar(0)]
+
+
 def test_parquet_roundtrip(tmp_path: Path) -> None:
     pytest.importorskip("pyarrow")
     store = BarStore(ParquetBackend(tmp_path))

@@ -16,13 +16,13 @@ Se guarda en JSON con escritura atómica (archivo temporal + renombrado).
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from core.contracts import Direction, Fill, Instrument, StopKind
+from core.files import write_text
 from engine.journal import fill_from_dict, fill_to_dict, instrument_from_dict, instrument_to_dict, parse_dt
 
 
@@ -259,13 +259,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
 
 def save_state(state: EngineState, path: Path) -> None:
     """Escritura atómica: nunca queda un archivo a medias."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(state.to_dict(), fh, ensure_ascii=False, indent=2, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    write_text(path, json.dumps(state.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def load_state(path: Path) -> EngineState | None:

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.config import load_config
+from core.files import write_text
 from execution.settings import ROOT, read_dotenv
 
 
@@ -135,8 +136,7 @@ class SpendLedger:
     def add(self, now: datetime, usd: float) -> None:
         key = f"{now:%Y-%m}"
         self.months[key] = self.months.get(key, 0.0) + usd
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.months, indent=2), encoding="utf-8")
+        write_text(self.path, json.dumps(self.months, indent=2))
 
 
 class BudgetedClient:

@@ -15,15 +15,14 @@ revienta: devuelve la última lista guardada marcada ``stale``.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
-from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Instrument, LookAheadError
+from core.files import write_text
 from data.models import DataSourceUnavailableError
 from scanner.model import (
     PICK_HELD,
@@ -203,13 +202,6 @@ def run_scan(
 # ------------------------------------------------------------------------------------------------ estado
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
-
-
 class DailyScanner:
     """Implementa ``ScannerSource``: escanea una vez por sesión y rota durante el día si se pide."""
 
@@ -343,7 +335,7 @@ class DailyScanner:
     def _mark_attempt(self, state: Mapping[str, Any], now: datetime) -> None:
         try:
             marked = {**state, "last_rotation_at": now.astimezone(UTC).isoformat()}
-            _atomic_write(self._config.state_path, json.dumps(marked, ensure_ascii=False, indent=2))
+            write_text(self._config.state_path, json.dumps(marked, ensure_ascii=False, indent=2))
         except OSError:
             pass
 
@@ -389,7 +381,7 @@ class DailyScanner:
             "picks": [p.to_json() for p in picks],
         }
         try:
-            _atomic_write(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
+            write_text(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
             line = {k: v for k, v in state.items() if k != "picks"}
             line["symbols"] = [p.instrument.symbol for p in picks]
             cfg.log_path.parent.mkdir(parents=True, exist_ok=True)

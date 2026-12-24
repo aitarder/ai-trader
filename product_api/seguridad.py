@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from core.files import read_lines, write_text
 from core.paths import REPO_DIR
 
 PIN_MIN, PIN_MAX = 4, 12
@@ -88,10 +89,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(dict(data), ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text(path, json.dumps(dict(data), ensure_ascii=False, indent=2))
     with contextlib.suppress(OSError):
         path.chmod(0o600)
 
@@ -346,7 +344,7 @@ class SecurityService:
     def events(self, limit: int = 100) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         try:
-            for line in self.events_path.read_text(encoding="utf-8").splitlines():
+            for line in read_lines(self.events_path):
                 try:
                     item = json.loads(line)
                 except ValueError:
