@@ -14,10 +14,10 @@ abierta o, mejor, antes de abrir (``CachedEarningsDates.warm``, con los mercados
 paso de la sesión.
 Las fechas ya pasadas se guardan en memoria mientras dura el proceso, así que el día siguiente a la presentación se
 sigue sabiendo aunque Yahoo ya muestre la del trimestre que viene; las que aún no han llegado son las de la última
-respuesta (las empresas las cambian). Si Yahoo falla, no hay fecha (lado neutral, se avisa una vez en el log): esta
-regla solo reduce entradas, nunca abre nada. Si los fallos se comen ``MAX_WASTED_S`` segundos se da a Yahoo por caído
-y no se le pregunta por nadie más durante ``RETRY``: cada consulta puede esperar 30 s y, con 90 valores de uno en uno,
-el paso duraría más de los 20 minutos que da el vigilante, que cerraría el motor una y otra vez.
+respuesta (las empresas las cambian). Si Yahoo falla, no hay fecha (lado neutral: esta regla solo reduce entradas,
+nunca abre nada) y ``outage`` da el aviso para el diario. Si los fallos se comen ``MAX_WASTED_S`` segundos se da a Yahoo
+por caído y no se le pregunta por nadie más durante ``RETRY``: cada consulta puede esperar 30 s y, con 90 valores de uno
+en uno, el paso duraría más de los 20 minutos que da el vigilante, que cerraría el motor una y otra vez.
 
 Solo en vivo (paper y real): el calendario de Yahoo no dice cuándo se anunció cada fecha, así que en backtest sería
 mirar el futuro. Ahí no se aplica.
@@ -40,6 +40,14 @@ log = logging.getLogger(__name__)
 _NY = ZoneInfo("America/New_York")
 RETRY = timedelta(minutes=30)  # entre dos intentos: de adelantar las fechas del día o de un valor que falló
 MAX_WASTED_S = 60.0  # segundos perdidos en consultas fallidas, sin ninguna buena, para dar a Yahoo por caído
+# Parte de las acciones preguntadas hoy (y al menos 3) que tiene que quedarse sin fecha para avisar: que falte la de una
+# suelta no es un fallo de Yahoo.
+MIN_SHARE = 0.2
+DOWN = (
+    "resultados: no se pudo saber qué día los presentan las empresas (Yahoo no da las fechas). Mientras tanto el bot "
+    "puede entrar en una que los presente. Se vuelve a preguntar cada media hora"
+)
+BACK = "resultados: se acabó el fallo, Yahoo vuelve a dar las fechas"
 
 Fetcher = Callable[[str], Iterable[date]]
 
@@ -103,6 +111,7 @@ class CachedEarningsDates:
         self._warmed_at: datetime | None = None
         self._wasted = 0.0  # segundos en consultas fallidas desde la última buena
         self._down_until: datetime | None = None
+        self._told = False  # ya se avisó de que Yahoo no da las fechas
 
     def warm(self, symbols: Sequence[str], now: datetime, *, workers: int = 4) -> int:
         """Adelanta la consulta del día de ``symbols``, varios a la vez. Devuelve cuántos se han conseguido.
@@ -133,6 +142,21 @@ class CachedEarningsDates:
                 if not found:
                     break
         return done
+
+    def outage(self, now: datetime) -> str | None:
+        """Aviso para el diario cuando Yahoo deja de dar las fechas, y otro cuando vuelve (uno por racha)."""
+        today = now.astimezone(_NY).date()
+        good = sum(day == today for day in self._fetched_on.values())
+        failed = sum(
+            at.astimezone(_NY).date() == today and self._fetched_on.get(key) != today
+            for key, at in self._failed_at.items()
+        )
+        hanging = self._down_until is not None and now < self._down_until
+        down = hanging or failed >= max(3.0, MIN_SHARE * (good + failed))
+        if down == self._told or not (down or good):
+            return None
+        self._told = down
+        return DOWN if down else BACK
 
     def _save(self, symbol: str, dates: Iterable[date], today: date) -> None:
         key = symbol.upper()

@@ -646,6 +646,8 @@ class LiveSession:
         self.price_sources = previous.price_sources
         self.reported_conflicts = previous.reported_conflicts
         self.bar_watch = previous.bar_watch
+        if self.engine.earnings is not None and previous.engine.earnings is not None:
+            self.engine.earnings = previous.engine.earnings  # si no, a media sesión se volvían a pedir una a una
         if self.analysis is not None and previous.analysis is not None:
             self.analysis.continue_from(previous.analysis)
 
@@ -680,9 +682,16 @@ class LiveSession:
                 self.journal.record_note(Note(now, text), self.engine.mode)
             result = self.engine.step(now)
             self._note_price_sources(now)
+            self._note_missing_earnings(now)
             if self.state_dir is not None:
                 write_status(self.state_dir / "status.json", self.engine, result)
             return result
+
+    def _note_missing_earnings(self, now: datetime) -> None:
+        earnings = self.engine.earnings
+        warning = earnings.outage(now) if isinstance(earnings, CachedEarningsDates) else None
+        if warning is not None:
+            self.journal.record_note(Note(now, warning), self.engine.mode)
 
     def _late_bars(self, now: datetime) -> dict[str, bool]:
         """Símbolo → si le falta la vela que ya debería tener, de los activos en los que se puede saber ahora."""

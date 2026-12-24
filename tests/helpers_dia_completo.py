@@ -155,7 +155,7 @@ def fake_yfinance(market: Market, clock: Clock) -> types.ModuleType:
 
         @property
         def calendar(self) -> dict[str, list[date]]:
-            return {"Earnings Date": [EARNINGS[1]]} if self.symbol == EARNINGS[0] else {}
+            return {"Earnings Date": [EARNINGS[1] if self.symbol == EARNINGS[0] else date(2027, 2, 4)]}
 
         def get_earnings_dates(self, limit: int) -> None:
             return None
