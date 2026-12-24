@@ -15,9 +15,9 @@ paso de la sesión.
 Las fechas ya pasadas se guardan en memoria mientras dura el proceso, así que el día siguiente a la presentación se
 sigue sabiendo aunque Yahoo ya muestre la del trimestre que viene; las que aún no han llegado son las de la última
 respuesta (las empresas las cambian). Si Yahoo falla, no hay fecha (lado neutral: esta regla solo reduce entradas,
-nunca abre nada) y ``outage`` da el aviso para el diario. Si los fallos se comen ``MAX_WASTED_S`` segundos se da a Yahoo
-por caído y no se le pregunta por nadie más durante ``RETRY``: cada consulta puede esperar 30 s y, con 90 valores de uno
-en uno, el paso duraría más de los 20 minutos que da el vigilante, que cerraría el motor una y otra vez.
+nunca abre nada) y ``outage`` da el aviso para el diario. Las consultas tienen un tope de tiempo (``MAX_SPENT_S``):
+pasado, no se pregunta por nadie más durante ``RETRY``. Cada una puede esperar 30 s y, con 90 valores de uno en uno, el
+paso duraría más de los 20 minutos que da el vigilante, que cerraría el motor una y otra vez.
 
 Solo en vivo (paper y real): el calendario de Yahoo no dice cuándo se anunció cada fecha, así que en backtest sería
 mirar el futuro. Ahí no se aplica.
@@ -39,7 +39,8 @@ log = logging.getLogger(__name__)
 
 _NY = ZoneInfo("America/New_York")
 RETRY = timedelta(minutes=30)  # entre dos intentos: de adelantar las fechas del día o de un valor que falló
-MAX_WASTED_S = 60.0  # segundos perdidos en consultas fallidas, sin ninguna buena, para dar a Yahoo por caído
+MAX_SPENT_S = 300.0  # segundos de consultas cada ``RETRY``...
+FAILED_WEIGHT = 5.0  # ...y uno perdido en una que falla cuenta por cinco: con Yahoo colgado, un minuto
 # Parte de las acciones preguntadas hoy (y al menos 3) que tiene que quedarse sin fecha para avisar: que falte la de una
 # suelta no es un fallo de Yahoo.
 MIN_SHARE = 0.2
@@ -109,7 +110,8 @@ class CachedEarningsDates:
         self._failed_at: dict[str, datetime] = {}
         self._warned: set[str] = set()
         self._warmed_at: datetime | None = None
-        self._wasted = 0.0  # segundos en consultas fallidas desde la última buena
+        self._spent = 0.0  # segundos de consultas desde ``_spending_since``
+        self._spending_since: datetime | None = None
         self._down_until: datetime | None = None
         self._told = False  # ya se avisó de que Yahoo no da las fechas
 
@@ -117,7 +119,8 @@ class CachedEarningsDates:
         """Adelanta la consulta del día de ``symbols``, varios a la vez. Devuelve cuántos se han conseguido.
 
         Un fallo aquí NO cuenta como consultado: se vuelve a intentar (como mucho cada ``RETRY``) y, si no, cuando el
-        motor vaya a decidir, como siempre. Van por tandas: si una entera falla, no se sigue (Yahoo está caído)."""
+        motor vaya a decidir, como siempre. Van por tandas: si una entera falla (Yahoo está caído) o se pasa del
+        tope de tiempo, no se sigue."""
         today = now.astimezone(_NY).date()
         missing = [s for s in dict.fromkeys(symbols) if self._fetched_on.get(s.upper()) != today]
         if not missing or (self._warmed_at is not None and now - self._warmed_at < RETRY):
@@ -133,13 +136,14 @@ class CachedEarningsDates:
 
         done = 0
         size = 2 * workers
+        began = self._monotonic()
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="resultados") as pool:
             for first in range(0, len(missing), size):
                 found = [item for item in pool.map(one, missing[first : first + size]) if item is not None]
                 for symbol, dates in found:
                     self._save(symbol, dates, today)
                 done += len(found)
-                if not found:
+                if not found or self._monotonic() - began >= MAX_SPENT_S:
                     break
         return done
 
@@ -164,6 +168,14 @@ class CachedEarningsDates:
         self._dates[key] = past | set(dates)
         self._fetched_on[key] = today
 
+    def _spend(self, seconds: float, now: datetime) -> None:
+        if self._spending_since is None or now - self._spending_since >= RETRY:
+            self._spending_since, self._spent = now, 0.0
+        self._spent += seconds
+        if self._spent >= MAX_SPENT_S:
+            self._down_until = now + RETRY
+            log.warning("Yahoo no responde con las fechas de resultados: se le vuelve a preguntar en %s", RETRY)
+
     def _should_ask(self, key: str, now: datetime) -> bool:
         if self._fetched_on.get(key) == now.astimezone(_NY).date():
             return False
@@ -175,20 +187,16 @@ class CachedEarningsDates:
     def release_dates(self, symbol: str, now: datetime) -> Sequence[date]:
         key = symbol.upper()
         if self._should_ask(key, now):
-            asked = self._monotonic()
+            asked, weight = self._monotonic(), 1.0
             try:
                 self._save(symbol, self._fetch(symbol), now.astimezone(_NY).date())
-                self._wasted = 0.0
             except Exception as exc:  # noqa: BLE001 - cualquier fallo de la fuente = sin fecha (lado neutral)
+                weight = FAILED_WEIGHT
                 self._failed_at[key] = now
-                self._wasted += self._monotonic() - asked
                 if key not in self._warned:
                     self._warned.add(key)
                     log.warning("fechas de resultados de %s no disponibles: %s", symbol, exc)
-                if self._wasted >= MAX_WASTED_S:
-                    self._wasted = 0.0
-                    self._down_until = now + RETRY
-                    log.warning("Yahoo no responde con las fechas de resultados: se le vuelve a preguntar en %s", RETRY)
+            self._spend(weight * (self._monotonic() - asked), now)
         return sorted(self._dates.get(key, ()))
 
 

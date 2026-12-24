@@ -293,6 +293,26 @@ def test_con_yahoo_colgado_el_paso_no_se_eterniza() -> None:
     assert found == [[]] + [[date(2026, 12, 23)]] * 89  # uno sin fecha no deja sin preguntar a los demás
 
 
+def test_con_yahoo_colgado_a_ratos_el_paso_tampoco_se_eterniza() -> None:
+    clock = [0.0]
+
+    def fetch(symbol: str) -> list[date]:
+        hangs = int(symbol[1:]) % 2 == 0
+        clock[0] += 30.0 if hangs else 5.0
+        if hangs:
+            raise OSError("no contesta")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch, monotonic=lambda: clock[0])
+    symbols = [f"V{k}" for k in range(90)]
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    known = [bool(cache.release_dates(symbol, now)) for symbol in symbols]
+    assert clock[0] == 65.0 and sum(known) == 1  # colgada, buena y colgada: ahí se para (45 colgadas serían 22 min)
+    clock[0] = 0.0
+    cache.warm([f"V{k}" for k in range(200, 400)], now)
+    assert 300.0 <= clock[0] <= 450.0  # antes de abrir, varias a la vez y con más margen
+
+
 def test_avisa_si_yahoo_deja_de_dar_las_fechas_y_cuando_vuelve() -> None:
     """Sin fechas la regla no frena nada: el bot podía pasar semanas entrando en días de resultados sin decirlo."""
     without = {"NUEVA"}
