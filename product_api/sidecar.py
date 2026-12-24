@@ -154,12 +154,14 @@ def _default_serve(port: int) -> None:
     global _active_hub
     import uvicorn  # type: ignore[import-not-found,unused-ignore]
 
+    from product_api import limpieza
     from product_api.app import create_app
 
     app = create_app()
     hub = app.state.bot_local
     _active_hub = hub
     app.state.notifier.start()  # avisos al móvil (ntfy): el bucle no hace nada mientras no haya tema
+    limpieza.start()  # carpetas temporales de servidores y motores que se cerraron a la fuerza
     try:
         hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
         hub.watch_team_listener(lambda: start_team_panel(app, hub, port))  # compañeros y móvil, por Tailscale

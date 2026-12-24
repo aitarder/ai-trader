@@ -10,6 +10,8 @@
 //! - Si la variable de entorno `AI_TRADER_SIN_SERVIDOR_LOCAL=1` está definida (quien use un servidor remoto en
 //!   Ajustes y no quiera nada local), no lo arranca.
 //! - Si el instalador no lleva el servidor (compilación local sin `tauri.sidecar.conf.json`), sigue como antes.
+//! - Si el servidor se cae solo, lo vuelve a arrancar (`servidor_caido`): es quien vigila el motor e IB Gateway y manda
+//!   los avisos al móvil, y sin él nadie se enteraba.
 //!
 //! S25: actualizaciones firmadas (plugin updater de Tauri). Al abrir la app y cada 30 min: busca `latest.json` en la Release
 //! fija `app-ultima`, comprueba la firma con la clave pública de `tauri.conf.json` (`plugins.updater.pubkey`), la
@@ -17,6 +19,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -30,6 +33,19 @@ const ESPERA_MAXIMA: Duration = Duration::from_secs(120);
 
 /// El proceso del servidor local (si lo hemos arrancado nosotros).
 struct Servidor(Mutex<Option<CommandChild>>);
+
+/// En marcha este rato = arrancó bien: la siguiente caída no cuenta como «seguida».
+const SERVIDOR_ESTABLE: Duration = Duration::from_secs(10 * 60);
+/// Caídas seguidas del servidor (ver `espera_relanzar`).
+static CAIDAS: AtomicU32 = AtomicU32::new(0);
+/// Se está instalando una versión nueva: nada de arrancar servidores, que el instalador no podría sustituir el archivo.
+static ACTUALIZANDO: AtomicBool = AtomicBool::new(false);
+
+/// Espera antes de volver a arrancar un servidor que lleva `seguidas` caídas seguidas: 5 s, 10 s, 20 s… hasta 10 min.
+fn espera_relanzar(seguidas: u32) -> Duration {
+    let segundos = 5u64 << seguidas.saturating_sub(1).min(10);
+    Duration::from_secs(segundos.min(600))
+}
 
 fn api_responde() -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], PUERTO_API));
@@ -109,9 +125,11 @@ fn arrancar_servidor(app: &tauri::AppHandle) {
             return;
         }
     };
+    let (pid, desde) = (hijo.pid(), Instant::now());
     *app.state::<Servidor>().0.lock().unwrap() = Some(hijo);
 
     // Hay que leer su salida: si nadie la lee, el servidor se bloquea al llenarse la tubería.
+    let vigilante = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(evento) = rx.recv().await {
             match evento {
@@ -120,6 +138,7 @@ fn arrancar_servidor(app: &tauri::AppHandle) {
                 }
                 CommandEvent::Terminated(p) => {
                     eprintln!("[servidor] terminado: {:?}", p.code);
+                    servidor_caido(&vigilante, pid, desde.elapsed());
                     break;
                 }
                 _ => {}
@@ -140,6 +159,37 @@ fn arrancar_servidor(app: &tauri::AppHandle) {
             std::thread::sleep(Duration::from_millis(500));
         }
         eprintln!("AI Trader: el servidor local no ha respondido en {ESPERA_MAXIMA:?}");
+    });
+}
+
+/// El servidor ha terminado. Si no lo hemos parado nosotros (se cayó, o Windows lo mató por falta de memoria), se cierra
+/// lo que haya dejado suelto (su motor, que seguiría sin vigilante) y se arranca otro, cada vez con más espera.
+fn servidor_caido(app: &tauri::AppHandle, pid: u32, en_marcha: Duration) {
+    {
+        let estado = app.state::<Servidor>();
+        let mut hijo = estado.0.lock().unwrap();
+        if hijo.as_ref().map(|h| h.pid()) != Some(pid) {
+            return; // lo ha parado la app: al salir o para actualizarse
+        }
+        *hijo = None;
+    }
+    if en_marcha >= SERVIDOR_ESTABLE {
+        CAIDAS.store(0, Ordering::SeqCst);
+    }
+    let espera = espera_relanzar(CAIDAS.fetch_add(1, Ordering::SeqCst) + 1);
+    eprintln!(
+        "AI Trader: el servidor local se ha cerrado solo; se vuelve a arrancar en {espera:?}"
+    );
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(espera);
+        if ACTUALIZANDO.load(Ordering::SeqCst) {
+            return;
+        }
+        if !api_sana() {
+            cerrar_servidor_huerfano();
+        }
+        arrancar_servidor(&app);
     });
 }
 
@@ -218,10 +268,12 @@ async fn comprobar_e_instalar(app: &tauri::AppHandle) {
             .show();
     }
     // El instalador no puede sustituir archivos mientras el servidor o el motor los tienen abiertos.
+    ACTUALIZANDO.store(true, Ordering::SeqCst);
     parar_servidor(app);
     cerrar_servidor_huerfano();
     if let Err(e) = nueva.install(bytes) {
         eprintln!("AI Trader: fallo al instalar la actualización: {e}");
+        ACTUALIZANDO.store(false, Ordering::SeqCst);
         arrancar_servidor(app); // no se ha instalado: vuelve a dejar el bot como estaba
         return;
     }
@@ -349,4 +401,19 @@ pub fn run() {
                 parar_servidor(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_espera_crece_con_cada_caida_seguida_y_tiene_tope() {
+        let segundos: Vec<u64> = [1, 2, 3, 7, 8, 9, 50, u32::MAX]
+            .iter()
+            .map(|n| espera_relanzar(*n).as_secs())
+            .collect();
+        assert_eq!(segundos, vec![5, 10, 20, 320, 600, 600, 600, 600]);
+        assert_eq!(espera_relanzar(0).as_secs(), 5);
+    }
 }
