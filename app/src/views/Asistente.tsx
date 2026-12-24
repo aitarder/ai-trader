@@ -5,6 +5,7 @@ import { Icon } from "../components/Icon";
 import { Card, Empty, ErrorState, Segmented } from "../components/ui";
 import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource } from "../lib/api";
 import { DEFAULT_API_URL, cleanApiUrl, isLocalApi, useSettings, type Settings } from "../lib/settings";
+import { writeStored } from "../lib/storage";
 
 // Asistente de conexión (S26): cuenta del equipo, dónde corre el bot, IBKR paper, IA y fuentes de datos.
 // Las claves viajan una sola vez al servidor local (que las guarda en el llavero) y no se muestran ni se guardan aquí.
@@ -138,6 +139,18 @@ export function Asistente({ onClose }: { onClose: () => void }) {
           setError("Escribe la dirección del servidor del equipo o búscalo en Tailscale.");
           return;
         }
+        // Sin un token que le valga, la app pasaría a la pantalla de acceso y este asistente volvería a empezar.
+        setBusy("siguiente");
+        const conToken = { ...settings, apiUrl: servidor, token: token.trim(), demo: false };
+        const fuera = await apiRequest(conToken, "/estado", { timeoutMs: PING_TIMEOUT_MS }).then(
+          () => false,
+          (e) => e instanceof ApiError && e.kind === "token",
+        );
+        setBusy(null);
+        if (fuera) {
+          setError("Ese servidor pide tu token: pégalo aquí o únete con un código de invitación.");
+          return;
+        }
         if (hayLocal) void apuntar().catch(() => undefined); // si aquí no hay servidor en marcha, no hace falta
         update({ apiUrl: servidor, token: token.trim(), user: usuario.trim() || settings.user, demo: false });
         setPaso(5); // IBKR y la IA ya están configurados en el ordenador del equipo
@@ -177,7 +190,7 @@ export function Asistente({ onClose }: { onClose: () => void }) {
   };
 
   const cerrar = (omitir: boolean) => {
-    if (omitir) localStorage.setItem(ASISTENTE_OMITIDO_KEY, "1");
+    if (omitir) writeStored(ASISTENTE_OMITIDO_KEY, "1");
     onClose();
   };
 

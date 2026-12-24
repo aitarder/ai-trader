@@ -5,7 +5,7 @@ import { NoteButton } from "../components/Nota";
 import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource } from "../lib/api";
-import { DIRECTION, HORIZON, VERDICT, dateTime, money, num, pct, strategyName } from "../lib/format";
+import { DIRECTION, HORIZON, VERDICT, count, dateTime, money, num, pct, strategyName } from "../lib/format";
 import { uniqueKeys } from "../lib/keys";
 import type { DecisionEntry, Journal, JournalEntry, Strategy } from "../lib/types";
 import { DecisionExtra } from "./DecisionExtra";
@@ -123,7 +123,7 @@ export function Diario() {
           onChange={(e) => setSymbolInput(e.target.value)}
         />
         <span className="muted" style={{ marginLeft: "auto", fontSize: 12.5 }}>
-          {journal.data ? `${entries.length} de ${total} entradas` : ""}
+          {journal.data ? `${entries.length} de ${count(total, "entrada", "entradas")}` : ""}
         </span>
         <ExportButton kind="diario" params={exportParams} />
         <button className="btn small ghost" onClick={journal.refresh} title="Actualizar">

@@ -2,7 +2,7 @@ import { Icon } from "../components/Icon";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
 import { activeAlerts } from "../lib/alerts";
-import { ago, dateTime, processState } from "../lib/format";
+import { ago, count, dateTime, processState } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { Status } from "../lib/types";
 import type { EngineState, Health } from "../lib/typesFuncional";
@@ -91,7 +91,8 @@ export function Salud({ status }: { status: Status | null }) {
                 {h.motor.ultimo_paso ? <span className="muted" style={{ fontWeight: 400 }}> · {ago(h.motor.ultimo_paso)}</span> : null}
                 {h.motor.ultimas_acciones ? (
                   <span className="muted" style={{ display: "block", fontSize: 12, fontWeight: 400 }}>
-                    {h.motor.ultimas_acciones.decisions} decisiones · {h.motor.ultimas_acciones.fills} ejecuciones
+                    {count(h.motor.ultimas_acciones.decisions, "decisión", "decisiones")} ·{" "}
+                    {count(h.motor.ultimas_acciones.fills, "ejecución", "ejecuciones")}
                   </span>
                 ) : null}
               </dd>

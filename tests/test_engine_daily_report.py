@@ -156,6 +156,20 @@ def test_informe_del_dia() -> None:
     assert headline.startswith("18-12; cuenta 10.100 $ (+1,0 %)") and "volatilidad de la cartera (2)" in headline
 
 
+def test_de_una_sola_operacion_se_habla_en_singular() -> None:
+    lines = _journal()
+    report = build_report(lines, DAY)
+    assert "; 1 entrada, 1 cierre (+38 $ netos); 5 descartes, " in report.headline()
+    assert "Cerradas 1 (1 gana, 0 pierden): +38 $ netos." in report.phone_text()
+    text = report.markdown()
+    assert "(1 ganadora, 0 perdedoras)" in text and "## Operaciones (1 entrada, 0 cierres decididos)" in text
+    trend = "JPM cierra por encima de su media"
+    only = [e for e in lines if e["type"] in ("fill", "equity") or trend in str(e)]
+    report = build_report(only, DAY)
+    assert "; 1 descarte, el que más frena" in report.headline()
+    assert "(1 descarte)" in report.markdown() and "(1 vez, 100 % de los descartes)" in report.markdown()
+
+
 def test_dia_objetivo_tras_el_cierre_y_fin_de_semana() -> None:
     assert target_day(datetime(2026, 12, 18, 21, 0, tzinfo=UTC)) == date(2026, 12, 17)  # 16:00 NY: aún no
     assert target_day(datetime(2026, 12, 18, 21, 30, tzinfo=UTC)) == DAY  # 16:30 NY
@@ -284,7 +298,7 @@ def test_resumen_movil_con_el_porque_de_cada_operacion() -> None:
     text = report.phone_text()
     lines = text.splitlines()
     assert lines[0] == "18-12: perdido −10 $ (−0,1 %), cuenta 9.990 $."
-    assert lines[1].startswith("Cerradas 2 (1 ganan, 1 pierden)")
+    assert lines[1].startswith("Cerradas 2 (1 gana, 1 pierde)")
     assert "• AAPL largo −32 $. Entró: trend v2 a favor. Salió: saltó el stop." in lines
     assert any(line.startswith("• MSFT corto +38 $") for line in lines)
     assert "Abiertas hoy (2):" in lines and "Abiertas al cierre: XOM." in lines

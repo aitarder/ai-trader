@@ -2,9 +2,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Resource } from "../src/lib/api";
+import { demoRequest } from "../src/lib/demo";
+import { count } from "../src/lib/format";
 import { parseNumber, showNumber } from "../src/lib/numbers";
 import type { Status } from "../src/lib/types";
+import type { LearningSummary } from "../src/lib/typesAprendizaje";
 import { Ajustes } from "../src/views/Ajustes";
+import { Aprendizaje } from "../src/views/Aprendizaje";
 import { Backtests } from "../src/views/Backtests";
 import { ConfigBot } from "../src/views/ConfigBot";
 import { MonteCarlo } from "../src/views/MonteCarlo";
@@ -55,6 +59,27 @@ async function write(field: HTMLInputElement, text: string): Promise<void> {
   await userEvent.clear(field);
   await userEvent.type(field, text);
 }
+
+describe("contar", () => {
+  it("una operación no son «1 operaciones»", () => {
+    expect([0, 1, 2, 1234].map((n) => count(n, "operación", "operaciones"))).toEqual([
+      "0 operaciones",
+      "1 operación",
+      "2 operaciones",
+      "1.234 operaciones",
+    ]);
+  });
+
+  it("Aprendizaje: falta una operación, reentreno cada día", async () => {
+    saveSettings({});
+    const demo = await demoRequest<LearningSummary>("GET", "/aprendizaje", undefined);
+    const next = { ...demo.proximo_reentreno, cada_dias: 1, cada_operaciones: 10, faltan_operaciones: 1 };
+    new FakeServer().withDemoData().on("GET /aprendizaje", { ...demo, proximo_reentreno: next }).install();
+    renderWithApp(<Aprendizaje />);
+    expect(await screen.findByText("Falta 1 operación cerrada")).toBeTruthy();
+    expect(screen.getByText(/^El modelo se reentrena cada día o cada 10 operaciones nuevas/)).toBeTruthy();
+  });
+});
 
 describe("Configuración del bot", () => {
   const field = (id: string, tipo: string, etiqueta: string, valor: number | boolean, riesgo = false) => ({

@@ -34,6 +34,11 @@ export function num(value: number | null | undefined, digits = 2): string {
   return new Intl.NumberFormat(LOCALE, { maximumFractionDigits: digits, useGrouping: "always" }).format(value);
 }
 
+/** «1 operación», «12 operaciones». */
+export function count(n: number, one: string, many: string): string {
+  return `${num(n, 0)} ${n === 1 ? one : many}`;
+}
+
 export function pct(value: number | null | undefined, digits = 1, signed = false): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   const s = new Intl.NumberFormat(LOCALE, {

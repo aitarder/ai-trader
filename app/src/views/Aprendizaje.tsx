@@ -2,7 +2,7 @@ import { Icon } from "../components/Icon";
 import { LineChart } from "../components/LineChart";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource, type ApiError } from "../lib/api";
-import { compactNumber, dateLong, num, pct, strategyName } from "../lib/format";
+import { compactNumber, count, dateLong, num, pct, strategyName } from "../lib/format";
 import type {
   LearningSummary,
   ModelVersion,
@@ -91,8 +91,8 @@ export function Aprendizaje() {
           </div>
           <div className="tile-note">
             {next.faltan_operaciones > 0
-              ? `Faltan ${next.faltan_operaciones} operaciones cerradas`
-              : `${next.operaciones_cerradas} operaciones cerradas (mínimo ${next.operaciones_minimas})`}
+              ? `${next.faltan_operaciones === 1 ? "Falta" : "Faltan"} ${count(next.faltan_operaciones, "operación cerrada", "operaciones cerradas")}`
+              : `${count(next.operaciones_cerradas, "operación cerrada", "operaciones cerradas")} (mínimo ${next.operaciones_minimas})`}
           </div>
         </div>
         <div className="card tile">
@@ -106,14 +106,15 @@ export function Aprendizaje() {
           <div className="tile-label">Propuestas del laboratorio</div>
           <div className="tile-value">{s.propuestas.total}</div>
           <div className="tile-note">
-            {s.propuestas.pendiente} pendientes · {s.propuestas.validada} validadas · {s.propuestas.rechazada} rechazadas
+            {count(s.propuestas.pendiente, "pendiente", "pendientes")} · {count(s.propuestas.validada, "validada", "validadas")} ·{" "}
+            {count(s.propuestas.rechazada, "rechazada", "rechazadas")}
           </div>
         </div>
       </div>
 
       <Card
         title="Próximo reentreno"
-        subtitle={`El modelo se reentrena cada ${next.cada_dias} días${
+        subtitle={`El modelo se reentrena cada ${next.cada_dias === 1 ? "día" : `${next.cada_dias} días`}${
           next.cada_operaciones > 0 ? ` o cada ${next.cada_operaciones} operaciones nuevas, lo que llegue antes,` : ""
         } y con al menos ${next.operaciones_minimas} operaciones cerradas`}
       >
@@ -299,7 +300,7 @@ function Accuracy({ s }: { s: LearningSummary }) {
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <strong style={{ fontSize: 13 }}>{strategyName(x.id)}</strong>
                   {trend ? <span className={`pill ${trend.cls}`}>{trend.text}</span> : <span className="muted" style={{ fontSize: 12 }}>Pocos votos para decidir la tendencia</span>}
-                  <span className="muted" style={{ fontSize: 12, marginLeft: "auto" }}>{votes} votos</span>
+                  <span className="muted" style={{ fontSize: 12, marginLeft: "auto" }}>{count(votes, "voto", "votos")}</span>
                 </div>
                 {points.length >= 2 ? (
                   <LineChart
@@ -313,7 +314,7 @@ function Accuracy({ s }: { s: LearningSummary }) {
                   />
                 ) : (
                   <p className="muted" style={{ fontSize: 12.5 }}>
-                    {x.meses[0] ? `${monthLabel(x.meses[0].mes)}: ${pct(x.meses[0].acierto, 0)} (${x.meses[0].votos} votos). ` : ""}
+                    {x.meses[0] ? `${monthLabel(x.meses[0].mes)}: ${pct(x.meses[0].acierto, 0)} (${count(x.meses[0].votos, "voto", "votos")}). ` : ""}
                     Hace falta más de un mes para dibujar la evolución.
                   </p>
                 )}

@@ -56,6 +56,11 @@ def _num(value: float, decimals: int = 2) -> str:
     return text.replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def count(n: int, one: str, many: str) -> str:
+    """«1 operación», «12 operaciones»."""
+    return f"{n} {one if n == 1 else many}"
+
+
 def _symbol(entry: Mapping[str, Any]) -> str:
     inst = entry.get("instrument") or entry.get("verdict", {}).get("proposal", {}).get("instrument") or {}
     return str(inst.get("symbol", "")) if isinstance(inst, Mapping) else ""

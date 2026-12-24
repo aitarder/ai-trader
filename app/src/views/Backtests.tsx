@@ -6,7 +6,7 @@ import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { LineChart } from "../components/LineChart";
-import { ago, compactNumber, dateTime, money, num, pct, signedMoney } from "../lib/format";
+import { ago, compactNumber, count, dateTime, money, num, pct, signedMoney } from "../lib/format";
 import type { BacktestJob, BacktestRequest, Curve, SavedRun, Stats } from "../lib/types";
 import { Markdown } from "./Chat";
 import { Comparar } from "./Comparar";
@@ -133,7 +133,7 @@ function SavedRuns() {
               <div className="card tile">
                 <div className="tile-label">Acierto</div>
                 <div className="tile-value">{pct(r.acierto, 1)}</div>
-                <div className="tile-note">{r.operaciones} operaciones cerradas</div>
+                <div className="tile-note">{count(r.operaciones, "operación cerrada", "operaciones cerradas")}</div>
               </div>
               <div className="card tile">
                 <div className="tile-label">Resultado neto</div>

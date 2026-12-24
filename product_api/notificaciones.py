@@ -46,6 +46,7 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException
 
 from core.files import read_text, write_text
+from engine.narrator import count
 from product_api.velas import frame_label
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
@@ -292,7 +293,7 @@ def held_summary(held: Sequence[Message]) -> Message:
     top = min((order.get(m.priority, 2) for m in held), default=2)
     return Message(
         f"silencio:{held[-1].key}",
-        f"AI Trader: {len(held)} avisos mientras estabas en clase",
+        f"AI Trader: {count(len(held), 'aviso', 'avisos')} mientras estabas en clase",
         "\n".join(lines),
         "high" if top <= 1 else "default",
         "school",

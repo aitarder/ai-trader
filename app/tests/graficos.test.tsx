@@ -126,6 +126,18 @@ describe("Gráficos", () => {
     expect(chart().range).toEqual({ from: 0, to: 99 });
   });
 
+  it("si el navegador no deja guardar nada, los gráficos se ven igual", async () => {
+    server(session(60, 20));
+    const refuse = () => {
+      throw new DOMException("The operation is insecure.", "SecurityError"); // Safari con las cookies bloqueadas
+    };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(refuse);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse);
+    renderWithApp(<Graficos />);
+    await drawn();
+    expect(screen.getByLabelText<HTMLSelectElement>("Activo").value).toBe("AAPL");
+  });
+
   it("con varias velas al día se ve la hora, y es la de aquí", async () => {
     const end = Date.UTC(2026, 6, 15) / 1000; // en verano, Canarias va una hora por delante de la universal
     server(session(60, 20, end));

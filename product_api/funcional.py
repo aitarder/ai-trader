@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from core.contracts import DecisionRecord, Direction, RiskDecision
 from engine.control import read_status
 from engine.journal import decision_to_dict, parse_dt
+from engine.narrator import count
 from product_api.diario import read_journal
 from product_api.stats import EntryDecisions, _num, agent_stats
 from validation.metrics import Trade, build_trade_book
@@ -641,7 +642,8 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
     lines = []
     if trades:
         lines.append(
-            f"{len(trades)} operaciones cerradas ({wins} ganadoras): resultado neto de costes {net:+.2f} USD, "
+            f"{count(len(trades), 'operación cerrada', 'operaciones cerradas')} "
+            f"({count(wins, 'ganadora', 'ganadoras')}): resultado neto de costes {net:+.2f} USD, "
             f"costes {math.fsum(t.costs for t in trades):.2f} USD."
         )
     else:
@@ -650,9 +652,9 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
         change = equity[-1].equity - equity[0].equity
         lines.append(f"La cuenta pasó de {equity[0].equity:.2f} a {equity[-1].equity:.2f} USD ({change:+.2f}).")
     lines.append(
-        f"El director tomó {len(decisions)} decisiones: {verdicts['approve']} aprobadas, "
-        f"{verdicts['reduce']} reducidas "
-        f"y {verdicts['block']} bloqueadas por riesgo."
+        f"El director tomó {count(len(decisions), 'decisión', 'decisiones')}: "
+        f"{count(verdicts['approve'], 'aprobada', 'aprobadas')}, {count(verdicts['reduce'], 'reducida', 'reducidas')} "
+        f"y {count(verdicts['block'], 'bloqueada', 'bloqueadas')} por riesgo."
     )
     lines.append(learned["texto"])
     return empty | {

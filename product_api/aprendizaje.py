@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
 from core.files import read_lines
+from engine.narrator import count
 from engine_ai.client import LabConfig
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal, trades_to_retrain
 from product_api.diario import read_journal
@@ -128,15 +129,20 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
     missing = max(0, cfg.min_trades - closed_trades)
     time_ok = due is None or now >= due or new_trades == 0
     days_left = None if due is None else max(0, math.ceil((due - now).total_seconds() / 86400))
-    sooner = f", o antes si se cierran {new_trades} operaciones más" if new_trades else ""
+    wait = "" if days_left is None else f" (en {count(days_left, 'día', 'días')})"
+    sooner = ""
+    if new_trades:
+        closing = "se cierra" if new_trades == 1 else "se cierran"
+        sooner = f", o antes si {closing} {count(new_trades, 'operación', 'operaciones')} más"
+    lacking = f"falta{'' if missing == 1 else 'n'} {count(missing, 'operación cerrada', 'operaciones cerradas')}"
     if not cfg.enabled:
         text = "El ML está apagado (config/ml: enabled: false): el director vota con los pesos fijos."
     elif missing > 0 and time_ok:
-        text = f"Toca reentrenar, pero faltan {missing} operaciones cerradas (mínimo {cfg.min_trades})."
+        text = f"Toca reentrenar, pero {lacking} (mínimo {cfg.min_trades})."
     elif missing > 0:
-        text = f"Próximo reentreno el {due.date() if due else '—'} y aún faltan {missing} operaciones cerradas."
+        text = f"Próximo reentreno el {due.date() if due else '—'} y aún {lacking}."
     elif not time_ok and due is not None:
-        text = f"Próximo reentreno el {due.date()} (en {days_left} días){sooner}."
+        text = f"Próximo reentreno el {due.date()}{wait}{sooner}."
     elif cfg.auto_retrain:
         text = "Toca reentrenar: el motor lo hará solo cuando cierren los mercados."
     else:

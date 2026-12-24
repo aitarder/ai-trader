@@ -1,4 +1,5 @@
 import { DEFAULT_ALERTS, mergeAlerts, type AlertSettings } from "./alerts";
+import { readStored, writeStored } from "./storage";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 // Preferencias de esta app en este ordenador (no se suben a ningún sitio). El token de la API se guarda aquí
@@ -54,7 +55,7 @@ const KEY = "ai-trader.ajustes.v1";
 
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = readStored(KEY);
     if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
     // S22: versiones anteriores pudieron guardar la dirección interna de la app de Windows como API.
@@ -78,11 +79,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const update = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(KEY, JSON.stringify(next));
-      } catch {
-        /* sin sitio o sin permiso para guardar (Safari en privado): vale mientras la app siga abierta */
-      }
+      writeStored(KEY, JSON.stringify(next));
       return next;
     });
   }, []);

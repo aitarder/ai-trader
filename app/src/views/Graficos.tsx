@@ -19,10 +19,11 @@ import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState } from "../components/ui";
 import { AnalisisPrimitive, GROUPS, type Group } from "../lib/analisisPrimitive";
 import { CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
-import { DIRECTION, VERDICT, clock, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
+import { DIRECTION, VERDICT, clock, count, dateLong, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { bollinger, donchian, num as param, rsi, sma, type Series } from "../lib/indicators";
 import { uniqueKeys } from "../lib/keys";
 import { useSettings } from "../lib/settings";
+import { readStored, writeStored } from "../lib/storage";
 import type { AnalisisGrafico, Asset, CandleData, SavedRun, Strategy } from "../lib/types";
 import { isIntraday } from "../lib/velas";
 
@@ -71,14 +72,14 @@ export function Graficos() {
   const [run, setRun] = useState<string>("");
   const [layers, setLayers] = useState<Set<Layer>>(() => {
     try {
-      const raw = localStorage.getItem(LAYERS_KEY);
+      const raw = readStored(LAYERS_KEY);
       if (raw) return new Set(JSON.parse(raw) as Layer[]);
     } catch {
       /* por defecto */
     }
     return new Set<Layer>(["operaciones", "stops", "decisiones", "trend", "rsi", "volumen"]);
   });
-  useEffect(() => localStorage.setItem(LAYERS_KEY, JSON.stringify([...layers])), [layers]);
+  useEffect(() => writeStored(LAYERS_KEY, JSON.stringify([...layers])), [layers]);
 
   const list = assets.data?.activos ?? [];
   useEffect(() => {
@@ -175,7 +176,7 @@ export function Graficos() {
           ))}
         </select>
         <span className="muted" style={{ fontSize: 12.5 }}>
-          {data.data ? `${data.data.velas.length} velas · ${data.data.operaciones.length} operaciones cerradas` : ""}
+          {data.data ? `${count(data.data.velas.length, "vela", "velas")} · ${count(data.data.operaciones.length, "operación cerrada", "operaciones cerradas")}` : ""}
           {settings.demo ? " · datos ficticios" : ""}
         </span>
         <button className="btn small ghost" style={{ marginLeft: "auto" }} onClick={data.refresh} title="Actualizar">

@@ -128,6 +128,19 @@ def test_el_reentreno_tambien_llega_por_operaciones_nuevas(tmp_path: Path) -> No
     assert not solo_dias["toca_ya"] and "o antes" not in solo_dias["texto"]
 
 
+def test_cuando_falta_una_sola_se_dice_en_singular(tmp_path: Path) -> None:
+    store = ModelStore(tmp_path / "m.json")
+    cfg = MLConfig(model_path=tmp_path / "m.json", min_trades=40, retrain_every_trades=10, auto_retrain=True)
+    nothing = aprendizaje.models_info(cfg)
+    texts = [aprendizaje.next_retrain(cfg, nothing, closed, T0)["texto"] for closed in (38, 39)]
+    assert "faltan 2 operaciones cerradas" in texts[0] and "falta 1 operación cerrada " in texts[1]
+    store.versions.append(model(1, T0, True, 1.4))  # entrenado con 120 operaciones
+    store.save()
+    models, eve = aprendizaje.models_info(cfg), T0 + timedelta(days=cfg.retrain_every_days - 1)
+    text = aprendizaje.next_retrain(cfg, models, 129, eve)["texto"]
+    assert text.endswith("(en 1 día), o antes si se cierra 1 operación más.")
+
+
 def test_rechazado_o_apagado_dice_que_vota_sin_ml(tmp_path: Path) -> None:
     store = ModelStore(tmp_path / "m.json")
     store.versions.append(model(1, T0, False, 0))

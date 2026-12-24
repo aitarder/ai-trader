@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../components/Icon";
 import { Card, Empty, ErrorState, Segmented } from "../components/ui";
 import { ApiError, CLAUDE_TIMEOUT_MS, useApiClient, useResource } from "../lib/api";
-import { ago, dateShort } from "../lib/format";
+import { ago, count, dateShort } from "../lib/format";
 import { abrirEnlace } from "../lib/tauri";
 import type { Comparativa, FuenteNoticias, Noticia, NoticiasData, TipoNoticia } from "../lib/typesNoticias";
 
@@ -67,7 +67,7 @@ export function Noticias() {
             {d.actualizando ? <span className="news-live" aria-label="actualizando" /> : null}
           </span>
         }
-        subtitle={`${d.total} noticias · ${d.actualizado ? `red mirada ${ago(d.actualizado)}` : "mirando la red…"} · se actualiza solo`}
+        subtitle={`${count(d.total, "noticia", "noticias")} · ${d.actualizado ? `red mirada ${ago(d.actualizado)}` : "mirando la red…"} · se actualiza solo`}
         actions={
           <button className="btn small" onClick={res.refresh} disabled={res.loading}>
             <Icon name="refresh" size={13} /> Actualizar

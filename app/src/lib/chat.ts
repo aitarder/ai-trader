@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { CLAUDE_TIMEOUT_MS, useApiClient } from "./api";
 import { useSettings } from "./settings";
+import { readStored, writeStored } from "./storage";
 import type { ChatMessage, ChatReply } from "./types";
 
 // La conversación con el agente vive fuera de su pantalla: Claude puede tardar minutos y, si mientras tanto se mira
@@ -23,10 +24,10 @@ const listeners = new Set<() => void>();
 function load(key: string): Conversation {
   let messages: ChatMessage[] = [];
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const saved: unknown = JSON.parse(readStored(key) ?? "[]");
     if (Array.isArray(saved)) messages = saved as ChatMessage[];
   } catch {
-    // guardado a medias o sin permiso: se empieza de cero
+    // guardado a medias: se empieza de cero
   }
   return { messages, busy: false, spend: null };
 }
@@ -40,13 +41,7 @@ function get(key: string): Conversation {
 function set(key: string, change: Partial<Conversation>): void {
   const next = { ...get(key), ...change };
   conversations.set(key, next);
-  if (change.messages) {
-    try {
-      localStorage.setItem(key, JSON.stringify(next.messages.slice(-KEPT)));
-    } catch {
-      // sin sitio o sin permiso: la conversación sigue mientras la app esté abierta
-    }
-  }
+  if (change.messages) writeStored(key, JSON.stringify(next.messages.slice(-KEPT)));
   listeners.forEach((l) => l());
 }
 

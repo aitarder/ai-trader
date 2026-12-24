@@ -166,18 +166,20 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
       </p>
       {!gw.instalado ? (
         <>
-          <InstalarBoton
-            programa="gateway"
-            etiqueta="Instalar IB Gateway"
-            onListo={() => {
-              refresh();
-              // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
-              if (gw.usuario_guardado && gw.password_guardada) {
-                void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {}, timeoutMs: SLOW_TIMEOUT_MS }), "IB Gateway instalado e IBC preparado.").then(refresh);
-              }
-            }}
-          />
-          <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR (a mano)</button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <InstalarBoton
+              programa="gateway"
+              etiqueta="Instalar IB Gateway"
+              onListo={() => {
+                refresh();
+                // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
+                if (gw.usuario_guardado && gw.password_guardada) {
+                  void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {}, timeoutMs: SLOW_TIMEOUT_MS }), "IB Gateway instalado e IBC preparado.").then(refresh);
+                }
+              }}
+            />
+            <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR (a mano)</button>
+          </div>
           <ol className="muted">
             {gw.pasos.map((p) => (
               <li key={p}>{p}</li>

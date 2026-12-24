@@ -111,6 +111,32 @@ describe("el bot corre en el ordenador del equipo", () => {
     expect(api.sent("PUT /conexiones")).toEqual([]);
   });
 
+  it("sin un token que le valga al servidor no sigue: la app saltaría a la pantalla de acceso", async () => {
+    saveSettings({});
+    server().on("GET /estado", (call: Call) => (call.token === "t-equipo" ? { motor: null } : new Failure(401, "falta el token")));
+    await openWizard();
+    await userEvent.click(screen.getByRole("button", { name: "El del equipo" }));
+    await userEvent.type(screen.getByLabelText("Dirección del servidor del equipo"), "100.64.0.1:8765");
+    await next();
+    expect((await screen.findByRole("alert")).textContent).toContain("pide tu token");
+    expect(saved().apiUrl).toBe(AQUI);
+    await userEvent.type(screen.getByLabelText("…o pega tu token"), "t-equipo");
+    await next();
+    await screen.findByText("Bot: en el ordenador del equipo");
+    expect(saved()).toMatchObject({ apiUrl: EQUIPO, token: "t-equipo" });
+  });
+
+  it("con el servidor del equipo apagado deja terminar", async () => {
+    saveSettings({});
+    server().down = true;
+    await openWizard();
+    await userEvent.click(screen.getByRole("button", { name: "El del equipo" }));
+    await userEvent.type(screen.getByLabelText("Dirección del servidor del equipo"), "100.64.0.1:8765");
+    await next();
+    await screen.findByText("Bot: en el ordenador del equipo");
+    expect(saved().apiUrl).toBe(EQUIPO);
+  });
+
   it("conectada al del equipo, «Este ordenador» vuelve a este antes de tocar nada", async () => {
     saveSettings({ apiUrl: EQUIPO, token: "t-equipo" });
     const api = server();

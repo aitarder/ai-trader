@@ -9,6 +9,7 @@ import { useConnected, useHeartbeat, useTeamMe } from "./lib/equipo";
 import { Avatar } from "./components/Presence";
 import { notify } from "./lib/notify";
 import { isLocalApi, useSettings, type Settings } from "./lib/settings";
+import { readStored } from "./lib/storage";
 import type { Status } from "./lib/types";
 import type { Health } from "./lib/typesFuncional";
 import { Acceso } from "./views/Acceso";
@@ -146,7 +147,7 @@ export function App() {
     // y no debe reabrir el asistente entero tras cada actualización.
     const faltaBase = conexiones.data?.faltan.some((f) => f !== "ia") ?? false;
     // Desde el móvil o el ordenador de un compañero no se abre solo: es la configuración del ordenador del bot.
-    if (isLocalApi(settings.apiUrl) && conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
+    if (isLocalApi(settings.apiUrl) && conexiones.data && faltaBase && readStored(ASISTENTE_OMITIDO_KEY) === null) {
       setAsistente(true);
     }
   }, [conexiones.data, settings.apiUrl]);

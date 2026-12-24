@@ -219,7 +219,9 @@ def test_silencio_en_clase_guarda_y_manda_un_resumen_al_acabar(tmp_path: Path) -
     assert n.run_once() == 0 and sent == []
     now[0] = datetime(2026, 12, 15, 14, 31, tzinfo=UTC)
     assert n.run_once() == 1
-    assert "mientras estabas en clase" in sent[0].title and sent[0].priority == "high"
+    assert sent[0].title == "AI Trader: 2 avisos mientras estabas en clase" and sent[0].priority == "high"
+    alone = nt.held_summary([nt.Message("k", "Motor en marcha", "")])
+    assert alone.title == "AI Trader: 1 aviso mientras estabas en clase"
     assert "parado" in sent[0].body and "vuelve" in sent[0].body
     assert n.run_once() == 0
     # el fin de semana no hay silencio

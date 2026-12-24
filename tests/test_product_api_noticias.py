@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
+import pytest
 from fastapi.testclient import TestClient
 
 from engine_ai.client import ClaudeReply, LabConfig
@@ -31,15 +34,16 @@ SEC = f"""<?xml version="1.0" encoding="ISO-8859-1" ?><feed xmlns="http://www.w3
 
 
 class FakeHttp:
-    def __init__(self, fail: set[str] | None = None) -> None:
+    def __init__(self, fail: set[str] | None = None, error: Exception | None = None) -> None:
         self.urls: list[str] = []
         self.fail = fail or set()
+        self.error = error or OSError("caída")
 
     def __call__(self, url: str, headers: Mapping[str, str]) -> str:
         self.urls.append(url)
         for part in self.fail:
             if part in url:
-                raise OSError("caída")
+                raise self.error
         if "finnhub.io/api/v1/news?" in url:
             return json.dumps([{"id": 1, "headline": "Fed holds rates steady", "datetime": TS, "source": "Reuters"}])
         if "company-news" in url:
@@ -126,6 +130,23 @@ def test_sin_clave_y_fuente_caida_no_paran_lo_demas(tmp_path: Path) -> None:
     assert st["finnhub"]["estado"] == "sin_clave" and st["sec"]["estado"] == "error"
     assert st["yahoo"]["estado"] == "activa" and v["consenso"] == []
     assert any("Yahoo Finanzas" in n["fuentes"] for n in v["noticias"])
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (URLError("getaddrinfo failed"), "sin conexión"),
+        (HTTPError("https://x", 401, "Unauthorized", Message(), None), "la clave no vale"),
+        (HTTPError("https://x", 429, "Too Many Requests", Message(), None), "demasiadas peticiones seguidas"),
+        (HTTPError("https://x", 502, "Bad Gateway", Message(), None), "su servidor da error 502"),
+        (json.JSONDecodeError("Expecting value", "<html>", 0), "su respuesta no se entiende"),
+    ],
+)
+def test_por_que_falla_una_fuente_se_dice_en_palabras(tmp_path: Path, error: Exception, reason: str) -> None:
+    """La pantalla enseñaba el nombre del error de Python («AAPL: URLError»)."""
+    http = FakeHttp(fail={"finnhub", "yahoo"}, error=error)
+    details = {f["id"]: f["detalle"] for f in _svc(tmp_path, http).vista()["fuentes"]}
+    assert details["yahoo"] == f"AAPL: {reason}" and details["finnhub"].startswith(f"mercado: {reason}; ")
 
 
 def test_filtros(tmp_path: Path) -> None:

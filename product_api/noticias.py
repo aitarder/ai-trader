@@ -23,6 +23,7 @@ import json
 import re
 import sqlite3
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -332,6 +333,14 @@ def _http_get(url: str, headers: Mapping[str, str]) -> str:  # pragma: no cover 
         return str(response.read(3_000_000).decode("utf-8", errors="replace"))
 
 
+def _reason(exc: Exception) -> str:
+    """Por qué no ha contestado una fuente, en palabras: «URLError» no le dice nada a nadie."""
+    if isinstance(exc, urllib.error.HTTPError):
+        known = {401: "la clave no vale", 403: "no da permiso", 429: "demasiadas peticiones seguidas"}
+        return known.get(exc.code, f"su servidor da error {exc.code}")
+    return "sin conexión" if isinstance(exc, OSError) else "su respuesta no se entiende"
+
+
 def _safe_xml(text: str) -> ElementTree.Element:
     """XML de una fuente externa: sin DOCTYPE ni entidades (evita las «bombas» de entidades)."""
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
@@ -586,7 +595,7 @@ class NoticiasService:
             try:
                 last[slot] = call()
             except Exception as exc:  # noqa: BLE001 - una fuente caída no tapa a las demás
-                errors.append(f"{label}: {type(exc).__name__}")
+                errors.append(f"{label}: {_reason(exc)}")
                 if slot in self._last:
                     last[slot] = self._last[slot]
             return last.get(slot)

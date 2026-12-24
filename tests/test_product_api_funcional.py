@@ -379,6 +379,14 @@ def test_informe_semanal(tmp_path: Path) -> None:
     assert empty["operaciones"] == 0 and empty["cuenta"]["inicio"] is None
 
 
+def test_una_semana_con_una_sola_operacion_se_cuenta_en_singular(tmp_path: Path) -> None:
+    decisions, fills = world(1)
+    write_journal(tmp_path / "j.jsonl", decisions, fills, [eq(0, 10_000)])
+    text = funcional.weekly_report(tmp_path / "j.jsonl", T0.date() + timedelta(days=6))["texto"]
+    assert text.startswith("1 operación cerrada (1 ganadora): ")
+    assert "El director tomó 1 decisión: 1 aprobada, 0 reducidas y 0 bloqueadas por riesgo." in text
+
+
 # --- validación en segundo plano ------------------------------------------------------------------------------
 
 

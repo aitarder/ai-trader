@@ -29,6 +29,7 @@ from typing import Any
 from core.contracts import Direction, Instrument
 from core.files import utf8_output, write_text
 from engine.journal import MemoryJournal, read_journal
+from engine.narrator import count
 from engine.trade_ledger import TradeLedger
 from execution.order_style import parse_execution_note, summarize
 
@@ -108,7 +109,8 @@ def compare(
         return ["sin backtest de referencia"]
     warnings: list[str] = []
     if present.trades < min_trades:
-        warnings.append(f"solo {present.trades} operaciones cerradas: aún no se puede comparar")
+        closed = count(present.trades, "operación cerrada", "operaciones cerradas")
+        warnings.append(f"solo {closed}: aún no se puede comparar")
         return warnings
     if present.avg_r is not None and backtest.avg_r is not None and present.avg_r < backtest.avg_r - r_gap:
         warnings.append(
