@@ -302,6 +302,39 @@ def test_un_fallo_a_mitad_no_repite_lo_ya_enviado(tmp_path: Path) -> None:
     assert sent == ["Operación: Compra AAA", "Operación: Compra BBB", "Operación: Compra CCC"]
 
 
+def test_un_fallo_que_se_repite_en_cada_paso_avisa_una_vez_por_hora(tmp_path: Path) -> None:
+    """Con el Gateway caído, el mismo «error en el paso» salía en cada intento y gastaba el cupo de ntfy: después ya no
+    llegaba ningún aviso, tampoco el de que el bot se había parado."""
+    now = [datetime(2026, 12, 15, 15, 0, tzinfo=UTC)]
+    data: list[dict[str, Any]] = []
+    sent: list[str] = []
+    offline = [True]
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        if offline[0]:
+            raise OSError("sin red")
+        sent.append(m.body)
+
+    def note(text: str, symbol: str | None = None) -> None:
+        data.append({"tipo": "note", "at": now[0].isoformat(), "simbolo": symbol, "mensaje": text})
+
+    n = nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send, clock=lambda: now[0])
+    error = "error en el paso: ConnectionError: sin conexión con IBKR"
+    note(error)
+    assert n.run_once() == 0  # ntfy tampoco responde: ese no cuenta como avisado
+    offline[0] = False
+    for _ in range(36):  # tres horas, un paso cada 5 minutos
+        n.run_once()
+        now[0] += timedelta(minutes=5)
+        note(error)
+    assert sent == [error] * 3
+    sent.clear()
+    for symbol in ("AAPL", "MSFT"):  # el mismo texto de otro activo es otro aviso, y dice de cuál
+        note("kill-switch: sin precio válido para cerrar", symbol)
+    n.run_once()
+    assert sent[-2:] == [f"{symbol}: kill-switch: sin precio válido para cerrar" for symbol in ("AAPL", "MSFT")]
+
+
 def test_si_ntfy_responde_429_espera_sin_insistir(tmp_path: Path) -> None:
     now = [datetime(2026, 12, 15, 16, 0, tzinfo=UTC)]
     data = [_fill("2026-12-15T15:00:00+00:00")]

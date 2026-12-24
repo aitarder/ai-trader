@@ -68,6 +68,10 @@ RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o r
 BLOCK_SUMMARY_MINUTES = 60.0
 BLOCK_KEY = "block:"
 BLOCK_TITLE = "Bloqueada por riesgo: "
+# El mismo aviso del motor, como mucho uno cada tanto: con el Gateway caído, el mismo «error en el paso» salía en cada
+# intento (uno cada 5 min, o cada 30 s si fallaban los precios en directo) y gastaba el cupo de ntfy.
+REPEAT_MINUTES = 60.0
+NOTE_KEY = "note:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +179,9 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
             elif text.startswith(QUIET_NOTES):
                 continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
             elif _ERROR_RE.search(text):
-                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
+                if symbol and symbol not in text:
+                    text = f"{symbol}: {text}"
+                out.append(Message(f"{NOTE_KEY}{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
     return out
 
 
@@ -364,6 +370,7 @@ class Notifier:
         # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
         self._blocks: list[Message] = []
         self._blocks_sent_at: datetime | None = None
+        self._told: dict[str, datetime] = {}  # texto de cada aviso del motor → cuándo salió por última vez
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -422,6 +429,22 @@ class Notifier:
             horizon = _horizon(every)
             self._save({m.key for m in every if _in_window(m, horizon)})
 
+    def _without_repeats(self, messages: Iterable[Message], now: datetime) -> list[Message]:
+        """Quita los avisos del motor iguales a otro de esta vuelta o de los últimos :data:`REPEAT_MINUTES`."""
+        self._told = {text: at for text, at in self._told.items() if now - at < timedelta(minutes=REPEAT_MINUTES)}
+        told = set(self._told)
+        out = []
+        for m in messages:
+            if m.key.startswith(NOTE_KEY):
+                if m.body in told:
+                    continue
+                told.add(m.body)
+            out.append(m)
+        return out
+
+    def _remember(self, messages: Iterable[Message], now: datetime) -> None:
+        self._told.update({m.body: now for m in messages if m.key.startswith(NOTE_KEY)})
+
     def _refresh_config(self) -> None:
         if self.config_source is None:
             return
@@ -465,6 +488,7 @@ class Notifier:
             all_new = journal + alerts
             ok = None if self.allowed is None else set(self.allowed())
             wanted = [m for m in journal if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
+            wanted = self._without_repeats(wanted, now)
             urgent = [m for m in alerts if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             urgent += [m for m in wanted if m.key.startswith(REPORT_KEY)]
             wanted = [m for m in wanted if not m.key.startswith(REPORT_KEY)]
@@ -473,6 +497,7 @@ class Notifier:
             if self.config.is_quiet(now):  # horas de clase: se guarda todo y se manda al terminar
                 seen.update(m.key for m in all_new)
                 self._save(seen & live, [*held, *urgent, *wanted])
+                self._remember(wanted, now)
                 self.last_error = None
                 return 0
 
@@ -487,6 +512,7 @@ class Notifier:
                     skipped = f"aviso rechazado por ntfy y saltado: {type(exc).__name__}: {exc}"
                 seen.update(keys)
                 self._save(seen & live, still_held)  # apuntado al momento: un fallo después no lo repite
+                self._remember((message,), now)
 
             # Bloqueos: se apartan (vistos ya) y salen juntos, como mucho uno cada BLOCK_SUMMARY_MINUTES minutos.
             blocks = [m for m in wanted if m.key.startswith(BLOCK_KEY)]
