@@ -91,7 +91,8 @@ class BotLocalHub:
         """Mantiene el panel del equipo y del móvil según ``panel_equipo``: lo abre, lo reintenta y lo cierra.
 
         Tras reiniciar el ordenador, la app suele arrancar antes que Tailscale: con un solo intento, el móvil se quedaba
-        sin acceso hasta volver a abrir la app. También aplica al momento el interruptor de Ajustes."""
+        sin acceso hasta volver a abrir la app. También aplica al momento el interruptor de Ajustes y, si la dirección
+        deja de contestar (hibernación, Tailscale con otra cuenta), la vuelve a abrir."""
 
         def loop() -> None:
             while not self._panel_stop.is_set():
@@ -100,7 +101,7 @@ class BotLocalHub:
                     if not self.service.config.panel_equipo:
                         if self.listener.address is not None:
                             self.listener.stop()
-                    elif not self.listener.listening:
+                    elif not self.listener.listening or self.listener.lost():
                         start()
                 except Exception as exc:  # el panel del móvil nunca debe afectar al bot
                     self.listener.problem = f"No se ha podido abrir el panel a tu red: {exc}"

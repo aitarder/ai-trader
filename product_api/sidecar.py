@@ -162,6 +162,7 @@ def _default_serve(port: int) -> None:
 
     from product_api import limpieza
     from product_api.app import create_app
+    from product_api.red import event_loop
 
     app = create_app()
     hub = app.state.bot_local
@@ -174,7 +175,7 @@ def _default_serve(port: int) -> None:
     except Exception as exc:  # el bot no debe impedir que abra la app
         print(f"Bot local: {exc}", flush=True)
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
+        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None, loop=event_loop())
     finally:
         shutdown_hub()
 
