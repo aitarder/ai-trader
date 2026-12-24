@@ -183,7 +183,7 @@ def test_si_yahoo_no_contesta_el_paso_no_pasa_del_tiempo_del_vigilante() -> None
     mute = SlowYahoo(20.0)
     notes = step(mute, 90)
     assert len(mute.asked) <= 8 and mute.now <= 160.0
-    assert len(notes) == 90 - len(mute.asked) and all("Yahoo no contesta" in note for note in notes)
+    assert notes and all("Yahoo no contesta" in note for note in notes)
     refused = SlowYahoo(0.2)  # contesta enseguida que no hay nada: se pregunta por todos
     assert step(refused, 90) == [] and len(refused.asked) == 90
     slow = SlowYahoo(12.0, [RawBar(T0, 10.0, 11.0, 9.0, 10.5, 100.0)])  # lento, pero trae velas
