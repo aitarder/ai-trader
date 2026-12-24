@@ -234,6 +234,7 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
     )
     monkeypatch.setattr(live, "build_session", fake_build)
     monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "auto_retrain", lambda *a: None)
     monkeypatch.setattr(live, "check_store_timeframes", lambda *a: None)
     asked: list[int] = []
 

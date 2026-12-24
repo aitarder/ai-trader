@@ -26,7 +26,7 @@ from typing import Protocol
 
 from core.contracts import Bar, Instrument
 from data.intraday import SESSION_TIMEFRAMES
-from data.store import ParquetBackend, StorageBackend
+from data.store import DEFAULT_CACHE_BARS, BarStore, ParquetBackend, PointInTimeReader, StorageBackend
 
 # Marcos con carpeta propia. 1 h se queda en la raíz: es el almacén que ya tenía el motor (S24).
 SUBFOLDER_TIMEFRAMES = ("15m", "30m")
@@ -162,10 +162,10 @@ class AnyFrameBackend:
     velas de todos los activos del motor.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cache_bars: int = DEFAULT_CACHE_BARS) -> None:
         self.root = root
-        self._backends = [ParquetBackend(root)]
-        self._backends.extend(ParquetBackend(subfolder(root, tf)) for tf in SUBFOLDER_TIMEFRAMES)
+        folders = [root, *(subfolder(root, tf) for tf in SUBFOLDER_TIMEFRAMES)]
+        self._backends = [ParquetBackend(folder, cache_bars=cache_bars) for folder in folders]
 
     def load(self, instrument: Instrument) -> list[Bar]:
         best: list[Bar] = []
@@ -189,3 +189,12 @@ class AnyFrameBackend:
             for instrument in backend.instruments():
                 seen.setdefault(instrument, None)
         return list(seen)
+
+
+def journal_reader(root: Path) -> PointInTimeReader:
+    """Velas de cualquier activo del diario, siga o no en la lista de hoy, en el marco en que operaba.
+
+    Para aprender de decisiones pasadas: el lector del motor solo sabe la carpeta de los valores de HOY, y los de 15 y
+    30 min que ya habían salido de la lista parecían no tener velas. No guarda nada en memoria entre un activo y otro:
+    con el tiempo son cientos y a la Surface le sobra poca RAM."""
+    return PointInTimeReader(BarStore(AnyFrameBackend(root, cache_bars=0)), remember=False)

@@ -237,52 +237,52 @@ def shadow_samples(
     from portfolio.meta_label import triple_barrier  # aquí: meta_label importa este módulo
 
     real = _real_intervals(fills, now)
-    cache: dict[Instrument, tuple[list[Bar], timedelta]] = {}
-    busy_until: dict[Instrument, datetime] = {}
-    out: list[TradeSample] = []
+    proposed: dict[Instrument, list[DecisionRecord]] = {}
     for d in sorted(decisions, key=lambda d: d.decided_at):
         proposal = d.verdict.proposal
-        if proposal.direction not in _SIGN or d.decided_at > now or not proposal.contributing_signals:
+        if proposal.direction in _SIGN and d.decided_at <= now and proposal.contributing_signals:
+            proposed.setdefault(proposal.instrument, []).append(d)
+    out: list[TradeSample] = []
+    for instrument, records in proposed.items():  # activo por activo: no hace falta tener en RAM las velas de todos
+        try:
+            bars = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
+        except (KeyError, ValueError, LookupError):
             continue
-        instrument = proposal.instrument
-        if d.decided_at < busy_until.get(instrument, d.decided_at):
-            continue
-        if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in real.get(instrument, [])):
-            continue
-        if instrument not in cache:
-            try:
-                bars = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
-            except (KeyError, ValueError, LookupError):
-                bars = []
-            cache[instrument] = (bars, usual_spacing(bars))
-        bars, spacing = cache[instrument]
-        after = _bars_after(bars, d.decided_at, spacing)
-        result = triple_barrier(
-            after,
-            proposal.direction,
-            proposal.stop_distance,
-            proposal.stop_distance * cfg.shadow_target_r,
-            cfg.shadow_max_bars,
-            cfg.shadow_cost_fraction,
-        )
-        if result is None or result.exit_time > now:
-            continue
-        sign = _SIGN[proposal.direction]
-        votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
-        out.append(
-            TradeSample(
-                instrument,
-                d.decided_at,
-                result.exit_time,
+        spacing = usual_spacing(bars)
+        trades = real.get(instrument, [])
+        busy_until: datetime | None = None
+        for d in records:
+            if busy_until is not None and d.decided_at < busy_until:
+                continue
+            if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in trades):
+                continue
+            proposal = d.verdict.proposal
+            result = triple_barrier(
+                _bars_after(bars, d.decided_at, spacing),
                 proposal.direction,
-                votes,
-                result.net_return,
-                weight=cfg.shadow_weight,
-                shadow=True,
+                proposal.stop_distance,
+                proposal.stop_distance * cfg.shadow_target_r,
+                cfg.shadow_max_bars,
+                cfg.shadow_cost_fraction,
             )
-        )
-        busy_until[instrument] = result.exit_time
-    out.sort(key=lambda s: s.closed_at)
+            if result is None or result.exit_time > now:
+                continue
+            sign = _SIGN[proposal.direction]
+            votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
+            out.append(
+                TradeSample(
+                    instrument,
+                    d.decided_at,
+                    result.exit_time,
+                    proposal.direction,
+                    votes,
+                    result.net_return,
+                    weight=cfg.shadow_weight,
+                    shadow=True,
+                )
+            )
+            busy_until = result.exit_time
+    out.sort(key=lambda s: (s.closed_at, s.opened_at))
     return out
 
 

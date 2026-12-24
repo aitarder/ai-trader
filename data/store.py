@@ -309,10 +309,16 @@ class PointInTimeReader:
     (necesita ``actions``). Es lo que deben ver estrategias y director: sin esto un split parece un desplome.
     La vela más reciente sale con su precio real; solo cambian las anteriores a cada ex-date (detalles y la única
     excepción en ``data/corporate_actions.py``).
+    ``remember=False``: no guarda en memoria lo leído (para recorrer cientos de activos una vez cada uno).
     """
 
     def __init__(
-        self, store: BarStore, *, adjusted: bool = False, actions: CorporateActionSource | None = None
+        self,
+        store: BarStore,
+        *,
+        adjusted: bool = False,
+        actions: CorporateActionSource | None = None,
+        remember: bool = True,
     ) -> None:
         if adjusted and actions is None:
             raise ValueError("adjusted=True necesita una fuente de acciones corporativas (actions)")
@@ -321,6 +327,7 @@ class PointInTimeReader:
         self._store = store
         self._adjusted = adjusted
         self._actions = actions
+        self._remember = remember
         # Último resultado de ``_known`` por activo: en un paso se pide el mismo activo con el mismo ``as_of`` muchas
         # veces (momentum compara cada valor con todos los demás). Vale mientras no cambien ``as_of`` ni el almacén.
         self._memo: dict[Instrument, tuple[datetime, int, list[Bar]]] = {}
@@ -342,7 +349,8 @@ class PointInTimeReader:
         if memo is not None and memo[0] == as_of and memo[1] == generation:
             return memo[2]
         known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
-        self._memo[instrument] = (as_of, generation, known)
+        if self._remember:
+            self._memo[instrument] = (as_of, generation, known)
         return known
 
     def bars(self, instrument: Instrument, start: datetime, end: datetime, *, as_of: datetime) -> list[Bar]:

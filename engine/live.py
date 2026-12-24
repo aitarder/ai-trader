@@ -71,7 +71,7 @@ from engine.market_calendar import UsMarketCalendar
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
-from engine.timeframes import TimeframeRoutedBackend, bar_frame, scanner_source_for, source_frame
+from engine.timeframes import TimeframeRoutedBackend, bar_frame, journal_reader, scanner_source_for, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
@@ -1421,11 +1421,10 @@ def main(
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
                     idle_logged = True
-                reader = getattr(session, "raw_reader", None)
-                if real is None and reader is not None and retrained_on != now.date():  # el real no toca el modelo
+                if real is None and retrained_on != now.date():  # el real no toca el modelo
                     retrained_on = now.date()
                     beat()
-                    message = auto_retrain(journal_path, reader, now)
+                    message = auto_retrain(journal_path, journal_reader(Path(store_path)), now)
                     beat()
                     if message is not None:
                         print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)

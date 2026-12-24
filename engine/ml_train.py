@@ -25,14 +25,12 @@ def _shadows(decisions: Sequence[Any], fills: Sequence[Any], cfg: MLConfig, now:
     if cfg.shadow_weight <= 0:
         return []
     from data.config import load_data_config
-    from data.store import BarStore, PointInTimeReader
     from engine.live import LiveConfig
-    from engine.timeframes import TimeframeRoutedBackend
+    from engine.timeframes import journal_reader
 
     try:
         store_path = LiveConfig.from_config().store_path or load_data_config().store_path
-        reader = PointInTimeReader(BarStore(TimeframeRoutedBackend(Path(store_path))))
-        return shadow_samples(decisions, fills, reader, cfg, now)
+        return shadow_samples(decisions, fills, journal_reader(Path(store_path)), cfg, now)
     except (ValueError, OSError) as exc:
         print(f"Sin operaciones sombra ({exc}): solo las reales.", file=sys.stderr)
         return []

@@ -597,6 +597,7 @@ def test_el_bucle_lanza_los_informes_aunque_los_mercados_esten_cerrados(
 
     monkeypatch.setattr(live, "build_session", lambda **kw: stub)
     monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "auto_retrain", lambda *a: None)
     monkeypatch.setattr(
         EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
     )

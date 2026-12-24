@@ -172,8 +172,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         live = LiveConfig.from_config()
         data_config = load_data_config()
-        store = BarStore(TimeframeRoutedBackend(Path(live.store_path or data_config.store_path)))
-        reader = PointInTimeReader(store)
+        routes = TimeframeRoutedBackend(Path(live.store_path or data_config.store_path))
+        routes.set_assets(live.assets)
+        reader = PointInTimeReader(BarStore(routes))
         engine_config = EngineConfig.from_config()
         capital = engine_config.allocated_capital or load_risk_limits().allocated_capital
         voting = [s.strategy_id for s in default_strategies(reader, live.universe)]
