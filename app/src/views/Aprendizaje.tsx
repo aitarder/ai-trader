@@ -113,7 +113,9 @@ export function Aprendizaje() {
 
       <Card
         title="Próximo reentreno"
-        subtitle={`El modelo solo se reentrena una vez cada ${next.cada_dias} días y con al menos ${next.operaciones_minimas} operaciones cerradas`}
+        subtitle={`El modelo se reentrena cada ${next.cada_dias} días${
+          next.cada_operaciones > 0 ? ` o cada ${next.cada_operaciones} operaciones nuevas, lo que llegue antes,` : ""
+        } y con al menos ${next.operaciones_minimas} operaciones cerradas`}
       >
         <p style={{ margin: 0 }}>{next.texto}</p>
         {next.faltan_operaciones > 0 || next.operaciones_cerradas > 0 ? (

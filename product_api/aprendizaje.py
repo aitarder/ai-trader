@@ -28,7 +28,7 @@ from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
 from core.files import read_lines
 from engine_ai.client import LabConfig
-from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal, trades_to_retrain
 from product_api.diario import read_journal
 from product_api.stats import EntryDecisions
 from validation.deflated_sharpe import deflated_sharpe_ratio
@@ -121,11 +121,14 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
     """Cuándo toca reentrenar y cuántas operaciones faltan (misma regla que ``portfolio.ml_weights.retrain``)."""
     last = models["versiones"][-1] if models["versiones"] else None
     due: datetime | None = None
+    new_trades: int | None = None  # operaciones nuevas que adelantan el reentreno (None = solo cuenta la fecha)
     if last is not None:
         due = datetime.fromisoformat(last["entrenado"]) + timedelta(days=cfg.retrain_every_days)
+        new_trades = trades_to_retrain(cfg, last["operaciones"], closed_trades)
     missing = max(0, cfg.min_trades - closed_trades)
-    time_ok = due is None or now >= due
+    time_ok = due is None or now >= due or new_trades == 0
     days_left = None if due is None else max(0, math.ceil((due - now).total_seconds() / 86400))
+    sooner = f", o antes si se cierran {new_trades} operaciones más" if new_trades else ""
     if not cfg.enabled:
         text = "El ML está apagado (config/ml: enabled: false): el director vota con los pesos fijos."
     elif missing > 0 and time_ok:
@@ -133,7 +136,9 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
     elif missing > 0:
         text = f"Próximo reentreno el {due.date() if due else '—'} y aún faltan {missing} operaciones cerradas."
     elif not time_ok and due is not None:
-        text = f"Próximo reentreno el {due.date()} (en {days_left} días). Ya hay operaciones suficientes."
+        text = f"Próximo reentreno el {due.date()} (en {days_left} días){sooner}."
+    elif cfg.auto_retrain:
+        text = "Toca reentrenar: el motor lo hará solo cuando cierren los mercados."
     else:
         text = "Toca reentrenar ya: hay operaciones suficientes. Se hace con «python -m engine.ml_train»."
     return {
@@ -141,6 +146,7 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
         "fecha_prevista": due.isoformat() if due else None,
         "dias_restantes": days_left,
         "cada_dias": cfg.retrain_every_days,
+        "cada_operaciones": cfg.retrain_every_trades,
         "operaciones_cerradas": closed_trades,
         "operaciones_minimas": cfg.min_trades,
         "faltan_operaciones": missing,
@@ -269,12 +275,12 @@ def trials_info(path: Path) -> dict[str, Any]:
     per_strategy = []
     for sid in sorted({t.strategy_id for t in unique}):
         own = [t for t in unique if t.strategy_id == sid]
-        sh = [t.sharpe for t in own if t.sharpe is not None]
+        sh = [t.sharpe * math.sqrt(t.periods_per_year) for t in own if t.sharpe is not None]
         per_strategy.append(
             {
                 "id": sid,
                 "n_pruebas": len(own),
-                "mejor_sharpe": _num(max(sh) * math.sqrt(ppy)) if sh else None,
+                "mejor_sharpe": _num(max(sh)) if sh else None,
             }
         )
     return {

@@ -484,6 +484,13 @@ def validate_and_fit(
     return model, taken
 
 
+def trades_to_retrain(cfg: MLConfig, trained_with: int, closed: int) -> int | None:
+    """Operaciones reales nuevas que faltan para reentrenar sin esperar a la fecha; ``None`` = solo por fecha."""
+    if cfg.retrain_every_trades <= 0:
+        return None
+    return max(0, cfg.retrain_every_trades - (closed - trained_with))
+
+
 def retrain(
     decisions: Sequence[DecisionRecord],
     fills: Sequence[Fill],
@@ -503,10 +510,10 @@ def retrain(
     last = store.last
     real = [s for s in trades_from_journal(decisions, fills) if s.closed_at <= now]
     if not force and last is not None and now < last.trained_at + timedelta(days=cfg.retrain_every_days):
-        new = len(real) - last.n_trades
-        if cfg.retrain_every_trades <= 0 or new < cfg.retrain_every_trades:
+        missing = trades_to_retrain(cfg, last.n_trades, len(real))
+        if missing is None or missing > 0:
             until = (last.trained_at + timedelta(days=cfg.retrain_every_days)).date()
-            extra = f" o hasta {cfg.retrain_every_trades - new} operaciones más" if cfg.retrain_every_trades > 0 else ""
+            extra = "" if missing is None else f" o hasta {missing} operaciones más"
             return TrainResult(None, f"no toca reentrenar hasta {until}{extra}")
     if len(real) < cfg.min_trades:
         return TrainResult(None, f"solo {len(real)} operaciones cerradas (mínimo {cfg.min_trades})")
