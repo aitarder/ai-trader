@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 
 from core.config import load_config
 from core.contracts import AssetClass, Bar, Instrument
+from core.files import remove_file
 from core.interfaces import BarReader, CostEstimator, EventSource
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import (
@@ -60,14 +61,14 @@ from data.sources.base import DataSource
 from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
-from engine.control import CommandInbox, apply_commands, write_status
+from engine.control import KILL_SWITCH_DONE, CommandInbox, take_commands, write_status
 from engine.daily_report import DailyReportRunner
 from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
 from engine.market_calendar import UsMarketCalendar
-from engine.realtime import RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
+from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench
 from engine.timeframes import TimeframeRoutedBackend, bar_frame, scanner_source_for, source_frame
@@ -90,6 +91,7 @@ from risk.risk_engine import RiskEngine
 from risk.vol_target import PortfolioVolTarget
 
 MODE = "paper"  # S19 solo opera en paper; el paso a real es una decisión de Carlos y Sebastián
+REAL_MODE = "live"  # ``--real`` (S33), con el nombre que admite ``Engine``: con «real» no llegaba a arrancar
 
 
 class LockedError(RuntimeError):
@@ -305,43 +307,105 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def process_started(pid: int) -> float | None:
+    """Cuándo arrancó el proceso ``pid`` (segundos de ``time.time()``), o ``None`` si no se puede saber.
+
+    En Windows, si no deja mirarlo (un servicio del sistema), se devuelve cuándo arrancó el equipo: antes no pudo ser.
+    """
+    if sys.platform == "win32":  # pragma: no cover - solo Windows
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if handle:
+            try:
+                created, ended, in_kernel, in_user = (ctypes.c_ulonglong() for _ in range(4))
+                times = (ctypes.byref(created), ctypes.byref(ended), ctypes.byref(in_kernel), ctypes.byref(in_user))
+                if kernel32.GetProcessTimes(handle, *times):
+                    return created.value / 1e7 - 11_644_473_600  # FILETIME: décimas de µs desde 1601
+            finally:
+                kernel32.CloseHandle(handle)
+        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+        return time_module.time() - kernel32.GetTickCount64() / 1000
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+        uptime = float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
+        return time_module.time() - uptime + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):  # Mac: sin /proc
+        return None
+
+
 def _lock_owner_pid(text: str) -> int | None:
     match = re.match(r"pid (\d+)", text)
     return int(match.group(1)) if match else None
+
+
+LOCK_WRITE_S = 10.0  # el dueño se escribe nada más crear el candado: más viejo que esto y sin dueño, nadie lo tiene
+LOCK_CLOCK_MARGIN_S = 30.0  # margen por ajustes del reloj al comparar el arranque de un proceso con la hora del candado
+_held_locks: set[Path] = set()  # candados que tiene ahora mismo este proceso
+
+
+def _abandoned_lock(path: Path, owner: str) -> str | None:
+    """Por qué el candado ``path`` es un resto de un motor que ya no está; ``None`` si puede estar en uso."""
+    try:
+        taken = path.stat().st_mtime
+    except OSError:
+        return None  # acaban de soltarlo (o no se puede mirar): lo dirá el siguiente intento
+    pid = _lock_owner_pid(owner)
+    if pid is None:
+        # Un corte de luz justo al crearlo deja el archivo vacío o con basura: sin dueño no se recuperaba nunca.
+        return "no dice de quién es" if time_module.time() - taken > LOCK_WRITE_S else None
+    if pid == os.getpid():
+        return None if path.absolute() in _held_locks else "era de este mismo motor o de otro con su mismo número"
+    if not pid_alive(pid):
+        return "ese proceso ya no existe"
+    started = process_started(pid)
+    if started is not None and started > taken + LOCK_CLOCK_MARGIN_S:
+        return "su número de proceso lo tiene ahora otro programa"  # p. ej. tras apagarse el equipo de golpe
+    return None
 
 
 @contextmanager
 def process_lock(path: Path, now: datetime) -> Iterator[None]:
     """Candado de archivo (vale en Mac, Windows y Linux).
 
-    Si el proceso que lo dejó ya no existe (se cerró de golpe, p. ej. al actualizar la app a mitad de un paso), el
-    candado está huérfano y se recupera solo: antes el motor no volvía a arrancar (código 3) hasta borrarlo a mano.
+    Si el motor que lo dejó ya no está (se cerró de golpe: al actualizar la app a mitad de un paso o al quedarse el
+    equipo sin batería), el candado está huérfano y se recupera solo: antes el motor no volvía a arrancar (código 3)
+    hasta borrarlo a mano. Ver :func:`_abandoned_lock`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError as exc:
-        owner = path.read_text(encoding="utf-8", errors="replace").strip()
-        pid = _lock_owner_pid(owner)
-        if pid is not None and pid != os.getpid() and not pid_alive(pid):
-            print(f"Candado huérfano ({owner}): ese proceso ya no existe, se recupera.", file=sys.stderr)
-            path.unlink(missing_ok=True)
-            try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError as again:  # otro motor lo cogió justo ahora
-                raise LockedError(
-                    f"ya hay un motor en marcha (recién arrancado). Si no es así, borra {path}"
-                ) from again
-        else:
+        try:
+            owner = path.read_text(encoding="utf-8", errors="replace").strip("\x00 \r\n")
+        except OSError:  # lo sueltan en este instante
+            owner = ""
+        why = _abandoned_lock(path, owner)
+        if why is None:
             raise LockedError(
                 f"ya hay un motor en marcha ({owner or 'sin datos'}). Si no es así (se cerró de golpe), borra {path}"
             ) from exc
+        print(f"Candado huérfano ({owner or 'sin datos'}): {why}, se recupera.", file=sys.stderr)
+        remove_file(path)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as again:  # otro motor lo cogió justo ahora
+            raise LockedError(f"ya hay un motor en marcha (recién arrancado). Si no es así, borra {path}") from again
+    held = path.absolute()
+    _held_locks.add(held)
     try:
-        os.write(fd, f"pid {os.getpid()} desde {now.isoformat(timespec='seconds')}".encode())
-        os.close(fd)
+        try:
+            os.write(fd, f"pid {os.getpid()} desde {now.isoformat(timespec='seconds')}".encode())
+        finally:
+            os.close(fd)
         yield
     finally:
-        path.unlink(missing_ok=True)
+        _held_locks.discard(held)
+        try:
+            remove_file(path)
+        except OSError as exc:  # lo tiene abierto otro programa: el paso ya está hecho y el siguiente lo recupera
+            print(f"AVISO: no se pudo borrar el candado {path.name} (se recupera solo): {exc}", file=sys.stderr)
 
 
 # Descargas de Yahoo a la vez en cada paso. Pocas: Yahoo corta a quien pide demasiado y la Surface va justa de RAM.
@@ -562,7 +626,7 @@ class LiveSession:
 
     def has_commands(self) -> bool:
         inbox = self.inbox
-        return inbox is not None and inbox.path.exists() and inbox.path.stat().st_size > 0
+        return inbox is not None and inbox.pending()
 
     def run_once(self, now: datetime) -> StepResult:
         """Un paso completo (con candado). Los errores quedan en el diario y se relanzan."""
@@ -570,9 +634,11 @@ class LiveSession:
         with process_lock(self.config.lock_path, now):
             notes: list[str] = []
             inbox = self.inbox
-            if inbox is not None:  # órdenes de la app (kill-switch, capital): antes del paso, con el candado
-                apply_commands(self.engine, inbox.drain(), now)
-            if self.config.refresh_data:
+            # Órdenes de la app (kill-switch, capital): antes del paso, con el candado.
+            applied = take_commands(inbox, self.engine, now) if inbox is not None else []
+            # El botón de parada cierra ya: no espera a bajar las velas de todo el universo (minutos con 99 valores).
+            stopping = KILL_SWITCH_DONE in applied and self.engine.kill_switch.active
+            if self.config.refresh_data and not stopping:
                 notes += refresh_bars(
                     self.config.assets,
                     self.store,
@@ -587,7 +653,7 @@ class LiveSession:
             if stale:
                 notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
             for text in notes:
-                self.journal.record_note(Note(now, text), MODE)
+                self.journal.record_note(Note(now, text), self.engine.mode)
             result = self.engine.step(now)
             self._note_price_sources(now)
             if self.state_dir is not None:
@@ -605,7 +671,9 @@ class LiveSession:
         try:
             triggers = self.analysis.poll(now)
         except Exception as exc:
-            self.journal.record_note(Note(now, f"análisis en directo: error {type(exc).__name__}: {exc}"), MODE)
+            self.journal.record_note(
+                Note(now, f"análisis en directo: error {type(exc).__name__}: {exc}"), self.engine.mode
+            )
             return []
         if not triggers:
             return []
@@ -624,11 +692,15 @@ class LiveSession:
     def _run_trigger(self, trigger: Trigger, now: datetime) -> None:
         assert self.analysis is not None
         instrument = trigger.instrument
-        self.journal.record_note(Note(now, f"disparador {trigger.kind}: {trigger.reason}", instrument), MODE)
+        self.journal.record_note(
+            Note(now, f"disparador {trigger.kind}: {trigger.reason}", instrument), self.engine.mode
+        )
         try:
             quote = self.analysis.last_quotes.get(instrument)
             if quote is None:
-                self.journal.record_note(Note(now, "disparador sin precio en directo: no se decide", instrument), MODE)
+                self.journal.record_note(
+                    Note(now, "disparador sin precio en directo: no se decide", instrument), self.engine.mode
+                )
                 return
             analysis = self.analysis
             record = self.engine.decide_extra(
@@ -639,10 +711,10 @@ class LiveSession:
                 provisional=lambda last: analysis.provisional_bar(instrument, last, now),
             )
             if record is None:
-                self.journal.record_note(Note(now, "decisión extra: nada que hacer", instrument), MODE)
+                self.journal.record_note(Note(now, "decisión extra: nada que hacer", instrument), self.engine.mode)
         except Exception as exc:
             self.journal.record_note(
-                Note(now, f"decisión extra fallida: {type(exc).__name__}: {exc}", instrument), MODE
+                Note(now, f"decisión extra fallida: {type(exc).__name__}: {exc}", instrument), self.engine.mode
             )
 
     def _note_price_sources(self, now: datetime) -> None:
@@ -651,7 +723,7 @@ class LiveSession:
         for instrument, source in sorted(current.items(), key=lambda kv: kv[0].symbol):
             if self.price_sources.get(instrument) != source:
                 text = f"precio de {instrument.symbol}: {source}"
-                self.journal.record_note(Note(now, text, instrument), MODE)
+                self.journal.record_note(Note(now, text, instrument), self.engine.mode)
         self.price_sources = current
 
 
@@ -804,6 +876,7 @@ def _build_analysis(
     settings: IbkrSettings,
     journal: EngineJournal,
     news: ImportantNewsSource | None = None,
+    mode: str = MODE,
 ) -> LiveAnalysis | None:
     """S34: precios en directo (sin cripto, máx. ``max_lines``) de Yahoo (gratis) o de IBKR (``live_analysis.source``).
 
@@ -827,12 +900,12 @@ def _build_analysis(
     names = ", ".join(i.symbol for i in feed.instruments)
     journal.record_note(
         Note(now, f"análisis en directo activado ({config.analysis.source}): {len(feed.instruments)} líneas ({names})"),
-        MODE,
+        mode,
     )
     if feed.skipped:
         skipped = ", ".join(i.symbol for i in feed.skipped)
         journal.record_note(
-            Note(now, f"análisis en directo: sin línea para {skipped} (cripto, no operable o tope)"), MODE
+            Note(now, f"análisis en directo: sin línea para {skipped} (cripto, no operable o tope)"), mode
         )
     return LiveAnalysis(config.analysis, feed, news)  # news: noticias de C29 (S36, ``engine.live_pro``) o ninguna
 
@@ -951,7 +1024,12 @@ def _safe_record_news(session: LiveSession, now: datetime) -> None:
 
 def _load_ml_model() -> WeightModel | None:
     cfg = MLConfig.from_config()
-    model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
+    try:
+        model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # Un modelo ilegible no deja al motor sin arrancar: vota sin ML, como antes de tener el primero.
+        print(f"AVISO: no se pudo leer el modelo del ML ({exc}): el director vota sin él.", file=sys.stderr)
+        return None
     if model is not None:
         print(f"Director con ML: modelo v{model.version} ({model.n_trades} operaciones)", file=sys.stderr)
     return model
@@ -1025,7 +1103,7 @@ def _open_session(
             config.pro,
             universe=config.universe,
             journal=journal,
-            mode=MODE,
+            mode=mode,
             state_dir=engine_config.state_path.parent if engine_config.state_path is not None else None,
             analysis_enabled=config.analysis.enabled,
             ibkr_client=client,
@@ -1037,7 +1115,7 @@ def _open_session(
         session.news_recorder = parts.recorder
         news = parts.news
     if config.analysis.enabled:
-        session.analysis = _build_analysis(client, config, settings, session.journal, news)
+        session.analysis = _build_analysis(client, config, settings, session.journal, news, mode)
     return session
 
 
@@ -1049,15 +1127,27 @@ def _close_session(session: LiveSession) -> None:
 
 
 def held_instruments(settings: IbkrSettings) -> list[Instrument]:
-    """Activos con posición abierta según el libro propio (S29: nunca salen del universo del día)."""
-    try:
-        ledger = Ledger.load(settings.ledger_path)
-    except (OSError, ValueError):
-        return []
+    """Activos con posición abierta según el libro propio (S29: nunca salen del universo del día).
+
+    Si el libro no se puede leer, lanza: decir «no hay posiciones» las dejaba fuera del universo, sin velas ni stops."""
+    ledger = Ledger.load(settings.ledger_path)
     return [p.instrument for p in ledger.positions.values() if p.quantity != 0]
 
 
-def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: datetime) -> LiveConfig:
+def _plan_of_the_day(
+    realtime: RealtimeUniverse, settings: IbkrSettings, now: datetime, session: LiveSession
+) -> LinePlan | None:
+    """El universo que toca ahora; ``None`` si no se sabe qué posiciones hay abiertas (se sigue con el de antes)."""
+    try:
+        held = held_instruments(settings)
+    except (OSError, ValueError) as exc:
+        print(f"Universo del día sin revisar (no se pudo leer el libro de posiciones): {exc}", file=sys.stderr)
+        return None
+    engine = getattr(session, "engine", None)
+    return realtime.assets(now, held, busy=bool(engine and engine.pending))
+
+
+def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: datetime, mode: str = MODE) -> LiveConfig:
     """``config`` con el universo del plan del día; deja en el diario qué entró y qué se quedó fuera."""
     assets = tuple(LiveAsset(a.instrument, a.source) for a in plan.assets)
     text = (
@@ -1073,9 +1163,9 @@ def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: date
         text += "; velas: " + ", ".join(f"{frames[f]} de {f}" for f in SESSION_TIMEFRAMES if f in frames)
     if plan.left_out:
         text += f"; fuera por falta de líneas: {len(plan.left_out)}"
-    journal.record_note(Note(now, text), MODE)
+    journal.record_note(Note(now, text), mode)
     for warning in plan.warnings:
-        journal.record_note(Note(now, f"motor en tiempo real: {warning}"), MODE)
+        journal.record_note(Note(now, f"motor en tiempo real: {warning}"), mode)
     return replace(config, assets=assets)
 
 
@@ -1106,6 +1196,27 @@ def _real_gate(real: RealMode, now: datetime) -> Gate:
         points = [(e.at, e.equity) for e in read_journal(path).equity]
     net = (points[-1][1] - points[0][1]) if len(points) > 1 else 0.0
     return real.gate(now, net_pnl=net, days_positive=periods_from_equity(points, real.config.scale_every_days))
+
+
+def _order_by_hand(engine_config: EngineConfig, stop_reason: str | None, who: str | None) -> int:
+    """``--parar`` y ``--reanudar``: dejan la orden en el buzón del motor, igual que la app.
+
+    Antes cambiaban el estado desde este otro proceso: con el bucle en marcha, el motor lo pisaba al guardar el suyo y
+    el kill-switch se perdía aunque aquí dijera «ACTIVADO».
+    """
+    if engine_config.state_path is None:
+        raise ValueError("config/engine: sin state_path el motor no tiene buzón de órdenes")
+    inbox = CommandInbox(engine_config.state_path.parent / "commands.jsonl")
+    if stop_reason is not None:
+        inbox.send("kill_switch_on", {"reason": stop_reason.strip() or "desde la consola"})
+        print("Kill-switch pedido: no entra nada nuevo y se cierran las posiciones.")
+    else:
+        if not (who or "").strip():
+            raise ValueError("--reanudar necesita el nombre de quien lo pide")
+        inbox.send("kill_switch_off", {"who": who})
+        print("Pedido quitar el kill-switch.")
+    print("El motor lo aplica en unos segundos si está en marcha; si no, en cuanto arranque.")
+    return 0
 
 
 def main(
@@ -1149,21 +1260,24 @@ def main(
     try:
         config = LiveConfig.from_config()
         engine_config = EngineConfig.from_config()
+        mode = MODE
         real: RealMode | None = None
         real_gate: Gate | None = None
-        if args.real:  # S33: estado, libro y diario propios; capital y estrategias de la puerta
-            real = RealMode(RealModeConfig.from_config())
+        if args.real:  # S33: estado, libro, diario y candado propios (el de paper sigue en marcha a la vez)
+            real, mode = RealMode(RealModeConfig.from_config()), REAL_MODE
+            rdir = real.config.state_dir
+            engine_config = replace(
+                engine_config, state_path=rdir / "engine_state.json", journal_path=rdir / "journal.jsonl"
+            )
+            config = replace(config, lock_path=rdir / "live.lock")
+        if args.parar is not None or args.reanudar is not None:  # la orden se deja también con la puerta cerrada
+            return _order_by_hand(engine_config, args.parar, args.reanudar)
+        if real is not None:  # capital y estrategias, los de la puerta
             real_gate = _real_gate(real, clock())
             if not real_gate.open:
                 print("Dinero real BLOQUEADO:\n  - " + "\n  - ".join(real_gate.reasons), file=sys.stderr)
                 return 5
-            rdir = real.config.state_dir
-            engine_config = replace(
-                engine_config,
-                state_path=rdir / "engine_state.json",
-                journal_path=rdir / "journal.jsonl",
-                allocated_capital=real_gate.capital,
-            )
+            engine_config = replace(engine_config, allocated_capital=real_gate.capital)
         data_config = load_data_config()
         store_path = config.store_path or data_config.store_path
         routes = TimeframeRoutedBackend(Path(store_path))  # #47: carpeta propia para las velas de 15 y 30 min
@@ -1210,7 +1324,7 @@ def main(
                 calendar=calendar,
                 ignore=settings.ignore_symbols,
             )
-            config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock())
+            config = _apply_plan(config, realtime.assets(clock(), held_instruments(settings)), journal, clock(), mode)
             route_assets(routes, config.assets, store, store_path)
 
         def open_session(cfg: LiveConfig, client: Any) -> LiveSession:
@@ -1223,14 +1337,19 @@ def main(
                 journal,
                 engine_config,
                 real_gate.capital if real_gate is not None else args.capital,
-                mode="real" if real is not None else MODE,
+                mode=mode,
                 strategy_ids=frozenset(real.config.approved_strategies) if real is not None else None,
             )
 
         session = open_session(config, client)
-    except (ValueError, OSError) as exc:
+    except (ValueError, FileNotFoundError) as exc:  # configuración: hace falta una persona
         print(f"No se pudo arrancar el motor de paper: {exc}", file=sys.stderr)
         return 2
+    except OSError as exc:
+        # Un archivo abierto por otro programa, la red, falta de memoria virtual...: se pasa solo. Con el código 2 la
+        # app daba el motor por perdido y no lo volvía a lanzar hasta que alguien pulsara Arrancar.
+        print(f"No se pudo arrancar el motor de paper (se reintenta): {exc}", file=sys.stderr)
+        return 1
 
     watchdog: Watchdog | None = None
 
@@ -1239,14 +1358,6 @@ def main(
             watchdog.beat()
 
     try:
-        if args.parar:
-            session.engine.activate_kill_switch(args.parar, clock())
-            print("Kill-switch ACTIVADO: no entra nada nuevo y en el siguiente paso se cierran las posiciones.")
-            return 0
-        if args.reanudar:
-            session.engine.deactivate_kill_switch(clock(), args.reanudar)
-            print("Kill-switch desactivado.")
-            return 0
         steps = 0
         interval = timedelta(minutes=config.interval_minutes)
         idle_logged = False
@@ -1264,13 +1375,12 @@ def main(
                 print("Dinero real apagado: el motor real se detiene.", file=sys.stderr)
                 return 5
             if realtime is not None and client_factory is not None:
-                engine = getattr(session, "engine", None)
                 beat()  # el escáner puede tardar: la descarga cuenta desde aquí
-                plan = realtime.assets(now, held_instruments(settings), busy=bool(engine and engine.pending))
+                plan = _plan_of_the_day(realtime, settings, now, session)
                 beat()
-                if set(plan.instruments) != set(config.universe):
+                if plan is not None and set(plan.instruments) != set(config.universe):
                     try:
-                        new_config = _apply_plan(config, plan, journal, now)
+                        new_config = _apply_plan(config, plan, journal, now, mode)
                         route_assets(routes, new_config.assets, store, store_path, previous=config.assets)
                         _close_session(session)
                         client = client_factory()

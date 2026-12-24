@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +28,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import Instrument
+from core.files import write_text
 from core.interfaces import BarReader
 from strategies.base_strategy import BaseStrategy
 from strategies.breakout import BreakoutStrategy
@@ -108,10 +109,7 @@ def read_approvals(path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _write(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def record_validation(path: Path, results: Mapping[str, tuple[bool, str]], now: datetime) -> list[str]:
@@ -184,14 +182,20 @@ def veto(path: Path, strategy_id: str) -> bool:
 
 
 def active_ids(path: Path, now: datetime, veto_hours: float) -> list[str]:
-    """Estrategias aprobadas, sin vetar y con el plazo de veto ya cumplido."""
+    """Estrategias aprobadas, sin vetar y con el plazo de veto ya cumplido.
+
+    Un archivo dañado no deja al motor sin arrancar: se avisa y votan solo las ★ hasta la próxima validación."""
     out = []
-    for sid, entry in read_approvals(path).items():
-        if sid not in BUILDERS or entry.get("vetoed"):
-            continue
-        approved_at = datetime.fromisoformat(str(entry["approved_at"]))
-        if now >= approved_at + timedelta(hours=veto_hours):
-            out.append(sid)
+    try:
+        for sid, entry in read_approvals(path).items():
+            if sid not in BUILDERS or entry.get("vetoed"):
+                continue
+            approved_at = datetime.fromisoformat(str(entry["approved_at"]))
+            if now >= approved_at + timedelta(hours=veto_hours):
+                out.append(sid)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"AVISO: no se pudo leer {path} ({exc}): votan solo las estrategias base.", file=sys.stderr)
+        return []
     return sorted(out)
 
 

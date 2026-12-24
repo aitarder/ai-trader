@@ -115,6 +115,63 @@ def test_motor_real_no_arranca_con_la_puerta_cerrada(tmp_path: Path, monkeypatch
     assert live.main(["--una-vez", "--real"], client_factory=object) == 5
 
 
+def _real_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Puerta abierta (los dos confirman) y el resto de la configuración sin red; devuelve la carpeta del real."""
+    import engine.live as live
+    from engine.runner import EngineConfig
+    from tests.test_engine_live import live_config
+
+    cfg = replace(ON, state_dir=tmp_path / "real")
+    monkeypatch.setattr(RealModeConfig, "from_config", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(
+        live.LiveConfig, "from_config", classmethod(lambda cls: live_config(tmp_path, refresh_data=False))
+    )
+    monkeypatch.setattr(
+        EngineConfig,
+        "from_config",
+        classmethod(lambda cls: EngineConfig(state_path=tmp_path / "e.json", journal_path=tmp_path / "j.jsonl")),
+    )
+    monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "_load_ml_model", lambda: None)
+    return cfg.state_dir
+
+
+def test_motor_real_arranca_con_la_puerta_abierta_y_el_de_paper_en_marcha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No llegaba a arrancar: ``Engine`` no admite el modo «real» («mode debe ser uno de...»). Además compartía el
+    candado con el de paper, que va a la vez: el que llegaba segundo se cerraba con «ya hay un motor en marcha»."""
+    import json
+
+    import engine.live as live
+    from tests.helpers_execution import FakeIbkrClient
+
+    real_dir = _real_config(tmp_path, monkeypatch)
+    gate = RealMode(replace(ON, state_dir=real_dir))
+    gate.confirm("sebas", NOW)
+    gate.confirm("carlos", NOW)
+    client = FakeIbkrClient(accounts=["U1234567"])
+    with live.process_lock(tmp_path / "live.lock", NOW):  # el de paper, a mitad de un paso
+        code = live.main(["--una-vez", "--real"], clock=lambda: NOW, client_factory=lambda: client)
+    assert code == 0, capsys.readouterr().err
+    status = json.loads((real_dir / "status.json").read_text(encoding="utf-8"))
+    assert status["mode"] == "live" and status["allocated_capital"] == ON.start_capital
+    rows = [json.loads(line) for line in (real_dir / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and {r["mode"] for r in rows} == {"live"}
+    assert not (tmp_path / "j.jsonl").exists() and not (tmp_path / "e.json").exists(), "el diario de paper, intacto"
+
+
+def test_kill_switch_del_motor_real_desde_la_consola(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """La orden de parar se admite siempre, también con la puerta ya cerrada, y va al buzón del real."""
+    import engine.live as live
+    from engine.control import CommandInbox
+
+    real_dir = _real_config(tmp_path, monkeypatch)
+    assert live.main(["--real", "--parar", "caída rara"], clock=lambda: NOW, client_factory=object) == 0
+    assert [c.args for c in CommandInbox(real_dir / "commands.jsonl").drain()] == [{"reason": "caída rara"}]
+    assert not (tmp_path / "commands.jsonl").exists()
+
+
 def test_signal_suggested_stop_viaja_en_el_diario_y_lo_usa_el_director() -> None:
     sig = Signal("key_levels_v1", SPY, NOW, Direction.LONG, 0.5, 0.5, Horizon.MEDIUM, "cerca de soporte", 97.0)
     assert signal_from_dict(signal_to_dict(sig)) == sig

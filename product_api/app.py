@@ -75,6 +75,7 @@ from pydantic import BaseModel, Field
 
 from core.config import load_config
 from core.contracts import Direction, Instrument
+from core.files import write_text
 from core.paths import REPO_DIR, project_root
 from data.config import load_data_config
 from data.store import StorageBackend
@@ -360,8 +361,7 @@ def _read_settings(path: Path) -> dict[str, Any]:
 
 
 def _write_settings(path: Path, data: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(data), indent=2), encoding="utf-8")
+    write_text(path, json.dumps(dict(data), indent=2))
 
 
 def _journal_entries(settings: ApiSettings) -> list[dict[str, Any]]:
@@ -628,7 +628,7 @@ def create_app(
             "motor": status,  # None = el motor aún no ha dado ningún paso
             "modo": modo,
             "modo_aplicado": modo in APPLIED_MODES,
-            "ordenes_sin_aplicar": _pending_commands(settings.inbox_path),
+            "ordenes_sin_aplicar": inbox.waiting(),
         }
 
     @app.get("/posiciones", dependencies=deps)
@@ -983,9 +983,3 @@ class _WebApp(StaticFiles):
         if "/assets/" not in str(getattr(response, "path", "")).replace("\\", "/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
-
-
-def _pending_commands(path: Path) -> int:
-    if not path.exists():
-        return 0
-    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())

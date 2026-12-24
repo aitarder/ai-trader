@@ -188,9 +188,12 @@ def test_config_realtime_apagada_por_defecto_y_validada() -> None:
 
 
 @pytest.mark.parametrize("rotate", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True])
 def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotate: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotate: bool, unreadable: bool
 ) -> None:
+    """``unreadable``: con el libro de posiciones abierto por otro programa no se cambia de universo (antes se daba por
+    vacío y una posición abierta podía quedarse fuera, sin velas ni stops)."""
     import engine.live as live
 
     @dataclass
@@ -232,7 +235,15 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
     monkeypatch.setattr(live, "build_session", fake_build)
     monkeypatch.setattr(live, "_load_actions", lambda *a: None)
     monkeypatch.setattr(live, "check_store_timeframes", lambda *a: None)
-    monkeypatch.setattr(live, "held_instruments", lambda settings: [])
+    asked: list[int] = []
+
+    def held(settings: object) -> list[Instrument]:
+        asked.append(1)
+        if unreadable and len(asked) > 1:
+            raise PermissionError(13, "Acceso denegado")
+        return []
+
+    monkeypatch.setattr(live, "held_instruments", held)
     monkeypatch.setattr(
         EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
     )
@@ -246,7 +257,8 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
     )
     assert code == 0
     # arranca ya con la lista del día; sin rotación no se reconstruye y con ella, una sola vez
-    assert built == [(SPY, stock("NVDA")), (SPY, stock("AMD"))][: 2 if rotate else 1]
+    assert built == [(SPY, stock("NVDA")), (SPY, stock("AMD"))][: 2 if rotate and not unreadable else 1]
+    assert len(asked) >= 12
 
 
 def test_la_rotacion_cambia_el_universo_solo_en_sesion_y_sin_ordenes_en_curso(tmp_path: Path) -> None:
