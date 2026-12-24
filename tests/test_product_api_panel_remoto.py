@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from product_api import __main__ as entry
+from product_api.notificaciones import Notifier
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +28,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> dict[str, Any]:
 
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=fake_run))
     monkeypatch.setattr(sys, "argv", ["product_api", *argv])
+    monkeypatch.setattr(Notifier, "start", lambda self: None)  # su hilo seguiría vivo, con el .env de este ordenador
     assert entry.main() == 0
     return calls
 
