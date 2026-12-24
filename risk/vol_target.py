@@ -24,12 +24,13 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 from core.config import load_config
-from core.contracts import AssetClass, Bar, Instrument, LookAheadError, PortfolioState
+from core.contracts import AssetClass, Bar, Instrument, PortfolioState
 from core.interfaces import BarReader
+from risk.daily_history import bars_covering, daily_closes
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,15 +80,9 @@ class VolLimit:
 
 def _daily_returns(bars: Sequence[Bar]) -> dict[date, float]:
     """Retornos cierre a cierre por día; con velas intradía, el cierre de un día es su última vela."""
-    closes: dict[date, float] = {}
-    for bar in bars:
-        closes[bar.timestamp.date()] = bar.close  # en orden: la última vela del día se queda
-    days = sorted(closes)
+    closes = daily_closes(bars)
+    days = list(closes)
     return {cur: closes[cur] / closes[prev] - 1 for prev, cur in zip(days, days[1:], strict=False)}
-
-
-_DAY = timedelta(days=1)
-_INTRADAY = timedelta(hours=20)
 
 
 def _var(xs: Sequence[float]) -> float:
@@ -108,15 +103,7 @@ class PortfolioVolTarget:
         self.params = params if params is not None else load_vol_target_params()
 
     def _bars(self, instrument: Instrument, now: datetime) -> list[Bar]:
-        count = self.params.window + 1
-        bars = self.reader.latest(instrument, as_of=now, count=count)
-        if len(bars) >= 2:
-            spacing = bars[-1].timestamp - bars[-2].timestamp
-            if timedelta(0) < spacing < _INTRADAY:  # velas intradía: las de ``window`` días (24 h por día de sobra)
-                bars = self.reader.latest(instrument, as_of=now, count=count * math.ceil(_DAY / spacing) + 1)
-        if any(b.available_at > now for b in bars):
-            raise LookAheadError(f"el lector devolvió velas de {instrument.symbol} posteriores a {now.isoformat()}")
-        return bars
+        return bars_covering(self.reader, instrument, now, self.params.window + 1)
 
     def limit(
         self, state: PortfolioState, instrument: Instrument, signed_quantity: float, price: float, now: datetime

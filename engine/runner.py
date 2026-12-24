@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from core.bars import usual_spacing
 from core.config import load_config
 from core.contracts import (
     AssetClass,
@@ -1273,7 +1274,8 @@ class Engine:
                 if now >= opens:
                     return f"la siguiente sesión abrió el {opens.isoformat()}"
                 return None
-        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+        spacing = usual_spacing(bars)
+        if spacing > timedelta(0) and now - last.timestamp >= spacing:
             return "ya ha pasado otro periodo entero desde su cierre"
         return None
 

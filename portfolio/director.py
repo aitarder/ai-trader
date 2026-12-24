@@ -62,6 +62,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from core.bars import usual_spacing
 from core.contracts import (
     AssetClass,
     Direction,
@@ -455,16 +456,15 @@ class VotingDirector:
         if suggested is not None:  # S36: stop al otro lado del nivel clave (key_levels_v1) en vez del de ATR
             stop, stop_why_suggested = suggested
         horizon = self._horizon(signals, direction)
-        if p.avoid_open.enabled and len(bars) >= 2:
-            spacing = bars[-1].timestamp - bars[-2].timestamp
-            if timedelta(0) < spacing < timedelta(hours=20) and p.avoid_open.fills_in_open_window(
-                instrument, bars[-1].timestamp
-            ):
-                self.last_skip_reason = (
-                    f"sin entrada: la orden se ejecutaría en la apertura (primeros {p.avoid_open.minutes} min de la "
-                    f"sesión o subasta de apertura); se espera a una vela posterior"
-                )
-                return None
+        # El marco, por la separación habitual: con las dos últimas velas, la primera de un lunes (la anterior es del
+        # viernes) parecía diaria y se entraba en plena apertura.
+        intraday = timedelta(0) < usual_spacing(bars) < timedelta(hours=20)
+        if p.avoid_open.enabled and intraday and p.avoid_open.fills_in_open_window(instrument, bars[-1].timestamp):
+            self.last_skip_reason = (
+                f"sin entrada: la orden se ejecutaría en la apertura (primeros {p.avoid_open.minutes} min de la "
+                f"sesión o subasta de apertura); se espera a una vela posterior"
+            )
+            return None
         vol_scale, vol_note = volatility_scale(returns, p.vol_sizing)
         base_risk *= vol_scale
         # Los costes dependen del tamaño (comisión mínima) y el tamaño depende de la probabilidad, que depende de

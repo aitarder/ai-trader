@@ -15,6 +15,7 @@ from portfolio.params import load_params, params_from_dict
 from portfolio.trade_budget import BudgetConfig, TradeOutcome, compute_budget
 from portfolio.trade_plan import PartialExitConfig, VolSizingConfig, build_plan, volatility_scale
 from tests.helpers_portfolio import NOW, FakeCosts, params, sig, state
+from tests.helpers_risk import session_bars
 from tests.helpers_strategies import FakeReader, make_bars, stock
 
 AAA = stock("AAA")
@@ -284,6 +285,18 @@ def test_entry_allowed_mid_session_and_window_is_configurable() -> None:
     assert last.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is not None
     wide, now = intraday_director(datetime(2026, 1, 13, 15, 30, tzinfo=UTC), minutes=90)
     assert wide.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
+
+
+@pytest.mark.parametrize("day", [datetime(2026, 1, 12, tzinfo=UTC), datetime(2026, 1, 13, tzinfo=UTC)])
+def test_no_entry_at_the_open_of_a_monday_either(day: datetime) -> None:
+    """Los lunes la vela anterior es de hace 66 h: parecían velas diarias y se entraba a las 9:45."""
+    now = day.replace(hour=14, minute=45)  # 9:45 de Nueva York: cierra la primera vela de 15 min
+    data = {**load_config("portfolio"), "avoid_open": {"enabled": True, "minutes": 30}}
+    p = params_from_dict(data, session_close=load_config("data")["session_close"])
+    bars = session_bars(NYSE_AAA, noisy_up(20), timedelta(minutes=15), now)
+    d = VotingDirector(FakeReader({NYSE_AAA: bars}), FakeCosts(), p)
+    assert d.propose(NYSE_AAA, longs(NYSE_AAA, now), [], state(), now) is None
+    assert d.last_skip_reason is not None and "apertura" in d.last_skip_reason
 
 
 def test_daily_bars_are_not_affected_by_avoid_open() -> None:

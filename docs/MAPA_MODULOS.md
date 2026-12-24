@@ -30,7 +30,8 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py`, `tools/estudio_costes.py` (cuánto se comen por marco) |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
-| Volatilidad objetivo | `risk/vol_target.py` | — |
+| Volatilidad objetivo | `risk/vol_target.py` | `risk/daily_history.py` (días de velas que lee) |
+| Los filtros de tendencia, de mercado o de volatilidad no se aplican a un valor | `risk/entry_filters.py`, `risk/daily_history.py` | `core/bars.py` (marco de las velas), `tests/test_risk_primera_vela_del_dia.py` |
 | Kill-switch no para / no se quita, orden de la app que se pierde | `risk/kill_switch.py`, `engine/control.py` (`CommandInbox`: las recogidas quedan en `commands.aplicando` hasta aplicarse) | `engine/live.py` (`run_once`, `--parar`), `engine/state.py`, `product_api/app.py` (`/kill-switch`), `app/src/components/KillSwitch.tsx`, `tests/test_engine_control_ordenes.py` |
 | Órdenes a IBKR, rechazos, fills, comisión | `execution/ibkr_broker.py` | `execution/ib_async_client.py`, `execution/ibkr_client.py` |
 | "sin conexión con IBKR", puerto, cuenta paper | `execution/settings.py` (`.env`), `execution/ib_async_client.py` | `servidor/GUIA_WINDOWS.md` → "Si algo va mal" |

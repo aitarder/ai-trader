@@ -42,13 +42,13 @@ from __future__ import annotations
 import json
 import math
 from bisect import bisect_left
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from core.bars import usual_spacing
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
 from core.files import write_text
@@ -210,21 +210,12 @@ def _real_intervals(fills: Sequence[Fill], now: datetime) -> dict[Instrument, li
     return out
 
 
-def _bar_spacing(bars: Sequence[Bar]) -> timedelta:
-    """Duración habitual de las velas: la separación más repetida (a igualdad, la mayor).
-
-    No la mínima: en velas de 1 h la última de la sesión de EE. UU. dura 30 min, y con 30 min una vela de 1 h ya
-    empezada pasaba por posterior a la decisión (se entraba a una apertura ANTERIOR: mirar el pasado a favor)."""
-    counts = Counter(b.timestamp - a.timestamp for a, b in zip(bars, bars[1:], strict=False))
-    counts = Counter({gap: n for gap, n in counts.items() if gap > timedelta(0)})
-    return max(counts, key=lambda gap: (counts[gap], gap), default=timedelta(0))
-
-
 def _bars_after(bars: Sequence[Bar], moment: datetime, spacing: timedelta | None = None) -> Sequence[Bar]:
     """Velas que EMPIEZAN después de ``moment`` (la orden entraría en la apertura de la primera). Sin leer el futuro:
     una vela que ya estaba en curso al decidir se salta, porque su apertura es anterior a la decisión. ``bars`` va
-    ordenada por cierre; ``spacing`` evita recalcular su duración en cada llamada."""
-    gap = _bar_spacing(bars) if spacing is None else spacing
+    ordenada por cierre; ``spacing`` evita recalcular su duración en cada llamada. Con la separación mínima (la última
+    vela de la sesión de EE. UU. dura 30 min) una vela de 1 h ya empezada pasaba por posterior a la decisión."""
+    gap = usual_spacing(bars) if spacing is None else spacing
     return bars[bisect_left(bars, moment + gap, key=lambda b: b.timestamp) :]
 
 
@@ -263,7 +254,7 @@ def shadow_samples(
                 bars = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
             except (KeyError, ValueError, LookupError):
                 bars = []
-            cache[instrument] = (bars, _bar_spacing(bars))
+            cache[instrument] = (bars, usual_spacing(bars))
         bars, spacing = cache[instrument]
         after = _bars_after(bars, d.decided_at, spacing)
         result = triple_barrier(
