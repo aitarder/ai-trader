@@ -180,6 +180,7 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
     stop_total = 0.0
     gross = 0.0
     unprotected: list[str] = []
+    caps: list[float] = []  # tope de cada posición: cambia según la clase (los ETF admiten más)
     for p in positions:
         qty = float(p.get("quantity") or 0.0)
         price = float(p.get("last_price") or p.get("avg_price") or 0.0)
@@ -202,13 +203,15 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
                 "perdida_si_salta_el_stop": loss,
             }
         )
+        caps.append(limits.exposure_cap(str(p.get("asset_class") or "")))
     returns = _daily_returns(equity)
     historical: float | None = None
     if len(returns) >= MIN_DAYS_FOR_HISTORY:
         historical = max(0.0, -_quantile(returns, BAD_DAY_QUANTILE) * equity_now)
     daily_pnl = float(status.get("daily_pnl") or 0.0)
     drawdown = float(status.get("drawdown") or 0.0)
-    biggest = max((r["peso"] or 0.0 for r in per_position), default=0.0)
+    weights = [(r["peso"] or 0.0, cap) for r, cap in zip(per_position, caps, strict=True)]
+    biggest, biggest_cap = max(weights, key=lambda x: x[0] / x[1], default=(0.0, limits.max_exposure_per_asset))
     limites = [
         {
             "nombre": "Pérdida máxima del día",
@@ -220,19 +223,24 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
             "nombre": "Caída máxima total",
             "limite": limits.max_total_drawdown,
             "usado": drawdown,
-            "explicacion": "Si se alcanza, salta el kill-switch.",
+            "explicacion": (
+                "Si se alcanza, salta el kill-switch."
+                if limits.kill_switch_auto
+                else "Si se alcanza, el bot NO se para solo: el kill-switch es manual («Parar todo»)."
+            ),
         },
         {
             "nombre": "Exposición total",
             "limite": limits.max_gross_exposure,
             "usado": gross / capital if capital > 0 else 0.0,
-            "explicacion": "Suma de todas las posiciones frente al capital asignado (sin apalancamiento).",
+            "explicacion": "Suma de todas las posiciones frente al capital asignado "
+            + ("(usa margen de la cuenta)." if limits.leverage > 1 else "(sin apalancamiento)."),
         },
         {
             "nombre": "Mayor posición",
-            "limite": limits.max_exposure_per_asset,
+            "limite": biggest_cap,
             "usado": biggest,
-            "explicacion": "Ninguna posición puede pesar más que esto.",
+            "explicacion": "La posición más cerca de su tope. Ninguna entrada nueva puede pesar más que esto.",
         },
         {
             "nombre": "Riesgo por operación",

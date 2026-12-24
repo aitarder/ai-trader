@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,7 @@ def home(tmp_path: Path) -> Path:
 
 
 def make(home: Path, **kw: Any) -> ConfigBotService:
-    return ConfigBotService(home, now=lambda: T0, **kw)
+    return ConfigBotService(home, **({"now": lambda: T0} | kw))
 
 
 def test_lista_blanca_sin_secretos() -> None:
@@ -176,6 +176,62 @@ def test_reinicio_automatico_si_hay_gestor(home: Path) -> None:
     assert s.reiniciar()["reiniciado"] is True
     with pytest.raises(ConfigBotError):
         make(home).reiniciar()
+
+
+def test_reinicia_el_motor_se_quita_cuando_el_motor_ya_ha_leido_el_cambio(home: Path) -> None:
+    """El aviso «Reinicia el motor para aplicar» se quedaba puesto hasta reabrir la app, aunque ya se hubiera
+    reiniciado solo; y salía también al elegir qué avisos llegan al móvil, que no lo necesitan."""
+    clock = [T0]
+
+    def tick(minutes: int = 1) -> datetime:
+        clock[0] += timedelta(minutes=minutes)
+        return clock[0]
+
+    def pending(service: ConfigBotService) -> bool:
+        return bool(service.snapshot()["pendiente_reinicio"])
+
+    s = make(home, now=lambda: clock[0])
+    tick()
+    s.set_avisos({"bloqueos": False})
+    assert not pending(s)
+    tick()
+    s.guardar({"scanner.max_picks": 40})  # sin gestor del motor: hay que reiniciarlo a mano
+    s.set_avisos({"bloqueos": True})
+    assert pending(s)
+
+    running = [False]
+    s.restart_engine = lambda: running[0]
+    assert s.reiniciar()["reiniciado"] is False and pending(s)  # no se pudo: sigue pendiente
+    running[0] = True
+    assert s.reiniciar()["reiniciado"] is True and not pending(s)
+    tick()
+    s.guardar({"scanner.max_picks": 50})  # se reinicia solo al guardar
+    assert not pending(s)
+
+    running[0] = False
+    tick()
+    s.guardar({"scanner.max_picks": 60})
+    assert pending(s)
+    launched = tick()
+    s.engine_since = lambda: launched  # lo ha arrancado una persona, o el vigilante tras una caída
+    assert not pending(s)
+
+
+def test_un_archivo_de_ajustes_danado_se_explica_y_no_tumba_la_pantalla(home: Path) -> None:
+    s = make(home)
+    (home / "config" / "scanner.yaml").write_text("enabled: true\n\tmax_picks: [", encoding="utf-8")
+    fields = {c["id"]: c for sec in s.snapshot()["secciones"] for c in sec["campos"]}
+    assert fields["scanner.enabled"]["valor"] is None and fields["risk_limits.risk_per_trade"]["valor"] == 0.02
+    with pytest.raises(ConfigBotError, match="No se puede leer config/scanner.yaml"):
+        s.guardar({"scanner.enabled": True})
+
+
+def test_la_ayuda_de_los_topes_por_clase_habla_de_cada_activo() -> None:
+    """Decía «tope del conjunto de posiciones en acciones»: quien pusiera ahí un 60 % estaba dejando que UNA sola
+    acción se llevara el 60 % del capital (``RiskLimits.exposure_cap`` es por posición)."""
+    for kind in ("stock", "etf", "index"):
+        field = POR_ID[f"risk_limits.max_exposure_by_class.{kind}"]
+        assert "cada" in field.etiqueta and "por activo" in field.ayuda and "conjunto" not in field.ayuda
 
 
 def test_avisos_prefs_y_filtro_del_notificador(home: Path, tmp_path: Path) -> None:

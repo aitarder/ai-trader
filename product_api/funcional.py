@@ -202,7 +202,7 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
             "desde": (now - age).isoformat(),
             "texto": (
                 f"Candado de hace {_age_text(age)[5:]} ({owner or 'sin datos'}): si el motor está parado, "
-                f"es un resto de un cierre brusco; bórralo a mano ({inputs.lock_path})."
+                f"es un resto de un cierre brusco y lo quita él solo al arrancar ({inputs.lock_path})."
                 if stuck
                 else f"Hay un paso en curso ({owner or 'sin datos'})."
             ),

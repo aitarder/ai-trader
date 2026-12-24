@@ -86,6 +86,7 @@ from engine.journal import (
     decision_to_dict,
     fill_to_dict,
     instrument_to_dict,
+    parse_dt,
 )
 from engine.timeframes import AnyFrameBackend
 from engine_ai.client import LabConfig, LabUnavailableError
@@ -933,6 +934,15 @@ def create_app(
         hub.service.restart_motor()
         return True
 
+    def _engine_since() -> datetime | None:
+        """Desde cuándo corre el motor que lleva la app. Si está esperando o relanzándose, leerá la config al salir."""
+        state = hub.service.motor_status()
+        if state.get("pid") is None:
+            return datetime.now(UTC) if state.get("vigilando") else None
+        return parse_dt(state["desde"])
+
+    if config_bot_service.engine_since is None:
+        config_bot_service.engine_since = _engine_since
     if config_bot_service.restart_engine is None:
         config_bot_service.restart_engine = _restart_engine_if_running
 

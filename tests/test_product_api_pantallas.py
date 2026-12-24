@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -67,6 +68,37 @@ def test_riesgo_mal_dia_con_largos_cortos_y_sin_stop() -> None:
     assert limits["Pérdida máxima del día"]["usado"] == pytest.approx(0.015)
     assert limits["Exposición total"]["usado"] == pytest.approx((1020 + 990 + 200) / 10_000)
     assert limits["Mayor posición"]["usado"] == pytest.approx(0.102)
+
+
+def test_riesgo_dice_lo_que_de_verdad_pasa_al_llegar_a_cada_limite() -> None:
+    """Decía «salta el kill-switch» y «sin apalancamiento» aunque la config lo tuviera manual (#39) y con margen."""
+
+    def limit(name: str, **changes: Any) -> dict[str, Any]:
+        view = pantallas.risk_view(status(), replace(LIMITS, **changes), [])
+        return next(x for x in view["limites"] if x["nombre"] == name)
+
+    assert "NO se para solo" in limit("Caída máxima total", kill_switch_auto=False)["explicacion"]
+    assert "salta el kill-switch" in limit("Caída máxima total", kill_switch_auto=True)["explicacion"]
+    assert "margen" in limit("Exposición total", max_gross_exposure=1.5)["explicacion"]
+    assert "sin apalancamiento" in limit("Exposición total", max_gross_exposure=1.0)["explicacion"]
+
+
+def test_riesgo_mide_cada_posicion_contra_el_tope_de_su_clase() -> None:
+    """Un ETF al 40 % (tope 60 %) salía como el doble del máximo, y una acción al 19 % (tope 20 %) no se veía."""
+    limits = replace(LIMITS, max_exposure_per_asset=0.2, max_exposure_by_class={"etf": 0.6})
+    held = [
+        {"symbol": "SPY", "asset_class": "etf", "quantity": 40, "avg_price": 100.0, "last_price": 100.0, "stop": 97.0},
+        {"symbol": "KO", "asset_class": "stock", "quantity": 19, "avg_price": 100.0, "last_price": 100.0, "stop": 97.0},
+    ]
+
+    def biggest(positions: list[dict[str, Any]]) -> tuple[float, float]:
+        view = pantallas.risk_view(status(positions=positions), limits, [])
+        row = next(x for x in view["limites"] if x["nombre"] == "Mayor posición")
+        return row["usado"], row["limite"]
+
+    assert biggest(held[:1]) == (0.4, 0.6)
+    assert biggest(held) == (0.19, 0.2)
+    assert biggest([]) == (0.0, 0.2)
 
 
 def test_riesgo_peor_dia_historico_con_20_dias() -> None:

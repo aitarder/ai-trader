@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,20 @@ def make(tmp: Path, popen: FakePopen) -> tuple[TestClient, BotLocalHub]:
     )
     st = ApiSettings(state_dir=tmp, journal_path=tmp / "j.jsonl", runs_dir=tmp / "runs", token="t" * 20)
     return TestClient(create_app(st, conexiones_service=cons, bot_local_hub=hub)), hub
+
+
+def test_la_configuracion_sabe_desde_cuando_corre_el_motor(tmp_path: Path) -> None:
+    """Para no pedir «Reinicia el motor» cuando el que corre ya arrancó después del cambio."""
+    popen = FakePopen([None])
+    c, hub = make(tmp_path, popen)
+    service = c.app.state.config_bot  # type: ignore[attr-defined]
+    assert service.engine_since() is None  # nadie lo ha arrancado: no se sabe si corre otro fuera de la app
+    before = datetime.now(UTC) - timedelta(seconds=1)
+    hub.service.start_motor()
+    assert wait_until(lambda: hub.service.motor_status()["pid"] is not None)
+    assert before <= service.engine_since() <= datetime.now(UTC)
+    hub.service.stop_motor()
+    assert service.engine_since() is None
 
 
 def test_estado_requiere_token_y_motor_arranca_y_para(tmp_path: Path) -> None:

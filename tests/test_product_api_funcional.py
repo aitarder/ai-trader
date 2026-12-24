@@ -149,7 +149,7 @@ def test_salud_candado_reciente_y_atascado(tmp_path: Path) -> None:
     old = time.time() - 3 * 3600
     os.utime(lock, (old, old))
     stuck = funcional.health(s, inputs(tmp_path), now)  # type: ignore[arg-type]
-    assert stuck["candado"]["atascado"] and "bórralo" in stuck["candado"]["texto"] and not stuck["ok"]
+    assert stuck["candado"]["atascado"] and "lo quita él solo" in stuck["candado"]["texto"] and not stuck["ok"]
 
 
 def test_salud_el_candado_desaparece_mientras_se_lee(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
