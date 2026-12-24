@@ -169,6 +169,79 @@ def test_merge_y_classify_son_deterministas() -> None:
     assert down.tipo == "analistas" and down.tono == "negativa"
 
 
+def test_mismo_titular_otro_dia_es_otra_noticia() -> None:
+    """«Stock market today» sale cada día: juntas, la de hoy tomaba la hora de la de ayer y desaparecía de la lista."""
+    today = Noticia("x:2", "Stock market today: live updates", NOW, ("Yahoo",))
+    older = Noticia("x:1", "Stock market today: live updates", NOW - timedelta(days=1), ("Yahoo",))
+    assert [n.hora for n in merge([[today, older]])] == [today.hora, older.hora]
+    # Los titulares sin letras latinas (o solo con signos) tampoco se juntan entre sí
+    raros = [
+        Noticia("a", "東京株式市場", NOW, ("A",)),
+        Noticia("b", "日本銀行", NOW, ("A",)),
+        Noticia("c", "…", NOW, ()),
+    ]
+    assert len(merge([[*raros, Noticia("d", "!!", NOW, ())]])) == 4
+
+
+def test_la_hora_del_pacifico_no_es_un_precio_objetivo() -> None:
+    call = Noticia("x", "Nvidia to host quarterly earnings call", NOW, ("A",), resumen="Today at 2:00 p.m. PT")
+    assert classify(call).tipo == "resultados"
+    for text, tono in (("PT raised to $200 at Citi", "positiva"), ("Citi cuts PT on Tesla", "negativa")):
+        assert (classify(Noticia("y", text, NOW, ("A",))).tipo, classify(Noticia("y", text, NOW, ("A",))).tono) == (
+            "analistas",
+            tono,
+        )
+
+
+def test_una_caida_momentanea_no_vacia_la_pantalla(tmp_path: Path) -> None:
+    """Si una fuente falla en una pasada, se enseña lo último que dio (marcada como caída), no una pantalla vacía."""
+    http = FakeHttp()
+    now = [NOW]
+    svc = NoticiasService(
+        lambda: None, lambda: ("AAPL",), lambda: "k", http_get=http, clock=lambda: now[0], background=False
+    )
+    before = svc.vista()
+    http.fail = {"finnhub", "yahoo", "sec.gov"}
+    now[0] += timedelta(minutes=6)
+    after = svc.vista()
+    assert {f["estado"] for f in after["fuentes"] if f["id"] != "motor"} == {"error"}
+    assert [n["id"] for n in after["noticias"]] == [n["id"] for n in before["noticias"]] != []
+    assert after["consenso"] == before["consenso"] != [] and after["proximos_resultados"] != []
+
+
+def test_buscar_con_una_pasada_en_marcha_no_se_pierde(tmp_path: Path) -> None:
+    """El valor buscado mientras se actualizaba (o el 13.º buscado) no salía hasta 5 minutos después."""
+    http = FakeHttp()
+    svc = _svc(tmp_path, http, held=())
+    svc._running = True  # hay una pasada en marcha que salió sin TSLA
+    svc.vista(simbolo="TSLA")
+    svc._running = False
+    svc.vista(simbolo="TSLA")
+    assert any("symbol=TSLA" in u for u in http.urls)
+    for i in range(14):
+        svc.vista(simbolo=f"AA{i}")
+        assert any(f"symbol=AA{i}&" in u for u in http.urls), i
+    n = len(http.urls)
+    svc.vista(simbolo="AA13")  # ya está: no se vuelve a pedir hasta que toque
+    assert len(http.urls) == n
+
+
+def test_almacen_danado_no_impide_explicar(tmp_path: Path) -> None:
+    bad = tmp_path / "news.sqlite"
+    bad.write_bytes(b"esto no es una base de datos" * 50)
+    svc = NoticiasService(
+        lambda: bad, lambda: ("AAPL",), lambda: "k", http_get=FakeHttp(), clock=lambda: NOW, background=False
+    )
+    v = svc.vista()
+    assert next(f for f in v["fuentes"] if f["id"] == "motor")["estado"] == "error"
+    assert svc.buscar(v["noticias"][0]["id"]) is not None
+
+
+def test_los_contadores_cuentan_con_los_demas_filtros(tmp_path: Path) -> None:
+    v = _svc(tmp_path, FakeHttp()).vista(solo_cartera=True)
+    assert sum(v["tipos"].values()) == v["total"]
+
+
 class FakeClaude:
     def complete(self, system: str, prompt: str, *, max_tokens: int) -> ClaudeReply:
         return ClaudeReply("Un banco cree que Apple subirá.", "claude-opus-5-5", 100, 10)
