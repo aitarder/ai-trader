@@ -87,6 +87,19 @@ class PendingOrder:
     # S38: niveles de salida parcial del plan del director para esta entrada (``PartialState.to_dict``), guardados
     # con la orden: si el motor se reinicia antes de ver la ejecución, el plan del director (en memoria) ya no está.
     partials: dict[str, Any] | None = None
+    # Lo ya ejecutado (sin signo). IBKR reparte una orden en varias ejecuciones: así la segunda se reconoce como de la
+    # misma orden y no como un stop del broker o una orden manual.
+    filled: float = 0.0
+
+    def takes(self, fill_quantity: float) -> bool:
+        """True si una ejecución con signo puede ser de esta orden: mismo sentido y, en una salida parcial, sin pasar
+        de lo que le falta (una venta mayor es el stop del broker, que saltó antes de poder cancelarlo)."""
+        if self.direction is Direction.FLAT:
+            if self.base_quantity and (fill_quantity > 0) == (self.base_quantity > 0):
+                return False
+            left = self.quantity - self.filled
+            return not self.partial or abs(fill_quantity) <= left + 1e-9 * max(1.0, self.quantity)
+        return (fill_quantity > 0) == (self.direction is Direction.LONG)
 
     def remaining(self, current_quantity: float) -> float:
         """Cantidad aún por ejecutar de una entrada, vista la posición actual (ejecuciones parciales)."""
@@ -223,6 +236,7 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "base_quantity": p.base_quantity,
         "partial": p.partial,
         "partials": p.partials,
+        "filled": p.filled,
     }
 
 
@@ -239,6 +253,7 @@ def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
         base_quantity=None if base is None else float(base),
         partial=bool(e.get("partial", False)),
         partials=e.get("partials") if isinstance(e.get("partials"), dict) else None,
+        filled=float(e.get("filled", 0.0)),
     )
 
 
