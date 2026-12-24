@@ -31,7 +31,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
 | Volatilidad objetivo | `risk/vol_target.py` | — |
-| Kill-switch no para / no se quita | `risk/kill_switch.py` | `engine/control.py`, `engine/state.py`, `product_api/app.py` (`/kill-switch`), `app/src/components/KillSwitch.tsx` |
+| Kill-switch no para / no se quita, orden de la app que se pierde | `risk/kill_switch.py`, `engine/control.py` (`CommandInbox`: las recogidas quedan en `commands.aplicando` hasta aplicarse) | `engine/live.py` (`run_once`, `--parar`), `engine/state.py`, `product_api/app.py` (`/kill-switch`), `app/src/components/KillSwitch.tsx`, `tests/test_engine_control_ordenes.py` |
 | Órdenes a IBKR, rechazos, fills, comisión | `execution/ibkr_broker.py` | `execution/ib_async_client.py`, `execution/ibkr_client.py` |
 | "sin conexión con IBKR", puerto, cuenta paper | `execution/settings.py` (`.env`), `execution/ib_async_client.py` | `servidor/GUIA_WINDOWS.md` → "Si algo va mal" |
 | **Motor PARADO**, descuadre de posiciones (`ReconciliationError`) | `execution/ibkr_broker.py` (reconciliación), `execution/ledger.py` | `.env` → `IBKR_IGNORAR` (lo lee `engine/live.py`) |
@@ -39,6 +39,9 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | «¿orden manual?», pausa tras stop que no salta, órdenes en varias ejecuciones | `engine/runner.py` (`_collect_fills`, `_reconcile_pending`) | `engine/state.py` (`PendingOrder.takes`), `tests/test_engine_fills_reinicios.py` |
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
 | El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
+| «Ya hay un motor en marcha» y no lo hay (código 3) | `engine/live.py` (`process_lock`, `_abandoned_lock`) | `engine_state/live.lock`, `tests/test_engine_live_reinicios.py` |
+| La app no relanza el motor o IB Gateway, lanza dos, o no avisa | `product_api/bot_local.py` (`Supervisor`), `product_api/gateway_local.py` | `product_api/notificaciones.py` (`health_messages`), `tests/test_product_api_bot_local_reinicios.py` |
+| Archivo de estado vacío o a medias tras un corte de luz, «Acceso denegado» al guardar (Windows) | `core/files.py` (lo usan todos los que guardan estado) | `data/store.py` (velas dañadas → `*.parquet.roto`), `tests/test_core_files.py` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
 | Panel semanal por estrategia (dinero mal repartido, estado o validación raros) | `product_api/panel_estrategias.py` | `app/src/views/PanelEstrategias.tsx`, `engine/strategy_roster.py` (`validation_results.json`), `tests/test_product_api_panel_estrategias.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
@@ -101,7 +104,7 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 ## 4. Archivos de estado (no están en git; `engine_state/` bajo `AI_TRADER_HOME` o el repo)
 
 `journal.jsonl` (diario) · `engine_state.json` (estado tras reinicio) · `status.json` (foto para la API) ·
-`commands.jsonl` (órdenes de la API al motor) · `live.lock` · `ml_model.json` · `trial_registry.jsonl` ·
+`commands.jsonl` / `commands.aplicando` (órdenes de la API al motor) · `live.lock` · `ml_model.json` · `trial_registry.jsonl` ·
 `lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
 
 ## 5. Dueños

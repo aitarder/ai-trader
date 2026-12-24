@@ -186,8 +186,37 @@ def test_no_lanza_otro_gateway_si_el_puerto_ya_responde(tmp_path: Path, monkeypa
     mgr.configure()
     mgr._port_open = lambda _h, _p: True
     estado = mgr.start()
-    assert not popen.calls
     assert estado["estado"] == "conectado"
+    assert wait_until(lambda: "se vigila" in mgr.supervisor.status()["detalle"])
+    assert not popen.calls
+    mgr.stop()
+
+
+def test_si_se_cierra_el_gateway_que_ya_estaba_abierto_se_lanza_otro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tras actualizar la app, el Gateway de antes seguía abierto y nadie lo vigilaba: si se cerraba, el motor se
+    quedaba esperando a IBKR hasta que una persona pulsara Arrancar."""
+    with_gateway(monkeypatch)
+    popen = FakePopen([None])
+    ticks = itertools.count(0.0, 100.0)
+    mgr, _, _ = manager(
+        tmp_path,
+        secrets={"IBKR_USUARIO": "u", "IBKR_PASSWORD": "p"},
+        popen=popen,
+        relaunch_after=0.0,
+        clock=lambda: next(ticks),
+    )
+    mgr.configure()
+    up = [True]
+    mgr._port_open = lambda _h, _p: up[0]
+    mgr.supervisor.spec.stuck_check_every = 0.001
+    mgr.start()
+    assert wait_until(lambda: "se vigila" in mgr.supervisor.status()["detalle"])
+    up[0] = False
+    assert wait_until(lambda: len(popen.calls) == 1)
+    assert popen.calls[0][:2] == ["cmd.exe", "/c"]
+    mgr.stop()
 
 
 def test_gateway_vivo_sin_abrir_el_puerto_se_relanza(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

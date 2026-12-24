@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import threading
 import urllib.error
@@ -46,6 +45,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 
+from core.files import write_text
 from product_api.velas import frame_label
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
@@ -202,7 +202,8 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
         name = _PROC_NAMES.get(proc, proc)
         state, since = str(st.get("estado") or ""), str(st.get("desde") or "")
         detail = str(st.get("detalle") or "")[:300]
-        launches = int(st.get("lanzamientos") or 0)
+        # Seguidos: el total desde que se abrió la app no vale (tras días abierta, cada relanzamiento suelto avisaría).
+        launches = int(st.get("caidas_seguidas", st.get("lanzamientos")) or 0)
         if state == "necesita_persona":
             out.append(
                 Message(
@@ -220,7 +221,7 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                 Message(
                     f"salud:{proc}:relanza:{launches // 10}",
                     f"{name} se cae y se relanza",
-                    f"Lleva {launches} arranques. {detail}",
+                    f"Lleva {launches} arranques seguidos. {detail}",
                     "high",
                     "rotating_light",
                     since,
@@ -399,8 +400,6 @@ class Notifier:
         operaciones y bloqueos («block:», «fill:») se perdían siempre y se volvían a mandar cada 30 s hasta gastar el
         cupo diario de ntfy.sh (250 avisos), y entonces ya no salía ningún aviso, tampoco los de salud.
         """
-        self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cursor_path.with_suffix(".tmp")
 
         def rows(messages: Sequence[Message]) -> list[dict[str, str]]:
             return [
@@ -413,8 +412,7 @@ class Notifier:
             data["bloqueos"] = rows(self._blocks)[-500:]
         if self._blocks_sent_at is not None:
             data["bloqueos_enviado"] = self._blocks_sent_at.isoformat()
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, self.cursor_path)
+        write_text(self.cursor_path, json.dumps(data))
 
     def prime(self) -> None:
         """Marca como vistos los avisos que ya había: al encenderlo no llega el historial entero."""

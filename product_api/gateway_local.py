@@ -371,6 +371,7 @@ class GatewayManager:
                 # tope. Solo una contraseña rechazada cuenta para el tope de 3 cada 24 h (puede bloquear la cuenta).
                 stuck_backoff=stuck_backoff,
                 stuck_counts=self.login_rejected,
+                adopt_running=True,  # el Gateway sigue abierto tras actualizar la app: no se lanza otro, se vigila
             ),
             popen=popen,
             terminate=terminate,
@@ -509,12 +510,11 @@ class GatewayManager:
 
     def start(self) -> dict[str, Any]:
         """Arranca Gateway con IBC. Si el puerto paper ya responde (Gateway abierto antes, p. ej. al reiniciar la app
-        tras una actualización), no lanza otro: el segundo no podría entrar y se relanzaría sin fin («relanzando»)."""
+        tras una actualización), no lanza otro: el segundo no podría entrar y se relanzaría sin fin («relanzando»).
+        Se vigila ese y, si se cierra, se lanza el nuestro (``adopt_running``)."""
         problem = self._ready_to_start()
         if problem:
             raise GatewayError(problem)
-        if not self.supervisor.running and self._port_open("127.0.0.1", GATEWAY_PORT_PAPER):
-            return self.estado()
         self.supervisor.spec.cwd = self.ibc_dir()
         self.supervisor.start()
         return self.estado()
