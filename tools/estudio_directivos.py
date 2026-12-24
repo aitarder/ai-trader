@@ -58,6 +58,7 @@ import polars as pl
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
+from core.files import utf8_output
 from data.config import load_data_config
 from data.store import BarStore, ParquetBackend
 from tools.validar_todo import UniverseItem, UniverseSpec, download_universe
@@ -395,6 +396,7 @@ def report(market: Market, chosen: Mapping[str, Sequence[Event]], cost_bp: float
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m tools.estudio_directivos", description=__doc__.splitlines()[0])
     parser.add_argument("--datos", type=Path, required=True, help="carpeta de los datos bajados")
     parser.add_argument("--bajar", action="store_true", help="baja lo que falte en vez de medir")

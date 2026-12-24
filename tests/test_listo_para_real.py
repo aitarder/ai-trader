@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -19,12 +20,13 @@ from core.contracts import (
     RiskVerdict,
     TradeProposal,
 )
-from engine.journal import EquityPoint, MemoryJournal, Note
+from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note
 from execution.real_mode import RealMode, RealModeConfig, RealModeError
 from tests.helpers_execution import SPY
 from tools.listo_para_real import (
     PlanConfig,
     Report,
+    _backtest_drawdown,
     check_default,
     daily_returns,
     evaluate,
@@ -39,6 +41,25 @@ from validation.deflated_sharpe import probabilistic_sharpe_ratio
 N = NormalDist()
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
 START = NOW - timedelta(days=120)
+
+
+def test_el_backtest_de_referencia_vale_tambien_si_se_lanzo_desde_la_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La app los guarda en ``runs/api-<id>``: solo se miraban los de consola (``runs/backtest-*``), así que quien usa
+    solo la app no podía cumplir nunca el criterio de la caída máxima."""
+    monkeypatch.chdir(tmp_path)
+    assert _backtest_drawdown(None) is None
+    for age, (name, low) in enumerate([("api-1f", 80.0), ("backtest-2026", 90.0), ("otra-cosa", 10.0)]):
+        journal = JsonlJournal(tmp_path / "runs" / name / "journal.jsonl", durable=False)
+        for k, equity in enumerate((100.0, low, 95.0)):
+            at = START + timedelta(days=k)
+            journal.record_equity(EquityPoint(at, equity, equity, 100.0, 0.0, False), "backtest")
+        journal.close()
+        os.utime(tmp_path / "runs" / name / "journal.jsonl", (1000 - age, 1000 - age))
+    assert _backtest_drawdown(None) == pytest.approx(0.20)  # el más reciente de los dos: el de la app
+    os.utime(tmp_path / "runs" / "backtest-2026" / "journal.jsonl", (2000, 2000))
+    assert _backtest_drawdown(None) == pytest.approx(0.10)
 
 
 def test_psr_valor_conocido() -> None:

@@ -21,6 +21,7 @@ Identidad: archivo local ``.equipo/yo`` con ``carlos`` o ``colega``
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import subprocess
@@ -274,6 +275,9 @@ def run_hook(event: str) -> None:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # en Windows, un emoji hacia una tubería (los hooks) da error en cp1252
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if not argv:
         print(__doc__)
         return 0

@@ -39,7 +39,7 @@ def popen_launcher(args: list[str]) -> tuple[Iterable[str], Callable[[], int]]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=utf8_env(),
+        env={**utf8_env(), "PYTHONUNBUFFERED": "1"},  # el progreso llega línea a línea, no de 8 KB en 8 KB
         cwd=ROOT,
     )
     assert proc.stdout is not None

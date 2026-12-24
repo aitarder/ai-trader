@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
+from core.files import write_text
 from portfolio.meta_label import MetaSample
 
 _MAX_LOG = 500
@@ -138,8 +139,6 @@ class SelectionState:
         )
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
         payload = {
             "last_run_at": None if self.last_run_at is None else self.last_run_at.isoformat(),
             "last_run_trades": self.last_run_trades,
@@ -147,8 +146,7 @@ class SelectionState:
             "strategies": {k: v.to_dict() for k, v in sorted(self.strategies.items())},
             "log": self.log[-_MAX_LOG:],
         }
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        write_text(self.path, json.dumps(payload, indent=2))
 
 
 def load_multipliers(path: Path) -> dict[str, float]:

@@ -22,10 +22,10 @@ Todo es NUEVO y aditivo: el ``.env`` y los ``config/*.yaml`` de siempre siguen f
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
-import os
 import re
 import shutil
 from collections.abc import Callable, Iterable, Mapping
@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 
 from core.config import _reject_non_finite, load_config
+from core.files import append_lines, read_lines, read_text, write_text
 
 KEEP_BACKUPS = 20
 AVISO_CATEGORIAS: dict[str, str] = {
@@ -131,7 +132,8 @@ CAMPOS: tuple[Campo, ...] = (
         "bool",
         "mercado",
         "Incluir acciones europeas",
-        "Vigila Santander, Inditex, SAP, LVMH, Shell... (bolsas de Madrid, Fráncfort, París, Milán y Londres).",
+        "Aún no está conectado al motor: encenderlo no cambia nada. Servirá para vigilar también Santander, Inditex, "
+        "SAP, LVMH, Shell... (bolsas de Madrid, Fráncfort, París, Milán y Londres).",
     ),
     # --- Análisis en directo ---
     _c(
@@ -148,7 +150,7 @@ CAMPOS: tuple[Campo, ...] = (
         "int",
         "analisis",
         "Cada cuántos segundos mirar",
-        "Frecuencia con la que se miran los precios en directo.",
+        "Frecuencia con la que se miran los precios en directo. Con Yahoo (gratis), como mucho una vez por minuto.",
         5,
         600,
     ),
@@ -256,7 +258,8 @@ CAMPOS: tuple[Campo, ...] = (
         "pct",
         "riesgo",
         "Pérdida máxima desde el máximo de la cuenta",
-        "Si la cuenta cae esto desde su mejor momento, se activa el aviso de parada.",
+        "Si la cuenta cae esto desde su mejor momento: con «Parada automática por pérdida» encendida, el bot se para; "
+        "apagada, solo queda como aviso.",
         0.02,
         0.5,
         True,
@@ -318,8 +321,8 @@ CAMPOS: tuple[Campo, ...] = (
         "max_exposure_by_class.stock",
         "pct",
         "riesgo",
-        "Máximo en acciones",
-        "Tope del conjunto de posiciones en acciones, sobre el capital asignado.",
+        "Máximo en cada acción",
+        "Tope por activo para las acciones. Si se rellena, manda sobre «Máximo en un solo activo».",
         0.02,
         1.0,
         True,
@@ -329,7 +332,7 @@ CAMPOS: tuple[Campo, ...] = (
         "max_exposure_by_class.etf",
         "pct",
         "riesgo",
-        "Máximo en ETF",
+        "Máximo en cada ETF",
         "Tope por activo para los ETF (SPY, QQQ, GLD...).",
         0.02,
         1.0,
@@ -340,7 +343,7 @@ CAMPOS: tuple[Campo, ...] = (
         "max_exposure_by_class.index",
         "pct",
         "riesgo",
-        "Máximo en índices",
+        "Máximo en cada índice",
         "Tope por activo para los índices.",
         0.02,
         1.0,
@@ -545,8 +548,11 @@ class ConfigBotService:
         )
         self.veto_hours = veto_hours
         self.restart_engine = restart_engine  # S39 (gestor del motor): se rellena si existe
+        # Desde cuándo corre el motor que lleva la app (None = no lo lleva ella): ya ha leído los cambios de antes.
+        self.engine_since: Callable[[], datetime | None] | None = None
         self._now = now
         self.started = now()
+        self._restarted: datetime | None = None
 
     # --- lectura -----------------------------------------------------------------------------------------------
 
@@ -555,6 +561,10 @@ class ConfigBotService:
             return load_config(name, self.config_dir)
         except FileNotFoundError as exc:
             raise ConfigBotError(f"Falta config/{name}.example.yaml en la carpeta de datos.") from exc
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise ConfigBotError(
+                f"No se puede leer config/{name}.yaml: {exc}. Hay copias anteriores en config/copias."
+            ) from exc
 
     def _default(self, name: str) -> dict[str, Any]:
         path = self.config_dir / f"{name}.example.yaml"
@@ -604,7 +614,7 @@ class ConfigBotService:
                 "categorias": [{"id": k, "texto": v} for k, v in AVISO_CATEGORIAS.items()],
             },
             "dinero_real_configurado": (self.config_dir / "real.yaml").exists(),
-            "pendiente_reinicio": self._last_change() > self.started,
+            "pendiente_reinicio": self._pending_restart(),
             "puede_reiniciar": self.restart_engine is not None,
         }
 
@@ -695,9 +705,7 @@ class ConfigBotService:
             ejemplo = self.config_dir / f"{nombre}.example.yaml"
             original = ejemplo.read_text(encoding="utf-8")
         texto = render(original, candidato, cambios)
-        tmp = local.with_name(local.name + ".tmp")
-        tmp.write_bytes(texto.encode("utf-8"))
-        os.replace(tmp, local)
+        write_text(local, texto)
         return copias
 
     def _backup(self, nombre: str, local: Path) -> str:
@@ -707,7 +715,8 @@ class ConfigBotService:
         shutil.copy2(local, destino)
         viejas = sorted(carpeta.glob(f"{nombre}.*.yaml"))
         for p in viejas[:-KEEP_BACKUPS]:
-            p.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # abierta en otro programa: ya se borrará en el siguiente cambio
+                p.unlink(missing_ok=True)
         return (
             str(destino.relative_to(self.config_dir.parent))
             if self.config_dir.parent in destino.parents
@@ -723,15 +732,13 @@ class ConfigBotService:
     def _audit(self, usuario: str, accion: str, detalle: Mapping[str, Any]) -> None:
         row = {"at": self._now().isoformat(), "usuario": usuario, "accion": accion, "detalle": dict(detalle)}
         try:
-            self.home.mkdir(parents=True, exist_ok=True)
-            with self.audit_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            append_lines(self.audit_path, [json.dumps(row, ensure_ascii=False)])
         except OSError:
             return
 
     def historial(self, limite: int = 50) -> list[dict[str, Any]]:
         try:
-            lines = self.audit_path.read_text(encoding="utf-8").splitlines()
+            lines = read_lines(self.audit_path)
         except OSError:
             return []
         out: list[dict[str, Any]] = []
@@ -744,21 +751,31 @@ class ConfigBotService:
                 break
         return out
 
+    def _pending_restart(self) -> bool:
+        """¿Hay cambios que el motor aún no ha leído? Los lee al arrancar, lo arranque quien lo arranque."""
+        read = [self.started, self._restarted, self.engine_since() if self.engine_since is not None else None]
+        return self._last_change() > max(at for at in read if at is not None)
+
     def _last_change(self) -> datetime:
-        for row in self.historial(1):
+        """Último cambio que el motor solo lee al arrancar (los avisos al móvil, por ejemplo, no lo necesitan)."""
+        for row in self.historial(200):
             try:
-                return datetime.fromisoformat(str(row["at"]))
-            except (KeyError, ValueError):
-                break
+                if row["accion"] in ("config", "config_estrategia"):
+                    return datetime.fromisoformat(str(row["at"]))
+            except (KeyError, TypeError, ValueError):
+                continue
         return datetime.min.replace(tzinfo=UTC)
 
     def _reiniciar_si_hay(self) -> bool:
         if self.restart_engine is None:
             return False
         try:
-            return bool(self.restart_engine())
+            done = bool(self.restart_engine())
         except Exception:  # el gestor falla: se avisa de reiniciar a mano, el guardado ya está hecho
             return False
+        if done:
+            self._restarted = self._now()
+        return done
 
     def reiniciar(self, usuario: str = "local") -> dict[str, Any]:
         if self.restart_engine is None:
@@ -819,10 +836,7 @@ class ConfigBotService:
         if bool(aprobadas[sid].get("vetoed")) == (not activa):
             return {"id": sid, "activa": activa, "mensaje": "Ya estaba así."}
         aprobadas[sid]["vetoed"] = not activa
-        self.approvals_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.approvals_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(aprobadas, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.approvals_path)
+        write_text(self.approvals_path, json.dumps(aprobadas, ensure_ascii=False, indent=2, sort_keys=True))
         self._audit(usuario, "config_estrategia", {"estrategia": sid, "activa": activa})
         reiniciado = self._reiniciar_si_hay()
         return {
@@ -841,7 +855,7 @@ class ConfigBotService:
     def avisos_prefs(self) -> dict[str, bool]:
         prefs = {k: True for k in AVISO_CATEGORIAS}
         try:
-            raw = json.loads(self.avisos_path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text(self.avisos_path))
         except (OSError, ValueError):
             return prefs
         if isinstance(raw, dict):
@@ -857,7 +871,6 @@ class ConfigBotService:
             raise ConfigBotError(f"Tipo de aviso desconocido: {', '.join(bad)}.")
         prefs = self.avisos_prefs()
         prefs.update({k: bool(v) for k, v in recibir.items()})
-        self.home.mkdir(parents=True, exist_ok=True)
-        self.avisos_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(self.avisos_path, json.dumps(prefs, ensure_ascii=False, indent=2))
         self._audit(usuario, "config_avisos", {"recibir": prefs})
         return prefs

@@ -679,8 +679,9 @@ def test_posicion_del_libro_que_ibkr_no_tiene() -> None:
     buy_filled(broker, client)
     client.broker_positions.clear()  # alguien la cerró a mano en TWS
     broker.state(T1)
-    assert broker.halted_reason is None  # un aviso: puede ser una carrera
-    s = broker.state(T1)
+    broker.state(T1)  # el motor pide el estado varias veces en el mismo paso
+    assert broker.halted_reason is None  # puede ser una carrera: tiene que durar
+    s = broker.state(T1 + timedelta(minutes=5))
     assert broker.halted_reason is not None
     assert s.kill_switch_active
     broker.submit(verdict(AAPL, Direction.LONG, 1), T1)

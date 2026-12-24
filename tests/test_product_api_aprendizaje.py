@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,38 @@ def test_versiones_pesos_y_proximo_reentreno(tmp_path: Path) -> None:
     assert datetime.fromisoformat(prox["fecha_prevista"]) == T0 + timedelta(days=363)
 
 
+def test_el_reentreno_tambien_llega_por_operaciones_nuevas(tmp_path: Path) -> None:
+    """El motor reentrena solo cada 10 operaciones nuevas (PR 177), pero la pantalla solo contaba los días y mandaba
+    lanzarlo a mano."""
+    store = ModelStore(tmp_path / "m.json")
+    store.versions.append(model(1, T0, True, 1.4))  # entrenado con 120 operaciones
+    store.save()
+    cfg = MLConfig(model_path=tmp_path / "m.json", min_trades=40, retrain_every_trades=10, auto_retrain=True)
+    models, now = aprendizaje.models_info(cfg), T0 + timedelta(days=5)
+
+    pronto = aprendizaje.next_retrain(cfg, models, 124, now)
+    assert not pronto["toca_ya"] and "o antes si se cierran 6 operaciones más" in pronto["texto"]
+    ya = aprendizaje.next_retrain(cfg, models, 130, now)
+    assert ya["toca_ya"] and "el motor lo hará solo" in ya["texto"]
+    a_mano = aprendizaje.next_retrain(replace(cfg, auto_retrain=False), models, 130, now)
+    assert a_mano["toca_ya"] and "engine.ml_train" in a_mano["texto"]
+    solo_dias = aprendizaje.next_retrain(replace(cfg, retrain_every_trades=0), models, 500, now)
+    assert not solo_dias["toca_ya"] and "o antes" not in solo_dias["texto"]
+
+
+def test_cuando_falta_una_sola_se_dice_en_singular(tmp_path: Path) -> None:
+    store = ModelStore(tmp_path / "m.json")
+    cfg = MLConfig(model_path=tmp_path / "m.json", min_trades=40, retrain_every_trades=10, auto_retrain=True)
+    nothing = aprendizaje.models_info(cfg)
+    texts = [aprendizaje.next_retrain(cfg, nothing, closed, T0)["texto"] for closed in (38, 39)]
+    assert "faltan 2 operaciones cerradas" in texts[0] and "falta 1 operación cerrada " in texts[1]
+    store.versions.append(model(1, T0, True, 1.4))  # entrenado con 120 operaciones
+    store.save()
+    models, eve = aprendizaje.models_info(cfg), T0 + timedelta(days=cfg.retrain_every_days - 1)
+    text = aprendizaje.next_retrain(cfg, models, 129, eve)["texto"]
+    assert text.endswith("(en 1 día), o antes si se cierra 1 operación más.")
+
+
 def test_rechazado_o_apagado_dice_que_vota_sin_ml(tmp_path: Path) -> None:
     store = ModelStore(tmp_path / "m.json")
     store.versions.append(model(1, T0, False, 0))
@@ -170,6 +203,18 @@ def test_registro_de_pruebas_cuenta_y_avisa_de_sobreajuste(tmp_path: Path) -> No
     assert r["sobreajuste"] and r["avisos"]
     assert r["sharpe_deflactado"] is not None and r["sharpe_deflactado"] < 0.95
     assert c.get("/aprendizaje").json()["pruebas"]["sobreajuste"] is True
+
+
+def test_el_sharpe_de_cada_estrategia_se_anualiza_con_su_frecuencia(tmp_path: Path) -> None:
+    """Las pruebas con velas de 1 h (1.764 al año) salían anualizadas como si fueran diarias."""
+    reg = TrialRegistry(tmp_path / "r.jsonl")
+    start, end = datetime(2020, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+    rets = [0.001 + random.Random(i).gauss(0, 0.01) for i in range(250)]
+    for i, (sid, per_year) in enumerate([("trend_v1", 252.0), ("trend_v1", 252.0), ("opening_range_v1", 1764.0)]):
+        reg.record(sid, {"n": float(i)}, rets, periods_per_year=per_year, data_start=start, data_end=end, now=NOW)
+    r = make(tmp_path).get("/aprendizaje/pruebas").json()
+    got = {s["id"]: s["mejor_sharpe"] for s in r["por_estrategia"]}
+    assert got["opening_range_v1"] == pytest.approx(got["trend_v1"] * (1764 / 252) ** 0.5)
 
 
 def test_registro_corrupto_no_rompe_la_pantalla(tmp_path: Path) -> None:

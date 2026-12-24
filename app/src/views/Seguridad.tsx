@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
+import { NumberInput } from "../components/NumberInput";
 import { PIN_CHANGED_EVENT } from "../components/PinLock";
-import { Card, Empty, useToast } from "../components/ui";
+import { Card, Empty, ErrorState, useConfirm, useToast } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { ago, dateTime } from "../lib/format";
 import type { Integrity, PinStatus, SecurityEvent, TeamKey } from "../lib/typesSeguridad";
@@ -23,7 +24,8 @@ const ACTIONS: Record<string, string> = {
 
 export function Seguridad({ onLock }: { onLock?: () => void }) {
   const pin = useResource<PinStatus>("/seguridad/pin", 30_000);
-  if (pin.error && !pin.data) return null; // servidor sin S27: nada que enseñar
+  if (pin.error?.status === 404) return null; // servidor sin S27: nada que enseñar
+  if (pin.error && !pin.data) return <Card title="Bloqueo con PIN"><ErrorState error={pin.error} onRetry={pin.refresh} /></Card>;
   return (
     <>
       <PinCard status={pin.data} refresh={pin.refresh} onLock={onLock} />
@@ -38,7 +40,8 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
   const toast = useToast();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const [minutes, setMinutes] = useState("5");
+  const [typed, setTyped] = useState<number | null>(); // sin tocar la casilla, los minutos que ya hay
+  const minutes = typed === undefined ? (status?.minutos_inactividad ?? 5) : typed;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = status?.activo === true;
@@ -51,6 +54,7 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
       await fn();
       setCurrent("");
       setNext("");
+      setTyped(undefined);
       toast(done);
       refresh();
       window.dispatchEvent(new Event(PIN_CHANGED_EVENT));
@@ -62,14 +66,18 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
     }
   };
 
-  const mins = Math.max(1, Math.min(240, Number(minutes) || 5));
   const create = (e: FormEvent) => {
     e.preventDefault();
-    void run(() => api("/seguridad/pin", { method: "POST", body: { pin: next, minutos_inactividad: mins } }), "PIN activado");
+    void run(() => api("/seguridad/pin", { method: "POST", body: { pin: next, minutos_inactividad: minutes } }), "PIN activado");
   };
+  const onlyMinutes = active && next === "" && typeof typed === "number"; // los minutos se cambian sin elegir otro PIN
   const change = (e: FormEvent) => {
     e.preventDefault();
-    void run(() => api("/seguridad/pin", { method: "PUT", body: { actual: current, nuevo: next, minutos_inactividad: mins } }), "PIN cambiado");
+    if (onlyMinutes) {
+      void run(() => api("/seguridad/pin/inactividad", { method: "PUT", body: { actual: current, minutos_inactividad: typed } }), "Minutos guardados");
+      return;
+    }
+    void run(() => api("/seguridad/pin", { method: "PUT", body: { actual: current, nuevo: next, minutos_inactividad: minutes } }), "PIN cambiado");
   };
   const remove = () => void run(() => api("/seguridad/pin/quitar", { method: "POST", body: { pin: current } }), "PIN quitado");
 
@@ -93,12 +101,12 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
           </div>
           <div className="field" style={{ width: 180 }}>
             <label htmlFor="pin-min">Bloquear tras (minutos)</label>
-            <input id="pin-min" className="input" inputMode="numeric" value={minutes} onChange={(e) => setMinutes(digits(e.target.value))} />
+            <NumberInput id="pin-min" className="input" min={1} max={240} step={1} required value={minutes} onChange={setTyped} />
           </div>
         </div>
         <div className="form-row" style={{ alignItems: "center" }}>
-          <button type="submit" className="btn primary" disabled={busy || next.length < 4 || (active && current.length === 0)}>
-            {active ? "Cambiar PIN" : "Activar PIN"}
+          <button type="submit" className="btn primary" disabled={busy || (next.length < 4 && !onlyMinutes) || (active && current.length === 0)}>
+            {!active ? "Activar PIN" : onlyMinutes ? "Guardar minutos" : "Cambiar PIN"}
           </button>
           {active ? (
             <>
@@ -120,6 +128,7 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
 function KeysCard() {
   const api = useApiClient();
   const toast = useToast();
+  const confirm = useConfirm();
   const keys = useResource<{ yo: string; llaves: TeamKey[] }>("/equipo/llaves", 30_000);
   const [fresh, setFresh] = useState<{ usuario: string; token: string } | null>(null);
   if (!keys.data) return null; // sin equipo o servidor antiguo
@@ -131,6 +140,10 @@ function KeysCard() {
       toast(e instanceof Error ? e.message : String(e));
     }
     keys.refresh();
+  };
+  const revoke = async (user: string) => {
+    const yes = await confirm({ title: `¿Revocar la llave de ${user}?`, text: "Dejará de entrar al instante.", yes: "Revocar", danger: true });
+    if (yes) await act(() => api(`/equipo/llaves/${encodeURIComponent(user)}`, { method: "DELETE" }), `Llave de ${user} revocada`);
   };
   return (
     <Card title="Llaves del equipo" subtitle="Cada miembro entra con su propia llave (token). Revocar una la anula al instante; el miembro y su historial se conservan">
@@ -155,7 +168,7 @@ function KeysCard() {
                 {!k.gestionable ? (
                   <span className="muted" style={{ fontSize: 12 }}>Se cambia en el .env</span>
                 ) : k.usuario === keys.data?.yo ? null : k.estado === "activa" ? (
-                  <button className="btn small ghost" onClick={() => window.confirm(`¿Revocar la llave de ${k.usuario}? Dejará de entrar al instante.`) && void act(() => api(`/equipo/llaves/${encodeURIComponent(k.usuario)}`, { method: "DELETE" }), `Llave de ${k.usuario} revocada`)}>Revocar</button>
+                  <button className="btn small ghost" onClick={() => void revoke(k.usuario)}>Revocar</button>
                 ) : (
                   <button className="btn small ghost" onClick={() => void act(async () => setFresh(await api<{ usuario: string; token: string }>(`/equipo/llaves/${encodeURIComponent(k.usuario)}/renovar`, { method: "POST" })), `Llave nueva para ${k.usuario}`)}>Dar llave nueva</button>
                 )}

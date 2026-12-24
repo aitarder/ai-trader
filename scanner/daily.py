@@ -8,22 +8,23 @@ Puntuación (0-1): suma ponderada de cuatro factores. ``momentum``, ``gap`` y ``
 absoluto entre los candidatos líquidos (los cortos están permitidos: caer fuerte también es oportunidad);
 ``volatility`` es 1 cuando el ATR% es el objetivo y baja hacia 0 al alejarse.
 
-Point-in-time: un candidato con ``as_of > now`` lanza ``LookAheadError``. Sin red o con IBKR caído, ``today`` no
-revienta: devuelve la última lista guardada marcada ``stale``.
+Point-in-time: un candidato con ``as_of > now`` lanza ``LookAheadError``. Sin red, con IBKR caído o con la descarga a
+medias, ``today`` no revienta: devuelve la última lista guardada (marcada ``stale`` si no es la de hoy) y deja el motivo
+en el log.
 """
 
 from __future__ import annotations
 
 import json
-import os
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
-from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Instrument, LookAheadError
+from core.files import append_lines, read_text, write_text
 from data.models import DataSourceUnavailableError
 from scanner.model import (
     PICK_HELD,
@@ -35,11 +36,16 @@ from scanner.model import (
     ScannerPick,
 )
 
+log = logging.getLogger(__name__)
+
 NY = ZoneInfo("America/New_York")
 # Horas de Nueva York en las que se rota: con media hora de sesión ya hay volumen que comparar, y en la última hora un
 # valor nuevo apenas tendría tiempo de operar.
 ROTATION_FROM = time(10, 0)
 ROTATION_UNTIL = time(15, 0)
+# Un valor que deja de cotizar (lo compran, lo suspenden) conserva semanas en Yahoo su último día, a menudo con un salto
+# enorme que lo ponía de los primeros de la lista, ocupando un puesto sin tener velas nuevas.
+MAX_DATA_LAG = timedelta(days=5)
 
 
 class SymbolSource(Protocol):
@@ -160,12 +166,13 @@ def run_scan(
     candidates = source.candidates(instruments, now, config)
     rejected: dict[str, int] = {}
     liquid: list[Candidate] = []
+    newest = max((c.as_of for c in candidates), default=now)
     for c in candidates:
         if c.as_of > now:
             raise LookAheadError(
                 f"{c.instrument.symbol}: datos de {c.as_of.isoformat()} posteriores a {now.isoformat()}"
             )
-        why = liquidity_rejection(c, config)
+        why = "sin_cotizar" if newest - c.as_of > MAX_DATA_LAG else liquidity_rejection(c, config)
         if why:
             rejected[why] = rejected.get(why, 0) + 1
         else:
@@ -201,13 +208,6 @@ def run_scan(
 
 
 # ------------------------------------------------------------------------------------------------ estado
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 class DailyScanner:
@@ -250,7 +250,7 @@ class DailyScanner:
                 picks = self._rotate(now, session, state, picks)
             return self._with_held(picks)
         except (DataSourceUnavailableError, OSError) as exc:
-            return self._stale(state, f"{type(exc).__name__}: {exc}")
+            return self._last_good(state, session, exc)
 
     # --- escaneo de la mañana
     def _gather(self) -> tuple[list[Instrument], str]:
@@ -276,6 +276,11 @@ class DailyScanner:
         picks = list(result.picks)
         if not picks:
             raise DataSourceUnavailableError("ningún candidato pasó el filtro (¿sin datos del día anterior?)")
+        # Descarga a medias (Yahoo corta tras muchas peticiones): la lista de todo el día saldría de unos pocos valores.
+        # Se compara con la última vez, no con los pedidos: hay listas con muchos símbolos que nunca tienen datos.
+        usual = min(int((previous or {}).get("with_data") or 0), result.reviewed)
+        if result.with_data * 2 < usual:
+            raise DataSourceUnavailableError(f"datos de solo {result.with_data} valores (la última vez, {usual})")
         self._save(result, picks, now, "scan", previous)
         return self._with_held(picks)
 
@@ -343,24 +348,32 @@ class DailyScanner:
     def _mark_attempt(self, state: Mapping[str, Any], now: datetime) -> None:
         try:
             marked = {**state, "last_rotation_at": now.astimezone(UTC).isoformat()}
-            _atomic_write(self._config.state_path, json.dumps(marked, ensure_ascii=False, indent=2))
+            write_text(self._config.state_path, json.dumps(marked, ensure_ascii=False, indent=2))
         except OSError:
             pass
 
     def _load_state(self) -> dict[str, Any] | None:
         path = self._config.state_path
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(path))
         except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or "session" not in data or not isinstance(data.get("picks"), list):
             return None
         return data
 
-    def _stale(self, state: dict[str, Any] | None, why: str) -> list[ScannerPick]:
+    def _last_good(self, state: dict[str, Any] | None, session: str, exc: Exception) -> list[ScannerPick]:
+        """La última lista guardada: la de hoy si solo ha fallado la rotación; si no, la de otro día, ``stale``."""
+        why = f"{type(exc).__name__}: {exc}"
         if state is None:
+            log.warning("escáner: sin lista del día ni ninguna guardada (%s)", why)
             return self._with_held([])
-        picks = [replace(ScannerPick.from_json(p), kind=PICK_STALE) for p in state["picks"]]
+        picks = [ScannerPick.from_json(p) for p in state["picks"]]
+        if state["session"] == session:
+            log.warning("escáner: la lista de hoy no se renueva esta vez (%s)", why)
+        else:
+            log.warning("escáner: sin lista del día, sigue la del %s (%s)", state["session"], why)
+            picks = [replace(p, kind=PICK_STALE) for p in picks]
         return self._with_held(picks)
 
     def _save(
@@ -389,11 +402,9 @@ class DailyScanner:
             "picks": [p.to_json() for p in picks],
         }
         try:
-            _atomic_write(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
+            write_text(cfg.state_path, json.dumps(state, ensure_ascii=False, indent=2))
             line = {k: v for k, v in state.items() if k != "picks"}
             line["symbols"] = [p.instrument.symbol for p in picks]
-            cfg.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with cfg.log_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+            append_lines(cfg.log_path, [json.dumps(line, ensure_ascii=False)])
         except OSError:
             pass  # sin disco no se pierde la lista del día; solo el registro

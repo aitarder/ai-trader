@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from core.contracts import AssetClass, Direction, Instrument, PortfolioState, Position, TradeProposal
+from core.contracts import AssetClass, Bar, Direction, Instrument, PortfolioState, Position, TradeProposal
+from core.market_calendar import UsMarketCalendar
 from risk.limits import RiskLimits
 
 NOW = datetime(2026, 3, 2, 15, 0, tzinfo=UTC)
@@ -61,3 +63,32 @@ class ZeroCosts:
 def position_of(instrument: Instrument, quantity: float, price: float = 100.0) -> Position:
     """Posición abierta de prueba."""
     return Position(instrument, quantity, price, price)
+
+
+def session_bars(instrument: Instrument, closes: Sequence[float], step: timedelta, until: datetime) -> list[Bar]:
+    """Velas intradía de las últimas ``len(closes)`` sesiones de Nueva York (festivos y noches de verdad).
+
+    ``closes[i]`` es el cierre del día ``i``; el último día es el de ``until`` y solo lleva las velas ya cerradas."""
+    calendar = UsMarketCalendar()
+    days: list[date] = []
+    day = until.date()
+    while len(days) < len(closes):
+        if calendar.is_trading_day(day):
+            days.append(day)
+        day -= timedelta(days=1)
+    bars: list[Bar] = []
+    prev = closes[0]
+    for day, close in zip(reversed(days), closes, strict=True):
+        session = calendar.session(day)
+        assert session is not None
+        cursor, end = session
+        while cursor < end:
+            cursor = min(cursor + step, end)
+            if cursor <= until:
+                bars.append(
+                    Bar(
+                        instrument, cursor, cursor, prev, max(prev, close) * 1.001, min(prev, close) * 0.999, close, 1.0
+                    )
+                )
+            prev = close
+    return bars

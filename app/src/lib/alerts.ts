@@ -68,8 +68,18 @@ export function activeAlerts(cfg: AlertSettings, status: Status | null, health: 
     }
   }
   if (health && cfg.staleBars.on) {
-    for (const v of health.velas) {
-      if (v.atrasada) out.push({ key: `vela:${v.simbolo}`, title: `Vela atrasada: ${v.simbolo}`, body: v.texto });
+    // Una sola alerta para todas: si falla la fuente se atrasan a la vez y salían tantas notificaciones como activos.
+    const late = health.velas.filter((v) => v.atrasada);
+    const [first, ...others] = late;
+    if (first && !others.length) {
+      out.push({ key: "velas", title: `Vela atrasada: ${first.simbolo}`, body: first.texto });
+    } else if (first) {
+      const names = late.slice(0, 3).map((v) => v.simbolo).join(", ");
+      out.push({
+        key: "velas",
+        title: `Velas atrasadas: ${late.length} activos`,
+        body: `${names}${late.length > 3 ? ` y ${late.length - 3} más` : ""}. Sin velas nuevas el bot no decide nada con ellos.`,
+      });
     }
   }
   if (health && cfg.silent.on) {

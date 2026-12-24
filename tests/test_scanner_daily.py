@@ -13,7 +13,7 @@ from core.contracts import AssetClass, Instrument, LookAheadError
 from scanner import DailyScanner, ScannerConfig, ScannerError, ScannerPick, ScannerSource, run_scan, score_candidates
 from scanner.model import PICK_HELD, PICK_ROTATION, PICK_STALE
 from scanner.providers import ConfigSymbols, candidate_from_rows
-from tests.helpers_scanner import NOW, FakeCandidates, FakeSymbols, cand, config, inst
+from tests.helpers_scanner import NOW, PREV_CLOSE, FakeCandidates, FakeSymbols, cand, config, inst
 
 
 def test_ejemplo_de_config_es_valido_y_deja_sitio_en_las_100_lineas() -> None:
@@ -44,6 +44,12 @@ def test_liquidez_descarta_y_cuenta_motivos(tmp_path: Path) -> None:
     assert [p.instrument.symbol for p in res.picks] == ["OK"]
     assert res.rejected == {"precio_minimo": 1, "volumen_dolares": 1, "spread": 1}
     assert res.reviewed == 4
+
+
+def test_un_valor_que_dejo_de_cotizar_no_entra_en_la_lista(tmp_path: Path) -> None:
+    cands = [cand("VIVO"), cand("COMPRADO", as_of=PREV_CLOSE - timedelta(days=14), gap_pct=0.4, volume_ratio=9.0)]
+    res = run_scan([c.instrument for c in cands], FakeCandidates(cands), config(tmp_path), NOW)
+    assert [p.instrument.symbol for p in res.picks] == ["VIVO"] and res.rejected == {"sin_cotizar": 1}
 
 
 def test_puntuacion_premia_oportunidad_y_vol_util(tmp_path: Path) -> None:
@@ -233,3 +239,45 @@ def test_descarga_a_medias_no_rota(tmp_path: Path) -> None:
     sc.today(NOW)
     today.cands = today.cands[-1:]  # Yahoo solo contesta por N: A y B no son flojos, faltan sus datos
     assert {p.instrument.symbol for p in sc.today(NOW + timedelta(hours=4))} == {"A", "B"}
+
+
+def test_si_falla_la_rotacion_la_lista_sigue_siendo_la_de_hoy(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _, _, today, sc = _rotating(tmp_path)
+    sc.today(NOW)
+    today.fail = True
+    assert all(p.kind != PICK_STALE for p in sc.today(NOW + timedelta(hours=4)))
+    assert "Yahoo caído" in caplog.text  # antes no se decía en ningún sitio por qué no se renovaba
+
+
+def test_una_descarga_a_medias_no_se_queda_como_lista_del_dia(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Yahoo corta tras muchas peticiones: con 1 de 5 valores, la lista del día era ese valor hasta mañana."""
+    cfg = config(tmp_path)
+    names = ["A", "B", "C", "D", "E"]
+    src = FakeCandidates([cand(s, momentum=k / 10) for k, s in enumerate(names)])
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(names))], src)
+    monday = {p.instrument.symbol for p in sc.today(NOW)}
+    complete, src.cands = src.cands, src.cands[:1]
+    cut = sc.today(NOW + timedelta(days=1))
+    assert {p.instrument.symbol for p in cut} == monday and all(p.kind == PICK_STALE for p in cut)
+    assert "solo 1 valores" in caplog.text and "2026-12-14" in caplog.text
+    src.cands = complete
+    again = sc.today(NOW + timedelta(days=1, minutes=30))
+    assert {p.instrument.symbol for p in again} == monday and all(p.kind != PICK_STALE for p in again)
+
+
+def test_una_lista_con_muchos_simbolos_sin_datos_se_sigue_renovando(tmp_path: Path) -> None:
+    names = [f"S{k}" for k in range(10)]
+    src = FakeCandidates([cand("S0"), cand("S1")])  # los otros ocho nunca tienen datos: es lo normal en esta lista
+    sc = DailyScanner(config(tmp_path), [("fake", FakeSymbols(names))], src)
+    for day in range(3):
+        assert all(p.kind != PICK_STALE for p in sc.today(NOW + timedelta(days=day)))
+    assert src.calls == 3
+
+
+def test_al_acortar_la_lista_de_la_config_el_escaneo_no_parece_a_medias(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    names = [f"S{k}" for k in range(9)]
+    src = FakeCandidates([cand(s) for s in names])
+    DailyScanner(cfg, [("fake", FakeSymbols(names))], src).today(NOW)
+    short = DailyScanner(cfg, [("fake", FakeSymbols(names[:2]))], src).today(NOW + timedelta(days=1))
+    assert {p.instrument.symbol for p in short} == {"S0", "S1"} and all(p.kind != PICK_STALE for p in short)

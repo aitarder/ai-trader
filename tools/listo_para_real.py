@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -28,6 +27,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import RiskDecision
+from core.files import utf8_output
 from engine.journal import MemoryJournal, read_journal
 from engine.trade_ledger import TradeLedger
 from validation.deflated_sharpe import probabilistic_sharpe_ratio, sample_skew_kurtosis
@@ -308,9 +308,9 @@ def evaluate(
 
 
 def _backtest_drawdown(path: Path | None) -> float | None:
-    if path is None:
-        candidates = sorted(Path("runs").glob("backtest-*/journal.jsonl"), key=lambda p: p.stat().st_mtime)
-        path = candidates[-1] if candidates else None
+    if path is None:  # el último: ``backtest-*`` si se lanzó por consola y ``api-*`` si se lanzó desde la app
+        runs = [p for name in ("backtest-*", "api-*") for p in Path("runs").glob(f"{name}/journal.jsonl")]
+        path = max(runs, key=lambda p: p.stat().st_mtime, default=None)
     if path is None or not path.exists():
         return None
     pts = sorted((e.at, e.equity) for e in read_journal(path).equity)
@@ -398,13 +398,12 @@ def render(reports: Sequence[Report]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     p = argparse.ArgumentParser(description="¿Listo para dinero real? (solo lectura)")
     p.add_argument("--diario", type=Path, default=None, help="journal.jsonl del paper (por defecto, el de engine)")
     p.add_argument("--backtest", type=Path, default=None, help="journal.jsonl del backtest de referencia")
     p.add_argument("--json", action="store_true", help="salida JSON (para la app)")
     args = p.parse_args(argv)
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
     sources = [("paper IBKR", args.diario)] if args.diario else None
     reports = evaluate_all(sources, backtest=args.backtest)
     print(json.dumps(to_dict(reports), ensure_ascii=False, indent=2) if args.json else render(reports))

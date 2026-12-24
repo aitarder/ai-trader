@@ -42,15 +42,16 @@ from __future__ import annotations
 import json
 import math
 from bisect import bisect_left
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from core.bars import usual_spacing
 from core.config import load_config
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.files import write_text
 from core.interfaces import BarReader
 from portfolio.params import PortfolioParams
 from portfolio.voting import signal_vote
@@ -209,21 +210,12 @@ def _real_intervals(fills: Sequence[Fill], now: datetime) -> dict[Instrument, li
     return out
 
 
-def _bar_spacing(bars: Sequence[Bar]) -> timedelta:
-    """Duración habitual de las velas: la separación más repetida (a igualdad, la mayor).
-
-    No la mínima: en velas de 1 h la última de la sesión de EE. UU. dura 30 min, y con 30 min una vela de 1 h ya
-    empezada pasaba por posterior a la decisión (se entraba a una apertura ANTERIOR: mirar el pasado a favor)."""
-    counts = Counter(b.timestamp - a.timestamp for a, b in zip(bars, bars[1:], strict=False))
-    counts = Counter({gap: n for gap, n in counts.items() if gap > timedelta(0)})
-    return max(counts, key=lambda gap: (counts[gap], gap), default=timedelta(0))
-
-
 def _bars_after(bars: Sequence[Bar], moment: datetime, spacing: timedelta | None = None) -> Sequence[Bar]:
     """Velas que EMPIEZAN después de ``moment`` (la orden entraría en la apertura de la primera). Sin leer el futuro:
     una vela que ya estaba en curso al decidir se salta, porque su apertura es anterior a la decisión. ``bars`` va
-    ordenada por cierre; ``spacing`` evita recalcular su duración en cada llamada."""
-    gap = _bar_spacing(bars) if spacing is None else spacing
+    ordenada por cierre; ``spacing`` evita recalcular su duración en cada llamada. Con la separación mínima (la última
+    vela de la sesión de EE. UU. dura 30 min) una vela de 1 h ya empezada pasaba por posterior a la decisión."""
+    gap = usual_spacing(bars) if spacing is None else spacing
     return bars[bisect_left(bars, moment + gap, key=lambda b: b.timestamp) :]
 
 
@@ -245,52 +237,52 @@ def shadow_samples(
     from portfolio.meta_label import triple_barrier  # aquí: meta_label importa este módulo
 
     real = _real_intervals(fills, now)
-    cache: dict[Instrument, tuple[list[Bar], timedelta]] = {}
-    busy_until: dict[Instrument, datetime] = {}
-    out: list[TradeSample] = []
+    proposed: dict[Instrument, list[DecisionRecord]] = {}
     for d in sorted(decisions, key=lambda d: d.decided_at):
         proposal = d.verdict.proposal
-        if proposal.direction not in _SIGN or d.decided_at > now or not proposal.contributing_signals:
+        if proposal.direction in _SIGN and d.decided_at <= now and proposal.contributing_signals:
+            proposed.setdefault(proposal.instrument, []).append(d)
+    out: list[TradeSample] = []
+    for instrument, records in proposed.items():  # activo por activo: no hace falta tener en RAM las velas de todos
+        try:
+            bars = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
+        except (KeyError, ValueError, LookupError):
             continue
-        instrument = proposal.instrument
-        if d.decided_at < busy_until.get(instrument, d.decided_at):
-            continue
-        if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in real.get(instrument, [])):
-            continue
-        if instrument not in cache:
-            try:
-                bars = list(reader.latest(instrument, as_of=now, count=cfg.shadow_lookback_bars))
-            except (KeyError, ValueError, LookupError):
-                bars = []
-            cache[instrument] = (bars, _bar_spacing(bars))
-        bars, spacing = cache[instrument]
-        after = _bars_after(bars, d.decided_at, spacing)
-        result = triple_barrier(
-            after,
-            proposal.direction,
-            proposal.stop_distance,
-            proposal.stop_distance * cfg.shadow_target_r,
-            cfg.shadow_max_bars,
-            cfg.shadow_cost_fraction,
-        )
-        if result is None or result.exit_time > now:
-            continue
-        sign = _SIGN[proposal.direction]
-        votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
-        out.append(
-            TradeSample(
-                instrument,
-                d.decided_at,
-                result.exit_time,
+        spacing = usual_spacing(bars)
+        trades = real.get(instrument, [])
+        busy_until: datetime | None = None
+        for d in records:
+            if busy_until is not None and d.decided_at < busy_until:
+                continue
+            if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in trades):
+                continue
+            proposal = d.verdict.proposal
+            result = triple_barrier(
+                _bars_after(bars, d.decided_at, spacing),
                 proposal.direction,
-                votes,
-                result.net_return,
-                weight=cfg.shadow_weight,
-                shadow=True,
+                proposal.stop_distance,
+                proposal.stop_distance * cfg.shadow_target_r,
+                cfg.shadow_max_bars,
+                cfg.shadow_cost_fraction,
             )
-        )
-        busy_until[instrument] = result.exit_time
-    out.sort(key=lambda s: s.closed_at)
+            if result is None or result.exit_time > now:
+                continue
+            sign = _SIGN[proposal.direction]
+            votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
+            out.append(
+                TradeSample(
+                    instrument,
+                    d.decided_at,
+                    result.exit_time,
+                    proposal.direction,
+                    votes,
+                    result.net_return,
+                    weight=cfg.shadow_weight,
+                    shadow=True,
+                )
+            )
+            busy_until = result.exit_time
+    out.sort(key=lambda s: (s.closed_at, s.opened_at))
     return out
 
 
@@ -419,10 +411,7 @@ class ModelStore:
         return cls(path, [WeightModel.from_dict(v) for v in data.get("versions", [])])
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"versions": [v.to_dict() for v in self.versions]}, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        write_text(self.path, json.dumps({"versions": [v.to_dict() for v in self.versions]}, indent=2))
 
     @property
     def last(self) -> WeightModel | None:
@@ -495,6 +484,13 @@ def validate_and_fit(
     return model, taken
 
 
+def trades_to_retrain(cfg: MLConfig, trained_with: int, closed: int) -> int | None:
+    """Operaciones reales nuevas que faltan para reentrenar sin esperar a la fecha; ``None`` = solo por fecha."""
+    if cfg.retrain_every_trades <= 0:
+        return None
+    return max(0, cfg.retrain_every_trades - (closed - trained_with))
+
+
 def retrain(
     decisions: Sequence[DecisionRecord],
     fills: Sequence[Fill],
@@ -514,10 +510,10 @@ def retrain(
     last = store.last
     real = [s for s in trades_from_journal(decisions, fills) if s.closed_at <= now]
     if not force and last is not None and now < last.trained_at + timedelta(days=cfg.retrain_every_days):
-        new = len(real) - last.n_trades
-        if cfg.retrain_every_trades <= 0 or new < cfg.retrain_every_trades:
+        missing = trades_to_retrain(cfg, last.n_trades, len(real))
+        if missing is None or missing > 0:
             until = (last.trained_at + timedelta(days=cfg.retrain_every_days)).date()
-            extra = f" o hasta {cfg.retrain_every_trades - new} operaciones más" if cfg.retrain_every_trades > 0 else ""
+            extra = "" if missing is None else f" o hasta {missing} operaciones más"
             return TrainResult(None, f"no toca reentrenar hasta {until}{extra}")
     if len(real) < cfg.min_trades:
         return TrainResult(None, f"solo {len(real)} operaciones cerradas (mínimo {cfg.min_trades})")

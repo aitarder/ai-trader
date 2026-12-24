@@ -14,6 +14,7 @@ La red, el lanzamiento y la detección son inyectables para probar sin descargar
 from __future__ import annotations
 
 import contextlib
+import http.client
 import subprocess
 import sys
 import threading
@@ -113,6 +114,7 @@ class Installer:
         self._opener, self._launch, self._open_url = opener, launch, open_url
         self.poll, self.timeout, self.wait_after_exit = poll, timeout, wait_after_exit
         self._lock = threading.Lock()
+        self._starting = threading.Lock()
         self._thread: threading.Thread | None = None
         self._state: dict[str, Any] = self._blank()
 
@@ -149,9 +151,13 @@ class Installer:
     # --- arrancar -------------------------------------------------------------------------------------------------
 
     def start(self) -> dict[str, Any]:
-        if self.running:
-            return self.estado()
-        self._state = self._blank()
+        with self._starting:  # dos pulsaciones seguidas: una sola descarga
+            if not self.running:
+                self._begin()
+        return self.estado()
+
+    def _begin(self) -> None:
+        self._set(**self._blank())
         spec = self.spec
         if self._detect():
             self._set(fase="listo", progreso=100, instalado=True, mensaje=f"{spec.nombre} ya está instalado.")
@@ -175,7 +181,6 @@ class Installer:
             self._set(fase="descargando", mensaje=f"Descargando {spec.nombre}…")
             self._thread = threading.Thread(target=self._run, name=f"instalar-{spec.nombre}", daemon=True)
             self._thread.start()
-        return self.estado()
 
     # --- el hilo --------------------------------------------------------------------------------------------------
 
@@ -190,7 +195,7 @@ class Installer:
             self._wait_installed(proc)
         except InstallError as exc:
             self._set(fase="error", error=str(exc), mensaje=str(exc))
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             msg = f"No he podido descargar o abrir el instalador: {exc}"
             self._set(fase="error", error=msg, mensaje=msg)
 
@@ -220,7 +225,9 @@ class Installer:
                     out.write(chunk)
                     pct = min(99, int(done * 100 / total)) if total else 0
                     self._set(bytes=done, progreso=pct)
-        except (InstallError, OSError):
+            if done < total:  # el servidor cierra sin dar error: el instalador a medias se abría igual
+                raise InstallError("La descarga se ha cortado a mitad. Comprueba tu conexión y vuelve a probar.")
+        except (InstallError, OSError, http.client.HTTPException):
             part.unlink(missing_ok=True)
             raise
         finally:

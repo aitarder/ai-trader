@@ -34,6 +34,11 @@ export function num(value: number | null | undefined, digits = 2): string {
   return new Intl.NumberFormat(LOCALE, { maximumFractionDigits: digits, useGrouping: "always" }).format(value);
 }
 
+/** «1 operación», «12 operaciones». */
+export function count(n: number, one: string, many: string): string {
+  return `${num(n, 0)} ${n === 1 ? one : many}`;
+}
+
 export function pct(value: number | null | undefined, digits = 1, signed = false): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   const s = new Intl.NumberFormat(LOCALE, {
@@ -62,6 +67,11 @@ export function dateLong(iso: string | Date): string {
   return new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
 }
 
+/** Solo la hora: «15:30». */
+export function clock(iso: string | Date): string {
+  return new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+}
+
 /** "hace 40 s", "hace 3 min", "hace 2 h", "hace 5 días". */
 export function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
@@ -71,6 +81,11 @@ export function ago(iso: string, now = Date.now()): string {
   const h = Math.round(m / 60);
   if (h < 48) return `hace ${h} h`;
   return `hace ${Math.round(h / 24)} días`;
+}
+
+/** Estado de un programa que vigila la app («en_marcha», «necesita_persona»…), en palabras. */
+export function processState(state: string): string {
+  return state === "necesita_persona" ? "necesita que lo mires" : state.replace(/_/g, " ");
 }
 
 export const ASSET_CLASS: Record<string, string> = {

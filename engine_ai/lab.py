@@ -25,6 +25,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import DecisionRecord, Fill
+from core.files import append_lines, utf8_output
 from engine_ai.client import (
     BudgetedClient,
     ClaudeClient,
@@ -157,24 +158,18 @@ def review(
     except ValueError as exc:
         raise LabUnavailableError(f"respuesta de Claude no válida: {exc}") from exc
     proposals, rejected = check_proposals(data.get("propuestas"), current)
-    if proposals:
-        config.proposals_path.parent.mkdir(parents=True, exist_ok=True)
-        with config.proposals_path.open("a", encoding="utf-8") as fh:
-            for p in proposals:
-                fh.write(
-                    json.dumps(
-                        {
-                            "created_at": now.isoformat(),
-                            "model": reply.model,
-                            "strategy_id": p.strategy_id,
-                            "params": dict(p.params),
-                            "motivo": p.rationale,
-                            "status": "pendiente_validacion",
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
+    rows = [
+        {
+            "created_at": now.isoformat(),
+            "model": reply.model,
+            "strategy_id": p.strategy_id,
+            "params": dict(p.params),
+            "motivo": p.rationale,
+            "status": "pendiente_validacion",
+        }
+        for p in proposals
+    ]
+    append_lines(config.proposals_path, (json.dumps(row, ensure_ascii=False) for row in rows))
     return ReviewResult(str(data.get("resumen", "")), tuple(proposals), tuple(rejected))
 
 
@@ -209,10 +204,14 @@ def explain(client: ClaudeClient, config: LabConfig, record: DecisionRecord) -> 
         "Explica en 3-5 frases, para alguien que empieza, por qué el sistema tomó esta decisión y qué papel tuvo el "
         "control de riesgo. No inventes datos que no estén aquí.\n" + json.dumps(facts, ensure_ascii=False, indent=2)
     )
-    return client.complete(SYSTEM, prompt, max_tokens=2000).text.strip()
+    text = client.complete(SYSTEM, prompt, max_tokens=config.answer_tokens).text.strip()
+    if not text:
+        raise LabUnavailableError("Claude no ha devuelto texto")
+    return text
 
 
 def main(argv: Sequence[str] | None = None, *, client: ClaudeClient | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m engine_ai.lab", description="Laboratorio con Claude (S21)")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--revisar", action="store_true", help="revisar el diario y proponer variantes")

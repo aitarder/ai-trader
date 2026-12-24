@@ -27,7 +27,9 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import Direction, Instrument
+from core.files import utf8_output, write_text
 from engine.journal import MemoryJournal, read_journal
+from engine.narrator import count
 from engine.trade_ledger import TradeLedger
 from execution.order_style import parse_execution_note, summarize
 
@@ -107,7 +109,8 @@ def compare(
         return ["sin backtest de referencia"]
     warnings: list[str] = []
     if present.trades < min_trades:
-        warnings.append(f"solo {present.trades} operaciones cerradas: aún no se puede comparar")
+        closed = count(present.trades, "operación cerrada", "operaciones cerradas")
+        warnings.append(f"solo {closed}: aún no se puede comparar")
         return warnings
     if present.avg_r is not None and backtest.avg_r is not None and present.avg_r < backtest.avg_r - r_gap:
         warnings.append(
@@ -164,6 +167,7 @@ def weekly_report(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Informe semanal: presente frente a backtest (S32)")
     parser.add_argument("--fuente", action="append", default=[], help="nombre=ruta/del/journal.jsonl")
     parser.add_argument("--backtest", type=Path, help="journal.jsonl de un backtest de referencia")
@@ -182,8 +186,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     text, data = weekly_report(sources, read_journal(args.backtest) if args.backtest else None, end)
     args.salida.mkdir(parents=True, exist_ok=True)
     stem = args.salida / f"semanal-{end.date()}"
-    stem.with_suffix(".md").write_text(text, encoding="utf-8")
-    stem.with_suffix(".json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text(stem.with_suffix(".md"), text)
+    write_text(stem.with_suffix(".json"), json.dumps(data, indent=2, ensure_ascii=False))
     print(text)
     return 0
 

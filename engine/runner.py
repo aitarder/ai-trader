@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from core.bars import usual_spacing
 from core.config import load_config
 from core.contracts import (
     AssetClass,
@@ -81,6 +82,7 @@ from engine.partial_exits import (
 )
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
+from execution.ibkr_client import BrokerConnectionError, BrokerError
 from portfolio.trade_plan import PartialExitConfig, TradePlan
 from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
@@ -112,9 +114,13 @@ class ReportsPendingOrders(Protocol):
 @runtime_checkable
 class AcknowledgesFills(Protocol):
     """Extra opcional del broker (``IbkrBroker`` lo cumple): el motor confirma que ya apuntó y guardó el último lote
-    de ``fills``. Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del diario)."""
+    de ``fills`` (por su número). Sin confirmar, el broker lo vuelve a entregar tras un reinicio (no se pierde del
+    diario)."""
 
-    def ack_fills(self) -> None: ...
+    @property
+    def fills_batch(self) -> int: ...
+
+    def ack_fills(self, batch: int | None = None) -> None: ...
 
 
 class EntryCalendar(Protocol):
@@ -326,7 +332,7 @@ class Engine:
         self._warned_no_stop: set[Instrument] = set()
         self._warned_no_partial: set[Instrument] = set()
         self._warned_stale: set[Instrument] = set()
-        self._restarted = True  # el primer lote de fills tras arrancar puede repetir uno ya apuntado
+        self._restarted = True  # el broker puede estar esperando la confirmación de un lote ya apuntado
 
         saved = load_state(self.config.state_path) if self.config.state_path else None
         if saved is None:
@@ -496,6 +502,7 @@ class Engine:
         if kill_active:
             self._drop_pending_entries(now)
         state = self.broker.state(now)
+        self._record_broker_notes(now)
         invalid = _non_finite_fields(state)
         if invalid:
             return self._halt_invalid_state(state, fills, invalid, now)
@@ -515,7 +522,7 @@ class Engine:
         alive = self._broker_pending()
         self._warn_stale_pending(now)
         self._reconcile_pending(now, positions, alive)
-        self._drop_closed_stops(positions)
+        self._drop_closed_stops(positions, alive)
         events = self._collect_events(now)
 
         projected = self._project(state, self._state.pending)
@@ -540,7 +547,10 @@ class Engine:
             self._apply_kill_switch(now)
 
         self._state.last_now = now
-        self._state.known_positions = {p.instrument: (p.quantity, p.avg_price) for p in positions.values()}
+        # Un activo ya cerrado en el broker cuyo ``Fill`` aún no ha llegado conserva lo que se sabía de él: hace falta
+        # su precio medio para saber si el stop que lo cerró perdió dinero.
+        known = {i: k for i, k in self._state.known_positions.items() if i in alive}
+        self._state.known_positions = known | {i: (p.quantity, p.avg_price) for i, p in positions.items()}
         self._save()
         return StepResult(now=now, state=state, fills=fills, decisions=tuple(decisions))
 
@@ -599,88 +609,90 @@ class Engine:
         return frozenset()
 
     def _collect_fills(self, now: datetime) -> list[Fill]:
-        delivered = self.broker.fills(now)
-        for fill in delivered:
+        if self._restarted:
+            # Tras un reinicio el broker repite el lote que no llegó a confirmarse, salvo que sea el último que quedó en
+            # el estado guardado (apuntado en el diario y aplicado): ese se confirma ahora.
+            if isinstance(self.broker, AcknowledgesFills) and self._state.last_batch is not None:
+                self.broker.ack_fills(self._state.last_batch)
+            self._restarted = False
+        fills = list(self.broker.fills(now))
+        for fill in fills:
             if fill.filled_at > now:
                 raise LookAheadError(f"el broker devolvió una ejecución futura ({fill.filled_at.isoformat()})")
-        fills = list(delivered)
-        if self._restarted:
-            # Tras un reinicio el broker repite el lote que no llegó a confirmarse; lo que ya está en el estado
-            # guardado (apuntado en el diario y aplicado) no se vuelve a contar.
-            already = list(self._state.last_fills)
-            fills = []
-            for fill in delivered:
-                if fill in already:
-                    already.remove(fill)
-                else:
-                    fills.append(fill)
-            self._restarted = False
         alive = self._broker_pending() if fills else frozenset()
+        # IBKR reparte una misma orden en varias ejecuciones: la pendiente no se suelta hasta haber visto todo el lote.
+        ended: set[Instrument] = set()
+        late: dict[Instrument, PendingOrder] = {}  # entradas ya soltadas que se ejecutan ahora
+        broker_stops: dict[Instrument, list[Fill]] = {}  # ejecuciones del stop que vive en el broker (decisión #29)
         for fill in fills:
+            instrument = fill.instrument
             self.journal.record_fill(fill, self.mode)
-            pending = self._state.pending.get(fill.instrument)
-            self._ledger_fill(fill, self._stop_hint(fill.instrument, pending))
-            if pending is not None and fill.instrument in alive:
-                # Ejecución parcial: el broker aún tiene la orden viva (o un Fill suyo por entregar). La pendiente
-                # sigue (el resto no debe consumir otra orden) y una entrada guarda ya su stop.
-                if pending.direction is not Direction.FLAT:
-                    self._state.stops[fill.instrument] = StopInfo(
-                        pending.direction, pending.stop_distance, pending.stop_kind
-                    )
+            pending = self._state.pending.get(instrument)
+            self._ledger_fill(fill, self._stop_hint(instrument, pending))
+            if pending is not None and pending.takes(fill.quantity):
+                pending = replace(pending, filled=pending.filled + abs(fill.quantity))
+                self._state.pending[instrument] = pending
+                if instrument not in alive:
+                    ended.add(instrument)
+                self._apply_order_fill(instrument, pending, done=instrument not in alive)
                 continue
-            self._state.pending.pop(fill.instrument, None)
-            if pending is None:
-                held_stop = self._state.stops.get(fill.instrument)
-                if held_stop is not None and (fill.quantity > 0) != (held_stop.direction is Direction.LONG):
-                    # El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor.
-                    del self._state.stops[fill.instrument]
-                    self._state.partials.pop(fill.instrument, None)
-                    known = self._state.known_positions.get(fill.instrument)
-                    if known is None or _is_loss(held_stop.direction, known[1], fill.price):
-                        self._state.stopped_out[fill.instrument] = (now, held_stop.direction)
+            held_stop = self._state.stops.get(instrument)
+            if held_stop is not None and (fill.quantity > 0) != (held_stop.direction is Direction.LONG):
+                broker_stops.setdefault(instrument, []).append(fill)
+                continue
+            released = late.get(instrument) or self._state.released.pop(instrument, None)
+            if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
+                self._apply_order_fill(instrument, released, done=True)
+                if instrument not in late:
+                    late[instrument] = released
                     self.journal.record_note(
-                        Note(
-                            now,
-                            f"stop {held_stop.kind.value} ejecutado en el broker: {fill.quantity:+g} a {fill.price:g}",
-                            fill.instrument,
-                        ),
+                        Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", instrument),
                         self.mode,
                     )
-                    continue
-                released = self._state.released.pop(fill.instrument, None)
-                if released is not None and (fill.quantity > 0) == (released.direction is Direction.LONG):
-                    self._state.stops[fill.instrument] = StopInfo(
-                        released.direction, released.stop_distance, released.stop_kind
-                    )
-                    self._remember_partials(fill.instrument, released)
-                    self.journal.record_note(
-                        Note(now, "ejecución tardía de una entrada ya soltada: se le pone su stop", fill.instrument),
-                        self.mode,
-                    )
-                    continue
-                self.journal.record_note(
-                    Note(now, "ejecución sin orden pendiente de este motor (¿orden manual?)", fill.instrument),
-                    self.mode,
-                )
                 continue
-            if pending.direction is Direction.FLAT:
-                if not pending.partial:  # S38: tras una salida parcial el resto sigue con su stop
-                    self._state.stops.pop(fill.instrument, None)
-                    self._state.partials.pop(fill.instrument, None)
-            else:
-                self._state.stops[fill.instrument] = StopInfo(
-                    pending.direction, pending.stop_distance, pending.stop_kind
-                )
-                self._remember_partials(fill.instrument, pending)
+            self.journal.record_note(
+                Note(now, "ejecución sin orden pendiente de este motor (¿orden manual?)", instrument), self.mode
+            )
+        for instrument, hits in broker_stops.items():
+            self._record_broker_stop(instrument, hits, now)
+        for instrument in ended:
+            self._state.pending.pop(instrument, None)
         self._record_execution_style(now)
-        if delivered:
+        if fills:
             # Las ejecuciones ya no se repiten: que un fallo posterior no las pierda al reiniciar. Después se
-            # confirman al broker (si cae entre medias, las repite y ``last_fills`` evita apuntarlas dos veces).
-            self._state.last_fills = list(delivered)
+            # confirman al broker (si cae entre medias, se le confirman al volver: ``last_batch``).
+            if isinstance(self.broker, AcknowledgesFills):
+                self._state.last_batch = self.broker.fills_batch
             self._save()
             if isinstance(self.broker, AcknowledgesFills):
-                self.broker.ack_fills()
+                self.broker.ack_fills(self._state.last_batch)
         return fills
+
+    def _apply_order_fill(self, instrument: Instrument, order: PendingOrder, *, done: bool) -> None:
+        """Stop y salidas parciales tras una ejecución de una entrada. ``done=False``: ejecución parcial, el broker aún
+        tiene la orden viva (o un ``Fill`` suyo por entregar), pero guarda ya su stop. Con un cierre no hay nada que
+        hacer aquí: el stop se olvida cuando ya no hay posición (``_drop_closed_stops``), no antes, porque un cierre
+        puede quedarse a medias (el resto sigue abierto y necesita su stop)."""
+        if order.direction is Direction.FLAT:
+            return
+        self._state.stops[instrument] = StopInfo(order.direction, order.stop_distance, order.stop_kind)
+        if done:
+            self._remember_partials(instrument, order)
+
+    def _record_broker_stop(self, instrument: Instrument, hits: Sequence[Fill], now: datetime) -> None:
+        """El stop que vive en el broker (decisión #29) saltó antes que el respaldo del motor: lo apunta y, si cerró
+        con pérdida, empieza la pausa. El stop del motor no se borra aquí: si IBKR solo ha ejecutado una parte, lo que
+        queda sigue con su respaldo (``_drop_closed_stops`` lo quita cuando ya no hay posición)."""
+        stop = self._state.stops[instrument]
+        quantity = sum(f.quantity for f in hits)
+        price = sum(f.quantity * f.price for f in hits) / quantity
+        known = self._state.known_positions.get(instrument)
+        if known is None or _is_loss(stop.direction, known[1], price):
+            self._state.stopped_out[instrument] = (now, stop.direction)
+        self.journal.record_note(
+            Note(now, f"stop {stop.kind.value} ejecutado en el broker: {quantity:+g} a {price:g}", instrument),
+            self.mode,
+        )
 
     def _stop_hint(self, instrument: Instrument, pending: PendingOrder | None) -> float | None:
         """Distancia del stop con la que se abrió la operación (para medir el riesgo asumido en el libro)."""
@@ -798,6 +810,7 @@ class Engine:
                         quantity=order.quantity * ratio,
                         price=order.price / ratio,
                         base_quantity=None if order.base_quantity is None else order.base_quantity * ratio,
+                        filled=order.filled * ratio,
                     )
             problem = self._split_mismatch(held.get(instrument), self._state.known_positions.get(instrument), ratio)
             if problem is None:
@@ -843,9 +856,10 @@ class Engine:
     ) -> None:
         """Suelta las órdenes que el broker ya no tiene vivas y de las que no llegó ``Fill``.
 
-        - Entrada y ya hay posición en ese sentido (ejecutada, o en parte, con el ``Fill`` aún por llegar): se
-          guarda su stop.
+        - Entrada y la posición ha crecido en ese sentido desde que se envió (ejecutada, o en parte, con el ``Fill``
+          aún por llegar): se guarda su stop.
         - FLAT y ya no hay posición: cerrada.
+        - Salida parcial de la que no se ejecutó nada: el nivel vuelve a estar por hacer y se reintenta.
         - Si no: cancelada o rechazada; se anota y el activo vuelve a decidirse con la siguiente vela.
         """
         if not isinstance(self.broker, ReportsPendingOrders) or not self._state.pending:
@@ -855,22 +869,29 @@ class Engine:
                 continue
             del self._state.pending[instrument]
             position = positions.get(instrument)
+            held = position.quantity if position is not None else 0.0
+            base = pending.base_quantity
             if pending.direction is Direction.FLAT:
                 if position is None:
                     self._state.stops.pop(instrument, None)
                     self._state.partials.pop(instrument, None)
                     continue
                 if pending.partial:
-                    message = "salida parcial cancelada o rechazada por el broker: la posición sigue entera"
+                    if pending.filled >= pending.quantity - 1e-9:
+                        continue  # hecha: seguía apuntada porque el broker tenía otra ejecución por entregar
+                    if pending.filled > 0 or (base is not None and abs(held) < abs(base) - 1e-9):
+                        message = "salida parcial ejecutada solo en parte y cancelada por el broker: el resto sigue"
+                    else:
+                        message = "salida parcial cancelada o rechazada por el broker: la posición sigue entera"
+                        self._redo_partial(instrument)
                     self.journal.record_note(Note(now, message, instrument), self.mode)
                     continue
                 message = "cierre (FLAT) cancelado o rechazado por el broker: la posición sigue abierta"
             else:
-                same_side = position is not None and (position.quantity > 0) == (pending.direction is Direction.LONG)
-                if same_side:
-                    self._state.stops[instrument] = StopInfo(
-                        pending.direction, pending.stop_distance, pending.stop_kind
-                    )
+                sign = 1.0 if pending.direction is Direction.LONG else -1.0
+                if pending.filled > 0 or (held - (base or 0.0)) * sign > 1e-9:
+                    if held * sign > 0:  # si no, ya la cerró su stop
+                        self._apply_order_fill(instrument, pending, done=True)
                     continue
                 message = f"entrada {pending.direction.value} cancelada o rechazada por el broker sin ejecutarse"
                 self._state.released[instrument] = pending
@@ -882,6 +903,15 @@ class Engine:
                         release(instrument, now)
                         message += "; se devuelve su hueco del presupuesto diario"
             self.journal.record_note(Note(now, message, instrument), self.mode)
+
+    def _redo_partial(self, instrument: Instrument) -> None:
+        """S38: la salida parcial no se ejecutó, así que su nivel vuelve a estar por hacer (se da por hecho al enviarla)
+        y se reintenta en la siguiente vela que siga más allá del nivel."""
+        raw = self._state.partials.get(instrument)
+        if raw is not None:
+            state = PartialState.from_dict(raw)
+            if state.done > 0:
+                self._state.partials[instrument] = replace(state, done=state.done - 1).to_dict()
 
     def _drop_pending_entries(self, now: datetime) -> None:
         """Con el kill-switch activo el broker anula las entradas pendientes (los FLAT siguen): el motor igual."""
@@ -911,10 +941,16 @@ class Engine:
                 )
         self._warned_stale &= set(self._state.pending)
 
-    def _drop_closed_stops(self, positions: Mapping[Instrument, Position]) -> None:
-        for instrument in list(self._state.stops):
-            if instrument not in positions and instrument not in self._state.pending:
-                del self._state.stops[instrument]
+    def _drop_closed_stops(self, positions: Mapping[Instrument, Position], alive: frozenset[Instrument]) -> None:
+        """Olvida el stop y las salidas parciales de lo que ya no está abierto.
+
+        Si el broker aún tiene algo por entregar del activo (``alive``) se conservan: un stop que salta mientras corre
+        el paso deja la posición a 0, pero su ``Fill`` llega en el paso siguiente y sin el stop no se reconocería (se
+        apuntaba «¿orden manual?» y no empezaba la pausa)."""
+        for book in (self._state.stops, self._state.partials):
+            for instrument in list(book):
+                if instrument not in positions and instrument not in self._state.pending and instrument not in alive:
+                    del book[instrument]
 
     def _collect_events(self, now: datetime) -> list[MarketEvent]:
         events: list[MarketEvent] = []
@@ -1140,8 +1176,23 @@ class Engine:
             # pendientes (``ReportsPendingOrders``), ``_reconcile_pending`` la suelta en el paso siguiente; si no
             # informa, queda pendiente y se avisa cuando pase ``pending_order_timeout``.
             self._save()
-            self.broker.submit(verdict, now)
+            self._submit(self.broker.submit, verdict, now)
         return record
+
+    def _submit(self, send: Callable[[RiskVerdict, datetime], None], verdict: RiskVerdict, now: datetime) -> None:
+        """Envía una orden al broker. Si rechaza ESA orden (un símbolo que no reconoce, un tick inválido...) se anota
+        y el paso sigue con los demás activos; ``_reconcile_pending`` la suelta en el paso siguiente.
+
+        Antes el paso se cortaba ahí y la vela volvía a contar como nueva, así que todos los pasos morían en el mismo
+        activo y los que van detrás se quedaban sin decisiones ni stops. Sin conexión sí se corta: afecta a todos y el
+        paso se reintenta entero."""
+        try:
+            send(verdict, now)
+        except BrokerConnectionError:
+            raise
+        except BrokerError as exc:
+            note = Note(now, f"orden no enviada, el broker no la acepta: {exc}", verdict.proposal.instrument)
+            self.journal.record_note(note, self.mode)
 
     def decide_extra(
         self,
@@ -1223,7 +1274,8 @@ class Engine:
                 if now >= opens:
                     return f"la siguiente sesión abrió el {opens.isoformat()}"
                 return None
-        if len(bars) >= 2 and now - last.timestamp >= last.timestamp - bars[-2].timestamp:
+        spacing = usual_spacing(bars)
+        if spacing > timedelta(0) and now - last.timestamp >= spacing:
             return "ya ha pasado otro periodo entero desde su cierre"
         return None
 
@@ -1234,6 +1286,13 @@ class Engine:
             return
         for item in take():
             self.journal.record_note(Note(now, f"ejecución: {item.to_note()}", item.instrument), self.mode)
+
+    def _record_broker_notes(self, now: datetime) -> None:
+        """Lo que cuenta el broker: que el precio de una ejecución es estimado, o que está detenido y por qué."""
+        take = getattr(self.broker, "take_notes", None)
+        if callable(take):
+            for instrument, text in take():
+                self.journal.record_note(Note(now, text, instrument), self.mode)
 
     def _plan_partials(self, instrument: Instrument, direction: Direction, quantity: float) -> dict[str, Any] | None:
         """S38: niveles de salida parcial del plan del director para una entrada (``None`` si no hay o es un FLAT)."""
@@ -1356,34 +1415,35 @@ class Engine:
             base_quantity=position.quantity,
             partial=True,
         )
-        self._save()
-        self.broker.submit_partial(verdict, now)
+        # El stop del resto se fija ANTES de enviar la parcial: el broker real lo repone (más pequeño) en esa llamada.
+        notes: list[str] = []
         if state.done == 0 and state.breakeven and self.broker.move_stop_to_breakeven(instrument):
             held_stop = self._state.stops.get(instrument)
             if held_stop is not None:  # el respaldo (y el nivel que enseña la app) lleva el mismo suelo que el broker
                 self._state.stops[instrument] = replace(held_stop, breakeven=True)
-            self.journal.record_note(
-                Note(now, "stop subido a la entrada tras la primera salida parcial", instrument), self.mode
-            )
-        if state.done == 0 and state.trail:
-            self._trail_after_partial(instrument, now, close, position.avg_price)
+            notes.append("stop subido a la entrada tras la primera salida parcial")
+        if state.done == 0 and state.trail and self._trail_after_partial(instrument, close, position.avg_price):
+            notes.append("tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)")
+        self._save()
+        self._submit(self.broker.submit_partial, verdict, now)
+        for note in notes:
+            self.journal.record_note(Note(now, note, instrument), self.mode)
         return record
 
-    def _trail_after_partial(self, instrument: Instrument, now: datetime, close: float, avg_price: float) -> None:
+    def _trail_after_partial(self, instrument: Instrument, close: float, avg_price: float) -> bool:
         """Decisión #50: tras la primera salida parcial, el stop del resto sigue al precio (suelo en la entrada). El
-        respaldo del motor pasa también a trailing desde este cierre."""
+        respaldo del motor pasa también a trailing desde este cierre. ``False`` si el broker no tiene stop que mover."""
         if not isinstance(self.broker, SupportsTrailAfterPartial) or not self.broker.trail_stop(instrument):
-            return
+            return False
+        ratio = close / avg_price if avg_price > 0 else None
+        if ratio is not None and isinstance(self.broker, SupportsTrailingBest):
+            self.broker.note_trailing_best(instrument, ratio)  # el stop de IBKR arranca donde el respaldo
         stop = self._state.stops.get(instrument)
         if stop is not None and stop.kind is not StopKind.TRAILING:
-            ratio = close / avg_price if avg_price > 0 else None
             stop = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
         if stop is not None:
             self._state.stops[instrument] = replace(stop, breakeven=True)
-        self.journal.record_note(
-            Note(now, "tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)", instrument),
-            self.mode,
-        )
+        return True
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float

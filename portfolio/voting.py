@@ -3,7 +3,8 @@
 1. Voto de cada estrategia = signo × strength × confidence (LONG +1, SHORT −1, FLAT 0). FLAT vota 0 pero CUENTA en
    el denominador: 6 de 10 a favor no es lo mismo que 1 de 1.
 2. Las estrategias de un mismo grupo correlacionado se promedian, y el grupo pesa ``n / (1 + (n − 1)·rho)``:
-   con rho = 1 el grupo vale 1 voto; con rho = 0, n votos independientes. Una estrategia sin grupo pesa 1.
+   con rho = 1 el grupo vale 1 voto; con rho = 0, n votos independientes. Una estrategia sin grupo pesa 1. Otra
+   versión de una estrategia del grupo (``trend_v2`` si está ``trend_v1``) entra en él aunque la config no la nombre.
 3. Puntuación = Σ peso·voto / Σ peso, en [−1, 1]. Probabilidad de votación = 0,5 + 0,5·|puntuación|.
 
 Director v2 (S9), ambos opcionales:
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 
 from core.contracts import Direction, Signal
 from portfolio.params import CorrelationGroup
+from portfolio.stops import family
 
 _SIGN = {Direction.LONG: 1.0, Direction.SHORT: -1.0, Direction.FLAT: 0.0}
 
@@ -87,8 +89,14 @@ def tally(
     mult = multipliers or {}
     assigned: set[str] = set()
     results: list[GroupVote] = []
+    named = {sid for group in groups for sid in group.strategies}
     for group in groups:
-        members = sorted(sid for sid in by_id if sid in group.strategies)
+        # Si la validación aprueba trend_v2, vota junto a trend_v1 sin que nadie toque la config: por separado, la misma
+        # idea contaba como dos votos independientes.
+        families = {family(sid) for sid in group.strategies}
+        members = sorted(
+            sid for sid in by_id if sid in group.strategies or (sid not in named | assigned and family(sid) in families)
+        )
         if not members:
             continue
         assigned.update(members)

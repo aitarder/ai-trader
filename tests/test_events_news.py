@@ -24,6 +24,7 @@ from events.news import (
     prompt_version,
     record_news,
 )
+from events.news.store import StoredNews
 
 T0 = datetime(2026, 8, 3, 14, 0, tzinfo=UTC)
 AAPL = Instrument("AAPL", AssetClass.STOCK, exchange="NASDAQ")
@@ -166,6 +167,61 @@ def test_prompt_is_anonymized_and_version_changes_with_it() -> None:
     HaikuClassifier(llm2, anonymize=False).classify(item(), classified_at=T0)
     assert "AAPL" in str(llm2.calls[0]["user"])
     assert prompt_version(anonymize=True) != prompt_version(anonymize=False) != prompt_version("otro prompt")
+
+
+def test_the_codename_claude_answers_with_is_undone() -> None:
+    """Claude solo ve EMPRESA_A y contesta EMPRESA_A: sin traducirlo, ninguna noticia de empresa era de nadie."""
+    many = tuple(f"S{i}" for i in range(27))
+    store = NewsStore()
+    store.add(item(), T0)
+    store.add(item("2", headline="S0 compra S26", symbols=many), T0)
+    llm = FakeLLM([answer(tickers=["EMPRESA_A"]), answer(tickers=["EMPRESA_27", "EMPRESA_A", "EMPRESA_A", "MSFT"])])
+    assert classify_pending(store, HaikuClassifier(llm), clock=lambda: T0) == 2
+    assert "EMPRESA_A compra EMPRESA_27" in str(llm.calls[1]["user"])
+    tickers = [n.classification.tickers for n in store.classified() if n.classification is not None]
+    assert tickers == [("AAPL",), ("S26", "S0", "MSFT")]
+    (event, *_) = NewsEventSource(store, INSTRUMENTS).events(as_of=T0)
+    assert event.instruments == (AAPL,)
+
+
+def test_live_pass_only_takes_recent_news_newest_first() -> None:
+    """Con semanas de titulares grabados en sombra, encender las noticias no puede clasificarlos todos de golpe."""
+    store = NewsStore()
+    for days in range(1, 30):
+        store.add(item(f"vieja{days}", T0 - timedelta(days=days)), T0 - timedelta(days=days))
+    for minutes in (50, 10, 30):
+        store.add(item(f"hace{minutes}", T0 - timedelta(minutes=minutes)), T0)
+    assert len(store.unclassified()) == 32 and store.unclassified()[0].news_id == "vieja29"
+    since = T0 - timedelta(hours=2)
+    assert [n.news_id for n in store.unclassified(since=since)] == ["hace10", "hace30", "hace50"]
+    llm = FakeLLM([answer()] * 32)
+    assert classify_pending(store, HaikuClassifier(llm), clock=lambda: T0, since=since, limit=2) == 2
+    assert classify_pending(store, HaikuClassifier(llm), clock=lambda: T0, since=since, limit=2) == 1
+    assert len(llm.calls) == 3
+
+
+def test_events_only_read_what_can_still_matter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """El almacén no para de crecer y se consulta en cada vuelta: solo se leen las filas de la ventana."""
+    store = NewsStore()
+    llm = FakeLLM([answer()] * 40)
+    for days in range(40):
+        when = T0 - timedelta(days=days)
+        store.add(item(str(days), when), None if days == 1 else when)  # la 1 es histórica: sin hora de llegada
+        classify_pending(store, HaikuClassifier(llm), clock=lambda when=when: when)  # type: ignore[misc]
+    source = NewsEventSource(store, INSTRUMENTS, max_age=timedelta(hours=72))
+    read: list[int] = []
+    everything = store.classified
+
+    def spy(*, since: datetime | None = None) -> list[StoredNews]:
+        rows = everything(since=since)
+        read.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(store, "classified", spy)
+    ids = [e.event_id for e in source.events(as_of=T0)]
+    assert ids == ["noticia:fake:3", "noticia:fake:2", "noticia:fake:1", "noticia:fake:0"]
+    assert read == [4], "de 40 noticias guardadas, solo las de los últimos 3 días"
+    assert len(everything()) == 40
 
 
 def test_never_reclassifies() -> None:

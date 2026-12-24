@@ -140,6 +140,18 @@ def test_group_averages_its_members_and_only_counts_who_voted() -> None:
     assert only_trend.groups[0].weight == 1.0 and only_trend.score == pytest.approx(0.5)
 
 
+def test_two_versions_of_a_strategy_are_not_two_independent_votes() -> None:
+    """Si la validación aprueba ``trend_v2`` vota sola, sin tocar la config: contaba como otra idea distinta."""
+    groups = (CorrelationGroup(frozenset({"trend_v1", "momentum_v1"}), 1.0),)
+    signals = [sig("trend_v1", AAA, L, 1.0, 1.0), sig("trend_v2", AAA, L, 1.0, 1.0), sig("x_v1", AAA, S, 1.0, 1.0)]
+    votes = tally(signals, groups)
+    assert votes.score == pytest.approx(0.0)  # una idea a favor y una en contra
+    assert votes.groups[0].strategies == ("trend_v1", "trend_v2")
+    # Si la config la nombra en otro grupo, manda la config.
+    named = (*groups, CorrelationGroup(frozenset({"trend_v2", "y_v1"}), 1.0))
+    assert [g.strategies for g in tally(signals, named).groups] == [("trend_v1",), ("trend_v2",), ("x_v1",)]
+
+
 def test_tally_edge_cases() -> None:
     empty = tally([], NO_GROUPS)
     assert (empty.score, empty.probability, empty.direction) == (0.0, 0.5, F)

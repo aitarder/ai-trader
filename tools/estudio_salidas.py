@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import Instrument
+from core.files import utf8_output
 from core.interfaces import BarReader
 from data.config import load_data_config
 from data.corporate_actions import MemoryCorporateActions, load_actions_csv
@@ -178,6 +179,7 @@ def run_study(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m tools.estudio_salidas", description=__doc__.splitlines()[0])
     parser.add_argument("--store", type=Path, default=None, help="almacén Parquet (por defecto, config/data)")
     parser.add_argument("--desde", required=True, type=_parse_day)

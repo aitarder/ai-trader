@@ -5,9 +5,11 @@ gratis velas de 1 minuto casi al momento para las acciones de EE. UU.: aquí se 
 UNA llamada (``yfinance.download``) y se toma el último cierre y la suma del volumen del día. Cumple el mismo
 ``QuoteFeed`` que ``IbkrQuoteFeed``, así que ``LiveAnalysis`` no cambia.
 
-- Como mucho una descarga cada ``min_interval_s`` (60 s por defecto): entre medias devuelve lo último que tiene, con
-  su hora real (``at``), para no inventar movimiento.
-- Un fallo nunca lanza: el activo se queda sin precio ese ciclo y el motor sigue con sus velas.
+- Como mucho una descarga cada ``min_interval_s`` (60 s por defecto): entre medias devuelve lo último que tiene.
+- ``at`` es la hora real del precio (el final de su vela), no la de la descarga: a veces Yahoo contesta con las velas
+  paradas en un minuto, y hasta la primera vela del día da la sesión ANTERIOR entera. ``LiveAnalysis`` no usa lo viejo.
+- Un fallo nunca lanza: el activo se queda sin precio ese ciclo y el motor sigue con sus velas. Si Yahoo no contesta
+  (``download_table``), no se le vuelve a preguntar en ``HUNG_PAUSE_S``: cada intento detiene el bucle del motor.
 - ``fetcher`` se puede cambiar en los tests (sin red).
 """
 
@@ -17,33 +19,24 @@ import logging
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
 from core.contracts import AssetClass, Instrument
+from data.models import DataSourceUnavailableError
+from data.sources.yahoo import download_table
 from execution.live_quotes import LiveQuote
 
 log = logging.getLogger(__name__)
 
-# símbolo → (último precio, volumen del día); los que no vengan se quedan sin precio.
-Fetcher = Callable[[Sequence[str]], Mapping[str, tuple[float, float]]]
+# símbolos → símbolo → (último precio, volumen de su día, final de su vela); los que no vengan se quedan sin precio.
+Fetcher = Callable[[Sequence[str]], Mapping[str, tuple[float, float, datetime]]]
+HUNG_PAUSE_S = 600.0
 
 
-def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float]]:
-    """Última vela de 1 min de hoy y volumen del día de cada símbolo, en una sola descarga de ``yfinance``."""
-    import yfinance
-
-    frame: Any = yfinance.download(
-        list(symbols),
-        period="1d",
-        interval="1m",
-        group_by="ticker",
-        auto_adjust=False,
-        prepost=False,
-        threads=True,
-        progress=False,
-    )
-    out: dict[str, tuple[float, float]] = {}
+def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float, datetime]]:
+    """Última vela de 1 min y volumen de su día de cada símbolo, en una sola descarga de ``yfinance``."""
+    frame = download_table(symbols, period="1d", interval="1m", prepost=False)
+    out: dict[str, tuple[float, float, datetime]] = {}
     if frame is None or getattr(frame, "empty", True):
         return out
     for symbol in symbols:
@@ -57,8 +50,8 @@ def yahoo_last_minute(symbols: Sequence[str]) -> dict[str, tuple[float, float]]:
             closes = part["Close"].dropna()
             if closes.empty:
                 continue
-            volume = float(part["Volume"].fillna(0).sum())
-            out[symbol] = (float(closes.iloc[-1]), volume)
+            until = datetime.fromtimestamp(closes.index[-1].timestamp(), UTC) + timedelta(minutes=1)
+            out[symbol] = (float(closes.iloc[-1]), float(part["Volume"].fillna(0).sum()), until)
         except (KeyError, IndexError, ValueError, TypeError):
             continue
     return out
@@ -94,6 +87,10 @@ class YahooQuoteFeed:
             return {}
         try:
             rows = self._fetch([i.symbol for i in self.instruments])
+        except DataSourceUnavailableError as exc:
+            log.warning("precios en directo de Yahoo en pausa %d min: %s", HUNG_PAUSE_S // 60, exc)
+            self._last_fetch = clock + HUNG_PAUSE_S
+            return dict(self._cache)
         except Exception as exc:  # sin red o Yahoo caído: se sigue con lo último y se reintenta al siguiente minuto
             log.debug("Yahoo no dio precios: %s", exc)
             return dict(self._cache)
@@ -101,11 +98,11 @@ class YahooQuoteFeed:
             row = rows.get(instrument.symbol)
             if row is None:
                 continue
-            price, volume = row
+            price, volume, until = row
             if not (math.isfinite(price) and price > 0):
                 continue
             volume = volume if math.isfinite(volume) and volume >= 0 else 0.0
-            self._cache[instrument] = LiveQuote(instrument, price, volume, now, "yahoo")
+            self._cache[instrument] = LiveQuote(instrument, price, volume, min(until, now), "yahoo")
         return dict(self._cache)
 
     def close(self) -> None:

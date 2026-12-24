@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import read_text, write_text
 from execution.settings import REAL_MONEY_PORTS
 
 EXIT_CONFIG = 2  # configuración: hace falta una persona
@@ -162,9 +163,26 @@ class SupervisorSpec:
     # un hueco de la ventana de 24 h (o a que una persona pulse Arrancar) y vuelve a intentarlo.
     stuck_backoff: tuple[float, ...] = ()
     stuck_counts: Callable[[], bool] = lambda: True
+    # ``serving`` ya dice que sí antes de lanzar nada: hay otro abierto que no es hijo nuestro (IB Gateway sigue vivo al
+    # actualizar la app). No se lanza un segundo, pero se vigila: si deja de dar servicio ``stuck_after`` segundos
+    # seguidos, se lanza el nuestro. Antes nadie lo vigilaba y, si se cerraba, el motor se quedaba esperando.
+    adopt_running: bool = False
 
 
 STUCK_WINDOW_SECONDS = 86_400.0  # ventana del tope de relanzamientos por estar sin servicio
+STEADY_SECONDS = 1_800.0  # en marcha este rato = arrancó bien: la siguiente caída no cuenta como «seguida»
+
+
+@dataclass(slots=True)
+class _Run:
+    """Una vigilancia, de ``start`` a ``stop``: su aviso de parar y el proceso que ha lanzado ella.
+
+    Cada arranque tiene la suya: ``stop`` no espera para siempre al hilo, y si el anterior seguía ocupado al volver a
+    arrancar, con un aviso compartido volvía a la vida y lanzaba un segundo motor.
+    """
+
+    stop: threading.Event = field(default_factory=threading.Event)
+    proc: Any = None
 
 
 class Supervisor:
@@ -187,21 +205,27 @@ class Supervisor:
         self._stuck_gave_up = False
         self._stuck_streak = 0  # relanzamientos seguidos por estar sin servicio (vuelve a 0 al dar servicio)
         self._lock = threading.RLock()
-        self._stop = threading.Event()
+        self._run = _Run()
         self._wake = threading.Event()  # una persona pulsa Arrancar mientras espera tras agotar el tope
         self._thread: threading.Thread | None = None
-        self._proc: Any = None
         self._state = STOPPED
         self._detail = "Parado."
         self._since = _now()
         self._launches = 0
+        self._streak = 0  # caídas seguidas sin haber aguantado STEADY_SECONDS en marcha
         self._last_code: int | None = None
 
     # --- estado ---------------------------------------------------------------------------------------------------
 
-    def _set(self, state: str, detail: str) -> None:
+    def _set(self, state: str, detail: str, run: _Run | None = None) -> None:
         with self._lock:
-            self._state, self._detail, self._since = state, detail, _now()
+            if run is not None and run.stop.is_set():
+                return  # el hilo de una vigilancia ya parada: lo que se enseña es «Parado» (o la siguiente)
+            # ``desde`` = desde cuándo está así. Al esperar a IBKR se pasa por aquí cada 10 s: si se renovara cada vez,
+            # el aviso al móvil de «lleva 10 min sin poder arrancar» no saldría nunca.
+            if state != self._state:
+                self._since = _now()
+            self._state, self._detail = state, detail
 
     def _note(self, text: str) -> None:
         """Una línea en el log del proceso (el mismo archivo donde escribe el hijo)."""
@@ -220,14 +244,14 @@ class Supervisor:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
-            proc = self._proc
-            pid = getattr(proc, "pid", None) if proc is not None and proc.poll() is None else None
+            pid = getattr(self._alive_child(self._run), "pid", None)
             return {
                 "estado": self._state,
                 "detalle": self._detail,
                 "pid": pid,
                 "desde": self._since,
                 "lanzamientos": self._launches,
+                "caidas_seguidas": self._streak,
                 "ultimo_codigo": self._last_code,
                 "vigilando": self.running,
             }
@@ -242,24 +266,24 @@ class Supervisor:
                     self._wake.set()
                     return True
                 return False
-            self._stop.clear()
+            self._run = _Run()
             self._wake.clear()
-            self._stuck_note, self._stuck_gave_up, self._stuck_streak = None, False, 0
+            self._stuck_note, self._stuck_gave_up, self._stuck_streak, self._streak = None, False, 0, 0
             self._set(WAITING, "Arrancando…")
-            self._thread = threading.Thread(target=self._loop, name=f"vigilar-{self.spec.name}", daemon=True)
+            self._thread = threading.Thread(
+                target=self._loop, args=(self._run,), name=f"vigilar-{self.spec.name}", daemon=True
+            )
             self._thread.start()
             return True
 
     def stop(self, timeout: float = 15.0) -> None:
-        self._stop.set()
-        with self._lock:
-            proc = self._proc
-        self._terminate(proc)
+        run = self._run
+        run.stop.set()
+        self._terminate(run.proc)
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
         with self._lock:
-            self._proc = None
             self._thread = None
         self._set(STOPPED, "Parado desde la app.")
         self._note(f"{self.spec.name}: parado desde la app")
@@ -270,17 +294,40 @@ class Supervisor:
 
     # --- el hilo vigilante ----------------------------------------------------------------------------------------
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, run: _Run) -> None:
+        """El hilo vigilante. Un error inesperado (p. ej. sin memoria) no lo mata: sin él nadie relanzaría el motor."""
+        while not run.stop.is_set():
+            try:
+                return self._supervise(run)
+            except Exception as exc:
+                self._note(f"{self.spec.name}: error al vigilar ({type(exc).__name__}: {exc}); se sigue vigilando")
+                run.stop.wait(self.spec.relaunch_after)
+
+    def _supervise(self, run: _Run) -> None:
+        while not run.stop.is_set():
             reason = self._safe_wait_for()
             if reason:
-                self._set(WAITING, reason)
-                self._stop.wait(self.spec.wait_poll)
+                self._set(WAITING, reason, run)
+                run.stop.wait(self.spec.wait_poll)
                 continue
-            if not self._launch():
+            if self.spec.adopt_running and self._already_serving():
+                self._watch_adopted(run)
+                continue
+            if run.stop.is_set():  # la comprobación de antes puede tardar
                 return
-            code = self._watch()
-            if self._stop.is_set():
+            proc = self._alive_child(run) or self._launch(run)
+            if proc is None:
+                if self._state == NEEDS_HUMAN:
+                    return
+                run.stop.wait(self.spec.relaunch_after)
+                continue
+            started = self._clock()
+            code = self._watch(proc, run)
+            self._streak = 1 if self._clock() - started >= STEADY_SECONDS else self._streak + 1
+            if run.stop.is_set():
+                # ``stop`` pudo llegar mientras se lanzaba, sin proceso aún que terminar: que no quede huérfano (dos
+                # motores a la vez).
+                self._terminate(proc)
                 return
             self._last_code = code
             stuck, self._stuck_note = self._stuck_note, None
@@ -295,15 +342,15 @@ class Supervisor:
                     "o antes si una persona pulsa Arrancar."
                 )
                 self._note(msg)
-                self._set(NEEDS_HUMAN, msg)
-                if self._pause(wait):
+                self._set(NEEDS_HUMAN, msg, run)
+                if self._pause(wait, run):
                     self._stuck_streak = 0
                 continue
             if stuck is not None:
                 wait = self._stuck_wait()
                 self._note(f"{stuck}; se relanza en {wait:g} segundos")
-                self._set(RELAUNCHING, f"{stuck}; se relanza en {wait:g} s.")
-                self._stop.wait(wait)
+                self._set(RELAUNCHING, f"{stuck}; se relanza en {wait:g} s.", run)
+                run.stop.wait(wait)
                 continue
             if code in self.spec.no_relaunch:
                 msg = (
@@ -311,12 +358,12 @@ class Supervisor:
                     "Mira el registro, arregla lo que dice y pulsa Arrancar."
                 )
                 self._note(msg)
-                self._set(NEEDS_HUMAN, msg)
+                self._set(NEEDS_HUMAN, msg, run)
                 return
             wait = self.spec.relaunch_after
             self._note(f"{self.spec.name} terminó con código {code}; se relanza en {wait:g} segundos")
-            self._set(RELAUNCHING, f"Terminó con código {code}; se relanza en {wait:g} s.")
-            self._stop.wait(wait)
+            self._set(RELAUNCHING, f"Terminó con código {code}; se relanza en {wait:g} s.", run)
+            run.stop.wait(wait)
 
     def _stuck_wait(self) -> float:
         """Espera antes del relanzamiento n.º ``_stuck_streak`` seguido por estar sin servicio."""
@@ -332,14 +379,14 @@ class Supervisor:
         left = min(self._stuck_restarts) + STUCK_WINDOW_SECONDS - self._clock()
         return max(left, self.spec.relaunch_after)
 
-    def _pause(self, seconds: float) -> bool:
+    def _pause(self, seconds: float, run: _Run) -> bool:
         """Espera ``seconds`` o hasta Parar/Arrancar. ``True`` si la despertó una persona con Arrancar."""
         end = time.monotonic() + seconds
-        while not self._stop.is_set() and not self._wake.is_set():
+        while not run.stop.is_set() and not self._wake.is_set():
             left = end - time.monotonic()
             if left <= 0:
                 break
-            self._stop.wait(min(left, 1.0))
+            run.stop.wait(min(left, 1.0))
         woke = self._wake.is_set()
         self._wake.clear()
         return woke
@@ -350,7 +397,38 @@ class Supervisor:
         except Exception as exc:  # una comprobación rota no debe matar al vigilante
             return f"No puedo comprobar si se puede arrancar: {exc}"
 
-    def _launch(self) -> bool:
+    def _already_serving(self) -> bool:
+        try:
+            return self.spec.serving is not None and bool(self.spec.serving())
+        except Exception:  # sin poder comprobarlo, se lanza el nuestro como siempre
+            return False
+
+    @staticmethod
+    def _alive_child(run: _Run) -> Any:
+        """El proceso que ya lanzó esta vigilancia, si sigue vivo (p. ej. tras un error al vigilarlo)."""
+        return run.proc if run.proc is not None and run.proc.poll() is None else None
+
+    def _watch_adopted(self, run: _Run) -> None:
+        """Vigila un servicio que ya estaba abierto y no hemos lanzado, hasta que se pide parar o lleva ``stuck_after``
+        sin responder (un corte corto no cuenta: IB Gateway se reinicia solo cada día)."""
+        spec = self.spec
+        self._note(f"{spec.name}: ya estaba abierto; no se lanza otro, se vigila")
+        self._set(RUNNING, "Ya estaba abierto: se vigila.", run)
+        down_since: float | None = None
+        while not run.stop.is_set():
+            run.stop.wait(spec.stuck_check_every)
+            if self._already_serving():
+                down_since = None
+                continue
+            now = self._clock()
+            if down_since is None:
+                down_since = now
+            elif now - down_since >= spec.stuck_after:
+                self._note(f"{spec.name}: el que ya estaba abierto lleva {spec.stuck_after / 60:g} min sin responder")
+                return
+
+    def _launch(self, run: _Run) -> Any:
+        """El proceso lanzado, o ``None``: el estado dice si se reintenta (fallo pasajero) o hace falta una persona."""
         try:
             command = list(self.spec.command())
             self.spec.log.parent.mkdir(parents=True, exist_ok=True)
@@ -364,24 +442,34 @@ class Supervisor:
                     cwd=str(self.spec.cwd),
                     env=self.spec.env(),
                 )
+        except OSError as exc:
+            # Registro abierto por otro programa, «el archivo de paginación es demasiado pequeño»...: se pasa solo. Si
+            # falta el programa o su carpeta, no.
+            passing = not isinstance(exc, FileNotFoundError | NotADirectoryError)
+            self._not_launched(exc, RELAUNCHING if passing else NEEDS_HUMAN, run)
+            return None
         except Exception as exc:
-            msg = f"No se ha podido arrancar {self.spec.name}: {exc}"
-            self._note(msg)
-            self._set(NEEDS_HUMAN, msg)
-            return False
+            self._not_launched(exc, NEEDS_HUMAN, run)
+            return None
         with self._lock:
-            self._proc = proc
+            run.proc = proc
             self._launches += 1
-        self._set(RUNNING, "En marcha.")
-        return True
+        self._set(RUNNING, "En marcha.", run)
+        return proc
 
-    def _watch(self) -> int | None:
-        proc = self._proc
+    def _not_launched(self, exc: Exception, state: str, run: _Run) -> None:
+        msg = f"No se ha podido arrancar {self.spec.name}: {exc}"
+        if state == RELAUNCHING:
+            msg += f"; se reintenta en {self.spec.relaunch_after:g} s."
+        self._note(msg)
+        self._set(state, msg, run)
+
+    def _watch(self, proc: Any, run: _Run) -> int | None:
         spec = self.spec
         down_since: float | None = self._clock()  # recién lanzado: aún no da servicio
         next_check = self._clock() + spec.stuck_check_every
         ended = False  # ya se pidió terminarlo por estar sin servicio
-        while not self._stop.is_set():
+        while not run.stop.is_set():
             code = proc.poll()
             if code is not None:
                 return int(code)
@@ -396,7 +484,7 @@ class Supervisor:
                 elif now - down_since >= spec.stuck_after:
                     self._end_stuck(proc, now)
                     ended = True
-            self._stop.wait(spec.poll)
+            run.stop.wait(spec.poll)
         return None
 
     def _safe_serving(self) -> bool:
@@ -561,7 +649,7 @@ class BotLocalConfig:
     def load(cls, home: Path) -> BotLocalConfig:
         cfg = cls(home)
         try:
-            raw = json.loads(cfg.path.read_text(encoding="utf-8"))
+            raw = json.loads(read_text(cfg.path))
         except (OSError, ValueError):
             return cfg
         if isinstance(raw, dict):
@@ -580,8 +668,8 @@ class BotLocalConfig:
             if not isinstance(value, bool):
                 raise ValueError(f"«{name}» debe ser sí o no.")
             setattr(self, name, value)
-        self.home.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.as_dict(), indent=2), encoding="utf-8")
+        # De una vez: si se corta a medias, al abrir la app el bot no arrancaría solo (archivo ilegible = apagado).
+        write_text(self.path, json.dumps(self.as_dict(), indent=2))
 
 
 # --- el servicio ---------------------------------------------------------------------------------------------------

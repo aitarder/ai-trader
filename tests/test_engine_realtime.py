@@ -10,13 +10,16 @@ from pathlib import Path
 import pytest
 
 from core.contracts import AssetClass, Direction, Instrument, StopKind
+from core.market_calendar import UsMarketCalendar, us_early_closes, us_holidays
 from data.config import load_data_config
 from engine.live import LiveAsset, LiveConfig, market_open
-from engine.market_calendar import UsMarketCalendar, us_early_closes, us_holidays
 from engine.realtime import RealtimeConfig, RealtimeUniverse, plan_lines
 from engine.runner import EngineConfig
 from execution.ibkr_client import ContractSpec, OrderAction, SecType
+from scanner import DailyScanner
 from tests.helpers_execution import BTC, SPY, T0, FakeIbkrClient, make_broker, verdict
+from tests.helpers_scanner import FakeCandidates, FakeSymbols, cand
+from tests.helpers_scanner import config as scanner_config
 
 CAL = UsMarketCalendar()
 
@@ -29,6 +32,7 @@ def stock(symbol: str) -> Instrument:
 class FakePick:
     instrument: Instrument
     reason: str = "volumen alto"
+    kind: str = "scan"
 
 
 @dataclass
@@ -188,9 +192,12 @@ def test_config_realtime_apagada_por_defecto_y_validada() -> None:
 
 
 @pytest.mark.parametrize("rotate", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True])
 def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotate: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotate: bool, unreadable: bool
 ) -> None:
+    """``unreadable``: con el libro de posiciones abierto por otro programa no se cambia de universo (antes se daba por
+    vacío y una posición abierta podía quedarse fuera, sin velas ni stops)."""
     import engine.live as live
 
     @dataclass
@@ -205,6 +212,9 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
 
         def has_commands(self) -> bool:
             return False
+
+        def continue_from(self, previous: StubSession) -> None:
+            pass
 
         def run_once(self, now: datetime) -> object:
             raise RuntimeError("sin IBKR en el test")
@@ -231,8 +241,17 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
     )
     monkeypatch.setattr(live, "build_session", fake_build)
     monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "auto_retrain", lambda *a: None)
     monkeypatch.setattr(live, "check_store_timeframes", lambda *a: None)
-    monkeypatch.setattr(live, "held_instruments", lambda settings: [])
+    asked: list[int] = []
+
+    def held(settings: object) -> list[Instrument]:
+        asked.append(1)
+        if unreadable and len(asked) > 1:
+            raise PermissionError(13, "Acceso denegado")
+        return []
+
+    monkeypatch.setattr(live, "held_instruments", held)
     monkeypatch.setattr(
         EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
     )
@@ -246,7 +265,8 @@ def test_bucle_cambia_el_universo_al_empezar_la_sesion_y_al_rotar(
     )
     assert code == 0
     # arranca ya con la lista del día; sin rotación no se reconstruye y con ella, una sola vez
-    assert built == [(SPY, stock("NVDA")), (SPY, stock("AMD"))][: 2 if rotate else 1]
+    assert built == [(SPY, stock("NVDA")), (SPY, stock("AMD"))][: 2 if rotate and not unreadable else 1]
+    assert len(asked) >= 12
 
 
 def test_la_rotacion_cambia_el_universo_solo_en_sesion_y_sin_ordenes_en_curso(tmp_path: Path) -> None:
@@ -277,6 +297,84 @@ def test_la_rotacion_no_suelta_una_posicion_abierta(tmp_path: Path) -> None:
     scanner.picks = [FakePick(stock("AMD"))]
     plan = rt.assets(noon + timedelta(hours=1), [stock("NVDA")])
     assert set(plan.instruments) == {SPY, stock("NVDA"), stock("AMD")}
+
+
+def _universe(tmp_path: Path, scanner: FakeScanner | DailyScanner) -> RealtimeUniverse:
+    config = RealtimeConfig(enabled=True, record_path=tmp_path / "u.json")
+    return RealtimeUniverse(config, [(SPY, "yahoo:1h")], scanner)
+
+
+def _recorded(tmp_path: Path) -> list[str]:
+    return list(json.loads((tmp_path / "u.json").read_text(encoding="utf-8"))["warnings"])
+
+
+MIDNIGHT = datetime(2026, 3, 9, 4, 5, tzinfo=UTC)  # lunes, 0:05 en Nueva York: el primer paso del día
+
+
+def test_sin_la_lista_de_hoy_se_vuelve_a_pedir_y_se_dice(tmp_path: Path) -> None:
+    """Un corte al pedir la lista a medianoche dejaba la de otro día hasta la apertura (o todo el día, sin rotación)."""
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    old = rt.assets(MIDNIGHT, [])
+    assert old.instruments == (SPY, stock("NVDA"))
+    assert "otro día" in _recorded(tmp_path)[0]
+    assert rt.assets(MIDNIGHT + timedelta(minutes=5), []) is old and len(scanner.calls) == 1  # no en cada paso
+    assert rt.assets(MIDNIGHT + timedelta(minutes=30), [], busy=True) is old and len(scanner.calls) == 1
+    scanner.picks = [FakePick(stock("AMD"))]
+    assert rt.assets(MIDNIGHT + timedelta(minutes=35), []).instruments == (SPY, stock("AMD"))
+    assert _recorded(tmp_path) == []
+    rt.assets(MIDNIGHT + timedelta(hours=12), [])  # con la de hoy ya no se pide más
+    assert len(scanner.calls) == 2
+
+
+def test_si_la_lista_de_hoy_sale_igual_que_la_de_ayer_se_quita_el_aviso(tmp_path: Path) -> None:
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    rt.assets(MIDNIGHT, [])
+    scanner.picks = [FakePick(stock("NVDA"))]
+    rt.assets(MIDNIGHT + timedelta(minutes=30), [])
+    assert _recorded(tmp_path) == []
+
+
+def test_sin_ninguna_lista_solo_operan_los_fijos_y_se_vuelve_a_pedir(tmp_path: Path) -> None:
+    held = FakePick(stock("XOM"), kind="held")  # lo que ya está abierto no es la lista de hoy
+    scanner = FakeScanner([held])
+    rt = _universe(tmp_path, scanner)
+    assert rt.assets(MIDNIGHT, [stock("XOM")]).instruments == (stock("XOM"), SPY)
+    assert len(_recorded(tmp_path)) == 1
+    scanner.picks = [held, FakePick(stock("AMD"))]
+    assert stock("AMD") in rt.assets(MIDNIGHT + timedelta(minutes=30), [stock("XOM")]).instruments
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2026, 3, 9, 19, 30, tzinfo=UTC),  # última media hora de la sesión
+        datetime(2026, 3, 9, 21, 0, tzinfo=UTC),  # ya ha cerrado
+        datetime(2026, 3, 7, 16, 0, tzinfo=UTC),  # sábado
+    ],
+)
+def test_la_lista_que_ya_no_sirve_no_se_vuelve_a_pedir(tmp_path: Path, now: datetime) -> None:
+    scanner = FakeScanner([FakePick(stock("NVDA"), kind="stale")])
+    rt = _universe(tmp_path, scanner)
+    rt.assets(now, [])
+    rt.assets(now + timedelta(minutes=35), [])
+    assert len(scanner.calls) == 1
+
+
+def test_un_corte_de_yahoo_a_medianoche_con_el_escaner_de_verdad(tmp_path: Path) -> None:
+    source = FakeCandidates([cand("A"), cand("B")])
+    scanner = DailyScanner(scanner_config(tmp_path), [("fake", FakeSymbols(["A", "B"]))], source)
+    rt = _universe(tmp_path, scanner)
+    midnight = datetime(2026, 12, 14, 5, 5, tzinfo=UTC)
+    assert rt.assets(midnight, []).instruments == (SPY, stock("A"), stock("B"))
+    source.fail = True
+    tomorrow = midnight + timedelta(days=1)
+    rt.assets(tomorrow, [])
+    assert len(_recorded(tmp_path)) == 1
+    source.fail, source.cands = False, [cand("B"), cand("A", price=1.0)]  # A ya no pasa el filtro
+    assert rt.assets(tomorrow + timedelta(minutes=30), []).instruments == (SPY, stock("B"))
+    assert _recorded(tmp_path) == []
 
 
 # --- cortos en IBKR

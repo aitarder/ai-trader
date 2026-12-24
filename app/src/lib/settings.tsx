@@ -1,4 +1,5 @@
 import { DEFAULT_ALERTS, mergeAlerts, type AlertSettings } from "./alerts";
+import { readStored, writeStored } from "./storage";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 // Preferencias de esta app en este ordenador (no se suben a ningún sitio). El token de la API se guarda aquí
@@ -29,6 +30,17 @@ function defaultApiUrl(): string {
 
 export const DEFAULT_API_URL = defaultApiUrl();
 
+/** ¿Es la API de este mismo ordenador? (si no, la app mira el bot de otro: el del equipo). */
+export function isLocalApi(url: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(url.trim());
+}
+
+/** La dirección como la usa la app: sin espacios ni barra al final, y con «http://» aunque se haya escrito sin él. */
+export function cleanApiUrl(text: string): string {
+  const url = text.trim().replace(/\/+$/, "");
+  return !url || /^[a-z]+:\/\//i.test(url) ? url : `http://${url}`;
+}
+
 const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
   token: "",
@@ -43,7 +55,7 @@ const KEY = "ai-trader.ajustes.v1";
 
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = readStored(KEY);
     if (!raw) return DEFAULTS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
     // S22: versiones anteriores pudieron guardar la dirección interna de la app de Windows como API.
@@ -67,7 +79,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const update = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
-      localStorage.setItem(KEY, JSON.stringify(next));
+      writeStored(KEY, JSON.stringify(next));
       return next;
     });
   }, []);

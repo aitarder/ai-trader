@@ -9,7 +9,7 @@ El motor en vivo (``engine.live``, S19/S24) ya decide al cierre de cada vela de 
    Cboe One + IEX). Cripto y divisas no gastan línea de IBKR (sus precios vienen de fuentes públicas, decisión #34).
    Un activo con posición abierta NUNCA sale del universo aunque el escáner lo quite: el motor tiene que poder
    decidir su salida. Qué entró, qué se quedó fuera y por qué se guarda en ``realtime_universe.json`` (lo lee la app).
-2. **Velas sin trampas**: ``engine.market_calendar`` da festivos y cierres anticipados reales; con el motor en
+2. **Velas sin trampas**: ``core.market_calendar`` da festivos y cierres anticipados reales; con el motor en
    tiempo real encendido el bucle no da pasos en festivos y la vela de un cierre anticipado se espera a las 13:00.
    Las velas a medias nunca entran en el almacén (``data/cleaning`` solo acepta velas cerradas y asentadas), así que
    cada decisión se toma con la vela completa.
@@ -19,8 +19,8 @@ Apagado por defecto (``realtime.enabled: false``): apagado, el motor es exactame
 
 from __future__ import annotations
 
+import contextlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.contracts import AssetClass, Instrument
-from engine.market_calendar import UsMarketCalendar
+from core.files import write_text
+from core.market_calendar import UsMarketCalendar
 from engine.timeframes import parse_timeframes, scanner_source_for
 
 # Activos que no ocupan línea de datos de IBKR (precio de fuentes públicas o 24/7).
@@ -104,7 +105,7 @@ class PlannedAsset:
 
 @dataclass(frozen=True, slots=True)
 class LinePlan:
-    """Universo del día y lo que se quedó fuera por falta de líneas."""
+    """Universo del día y lo que se quedó fuera (sin líneas libres o ajeno al sistema)."""
 
     assets: tuple[PlannedAsset, ...]
     lines_used: int
@@ -180,13 +181,16 @@ def plan_lines(
     return LinePlan(tuple(out), used, tuple(left_out), tuple(warnings))
 
 
-ROTATION_ASK_EVERY = timedelta(minutes=30)  # cada cuánto se le pregunta al escáner si toca rotar
-ROTATION_MIN_LEFT = timedelta(hours=1)  # con menos sesión por delante no se cambia la lista
+ASK_EVERY = timedelta(minutes=30)  # cada cuánto se le pregunta al escáner si toca rotar o si ya tiene la lista de hoy
+MIN_SESSION_LEFT = timedelta(hours=1)  # con menos sesión por delante no se cambia la lista
+# ``ScannerPick.kind`` de lo que no sale del escaneo de hoy: PICK_STALE y PICK_HELD de scanner/model.
+NOT_TODAY = frozenset({"stale", "held"})
+MISSING_LIST = "hoy no se ha podido hacer la lista del escáner: sigue la de otro día, si la hay, y se vuelve a intentar"
 
 
 class RealtimeUniverse:
-    """Universo del día. Se recalcula al empezar cada sesión de Nueva York, si aparece una posición fuera de él o, con
-    la rotación del escáner encendida, cuando este cambia su lista durante la sesión."""
+    """Universo del día. Se recalcula al empezar cada sesión de Nueva York, si aparece una posición fuera de él, cuando
+    el escáner consigue la lista de hoy que no pudo hacer antes o, con la rotación encendida, cuando la cambia."""
 
     def __init__(
         self,
@@ -205,27 +209,30 @@ class RealtimeUniverse:
         self._day: str | None = None
         self._plan: LinePlan | None = None
         self._asked_at: datetime | None = None
+        self._missing = False  # el escáner no ha podido hacer la lista de hoy
 
     @property
     def plan(self) -> LinePlan | None:
         return self._plan
 
-    def _may_rotate(self, now: datetime) -> bool:
-        if not getattr(self.scanner, "rotates", False):
-            return False
-        if self._asked_at is not None and now - self._asked_at < ROTATION_ASK_EVERY:
+    def _ask_again(self, now: datetime) -> bool:
+        """¿Se le vuelve a preguntar hoy al escáner? Para rotar, en sesión; si falta la lista de hoy, también antes."""
+        rotates = getattr(self.scanner, "rotates", False)
+        if not (rotates or self._missing) or (self._asked_at is not None and now - self._asked_at < ASK_EVERY):
             return False
         opens, closes = self.calendar.next_session(now)
-        return opens <= now <= closes - ROTATION_MIN_LEFT
+        if now > closes - MIN_SESSION_LEFT:
+            return False
+        return opens <= now or (self._missing and self.calendar.local_day(opens) == self.calendar.local_day(now))
 
     def assets(self, now: datetime, held: Iterable[Instrument], *, busy: bool = False) -> LinePlan:
-        """Plan vigente en ``now``. Pide la lista al escáner una vez por sesión, si hay posiciones nuevas o si puede
-        haber rotación. ``busy`` (hay órdenes en curso) deja la rotación para el siguiente paso."""
+        """Plan vigente en ``now``. Pide la lista al escáner una vez por sesión, si hay posiciones nuevas, si falta la
+        de hoy o si puede haber rotación. ``busy`` (hay órdenes en curso) deja estas dos para el siguiente paso."""
         held_set = frozenset(held)
         day = self.calendar.local_day(now).isoformat()
         current = self._plan
         same_day = current is not None and self._day == day and held_set <= set(current.instruments)
-        if current is not None and same_day and (busy or not self._may_rotate(now)):
+        if current is not None and same_day and (busy or not self._ask_again(now)):
             return current
         self._asked_at = now
         picks: Sequence[Pick] = ()
@@ -235,6 +242,9 @@ class RealtimeUniverse:
                 picks = self.scanner.today(now)
             except Exception as exc:  # el escáner no debería lanzar; si lo hace, se opera con el universo fijo
                 warnings.append(f"escáner: {type(exc).__name__}: {exc}; se usa el universo fijo")
+            self._missing = all(getattr(pick, "kind", "") in NOT_TODAY for pick in picks)
+            if self._missing and not warnings:
+                warnings.append(MISSING_LIST)
         if current is not None and same_day and not picks:
             return current  # la rotación falló: sigue la lista que había, no el universo fijo
         plan = plan_lines(
@@ -248,7 +258,12 @@ class RealtimeUniverse:
         )
         if warnings:
             plan = LinePlan(plan.assets, plan.lines_used, plan.left_out, plan.warnings + tuple(warnings))
-        if current is not None and same_day and set(plan.instruments) == set(current.instruments):
+        if (
+            current is not None
+            and same_day
+            and set(plan.instruments) == set(current.instruments)
+            and plan.warnings == current.warnings
+        ):
             return current  # el escáner no ha cambiado nada: ni se registra ni se reabre la sesión
         self._day, self._plan = day, plan
         self._record(now, plan)
@@ -274,13 +289,8 @@ class RealtimeUniverse:
             "left_out": list(plan.left_out),
             "warnings": list(plan.warnings),
         }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError:
-            pass  # el registro es informativo: nunca para el motor
+        with contextlib.suppress(OSError):  # el registro es informativo: nunca para el motor
+            write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 def us_market_open(calendar: UsMarketCalendar, now: datetime, *, after_close: Callable[[datetime], datetime]) -> bool:

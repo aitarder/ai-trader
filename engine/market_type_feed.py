@@ -26,6 +26,7 @@ from data.sources.base import DataSource
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 
 SUBFOLDER = "contexto_1d"
+RETRY_AFTER = timedelta(minutes=15)  # tras un fallo, no esperar las 6 h: un corte de red de un minuto costaba el día
 HISTORY_DAYS = 800  # primera descarga: de sobra para 252 sesiones del VIX + 50 de SPY
 
 
@@ -52,14 +53,15 @@ class DailyContextReader:
         self._spec = source_spec
         self._every = timedelta(hours=refresh_hours)
         self._clock = clock
-        self._last_refresh: datetime | None = None
+        self._next_refresh: datetime | None = None
 
     def refresh(self) -> None:
         """Descarga lo que falte de cada activo de contexto (nunca lanza: avisa por stderr)."""
         now = self._clock()
-        if self._last_refresh is not None and now - self._last_refresh < self._every:
+        if self._next_refresh is not None and now < self._next_refresh:
             return
-        self._last_refresh = now
+        self._next_refresh = now + min(RETRY_AFTER, self._every)
+        failed = False
         try:
             source = self._factory(self._spec, self._config)
         except Exception as exc:  # sin fuente se sigue con lo guardado
@@ -69,12 +71,17 @@ class DailyContextReader:
             try:
                 bars = self._backend.load(instrument)
                 start = bars[-1].timestamp - timedelta(days=5) if bars else now - timedelta(days=HISTORY_DAYS)
-                ingest(source, instrument, start, now, self.store, self._config, retrieved_at=now)
+                report = ingest(source, instrument, start, now, self.store, self._config, retrieved_at=now)
+                if report.cleaning.received == 0:  # yfinance traga los cortes de red y devuelve una tabla vacía
+                    raise RuntimeError("la fuente no devolvió ninguna vela")
             except Exception as exc:  # un fallo de descarga no para el motor
+                failed = True
                 print(
                     f"Tipo de mercado: no se pudo poner al día {instrument.symbol} ({type(exc).__name__}: {exc})",
                     file=sys.stderr,
                 )
+        if not failed:
+            self._next_refresh = now + self._every
 
     def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
         self.refresh()

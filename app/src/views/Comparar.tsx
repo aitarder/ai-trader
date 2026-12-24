@@ -14,25 +14,32 @@ const MAX = 6;
 export function Comparar() {
   const runs = useResource<{ backtests: SavedRun[] }>("/backtests/guardados", 30_000);
   const list = runs.data?.backtests ?? [];
-  const [picked, setPicked] = useState<string[]>([]);
-  const chosen = picked.length >= 2 ? picked : list.length >= 2 ? list.slice(0, 2).map((x) => x.nombre) : [];
+  const [picked, setPicked] = useState<string[] | null>(null); // sin tocar nada, los dos últimos
+  const chosen = picked ?? list.slice(0, 2).map((x) => x.nombre);
   const cmp = useResource<Comparison>(chosen.length >= 2 ? `/backtests/comparar?runs=${chosen.map(encodeURIComponent).join(",")}` : null);
 
   const toggle = (name: string) => {
-    const base = picked.length >= 2 ? picked : chosen;
-    setPicked(base.includes(name) ? base.filter((x) => x !== name) : base.length >= MAX ? base : [...base, name]);
+    setPicked(chosen.includes(name) ? chosen.filter((x) => x !== name) : chosen.length >= MAX ? chosen : [...chosen, name]);
   };
   const data = cmp.data?.backtests ?? [];
+  // «inf»: ninguna operación con pérdidas, el mejor profit factor posible.
+  const amount = (v: number | "inf" | null) => (v === "inf" ? Infinity : v);
   const best = (key: keyof Comparison["backtests"][number]["metricas"], high = true) => {
-    const vals = data.map((d) => d.metricas[key]).filter((v): v is number => typeof v === "number");
+    const vals = data.map((d) => amount(d.metricas[key])).filter((v): v is number => typeof v === "number");
     return vals.length < 2 ? null : high ? Math.max(...vals) : Math.min(...vals);
   };
-  const rows: { label: string; key: keyof Comparison["backtests"][number]["metricas"]; fmt: (v: number | "inf" | null) => string; high?: boolean }[] = [
+  const rows: {
+    label: string;
+    key: keyof Comparison["backtests"][number]["metricas"];
+    fmt: (v: number | "inf" | null) => string;
+    high?: boolean; // ¿es mejor cuanto más alto? (por defecto, sí)
+    neutral?: boolean; // ni mejor ni peor
+  }[] = [
     { label: "Rentabilidad", key: "rentabilidad", fmt: (v) => pct(v as number | null, 1, true) },
     { label: "Caída máxima", key: "max_drawdown", fmt: (v) => pct(v as number | null, 1), high: false },
     { label: "Sharpe", key: "sharpe", fmt: (v) => num(v as number | null, 2) },
     { label: "Sortino", key: "sortino", fmt: (v) => num(v as number | null, 2) },
-    { label: "Operaciones", key: "operaciones", fmt: (v) => num(v as number | null, 0) },
+    { label: "Operaciones", key: "operaciones", fmt: (v) => num(v as number | null, 0), neutral: true },
     { label: "Acierto", key: "acierto", fmt: (v) => pct(v as number | null, 1) },
     { label: "Resultado neto", key: "resultado_neto", fmt: (v) => signedMoney(v as number | null) },
     { label: "Profit factor", key: "profit_factor", fmt: (v) => (v === "inf" ? "∞" : num(v, 2)) },
@@ -44,6 +51,8 @@ export function Comparar() {
     <Card title="Comparar backtests" subtitle="Elige de 2 a 6 guardados: curvas superpuestas (100 = capital inicial) y métricas lado a lado">
       {runs.error && !runs.data ? (
         <ErrorState error={runs.error} onRetry={runs.refresh} />
+      ) : !runs.data ? (
+        <Empty title="Cargando…" />
       ) : list.length < 2 ? (
         <Empty icon="backtests" title="Hacen falta al menos dos backtests guardados">
           Lanza otro con un periodo o unos activos distintos y podrás compararlos aquí.
@@ -60,7 +69,9 @@ export function Comparar() {
               );
             })}
           </div>
-          {cmp.error && !cmp.data ? (
+          {chosen.length < 2 ? (
+            <Empty title="Elige al menos dos para compararlos" />
+          ) : cmp.error && !cmp.data ? (
             <ErrorState error={cmp.error} onRetry={cmp.refresh} />
           ) : data.length < 2 ? (
             <Empty title="Cargando…" />
@@ -88,14 +99,15 @@ export function Comparar() {
                   </thead>
                   <tbody>
                     {rows.map((r) => {
-                      const top = best(r.key, r.high ?? true);
+                      const top = r.neutral ? null : best(r.key, r.high ?? true);
                       return (
                         <tr key={r.key}>
                           <td>{r.label}</td>
                           {data.map((d) => {
                             const v = d.metricas[r.key];
+                            const wins = top !== null && amount(v) === top;
                             return (
-                              <td key={d.nombre} className="num" style={top !== null && v === top ? { fontWeight: 650 } : undefined} title={top !== null && v === top ? "El mejor de los comparados" : undefined}>
+                              <td key={d.nombre} className="num" style={wins ? { fontWeight: 650 } : undefined} title={wins ? "El mejor de los comparados" : undefined}>
                                 {r.fmt(v)}
                               </td>
                             );

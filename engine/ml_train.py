@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import utf8_output
 from engine.journal import read_journal
 from engine.runner import EngineConfig
 from portfolio.ml_weights import MLConfig, ModelStore, TradeSample, retrain, shadow_samples
@@ -25,20 +26,19 @@ def _shadows(decisions: Sequence[Any], fills: Sequence[Any], cfg: MLConfig, now:
     if cfg.shadow_weight <= 0:
         return []
     from data.config import load_data_config
-    from data.store import BarStore, PointInTimeReader
     from engine.live import LiveConfig
-    from engine.timeframes import TimeframeRoutedBackend
+    from engine.timeframes import journal_reader
 
     try:
         store_path = LiveConfig.from_config().store_path or load_data_config().store_path
-        reader = PointInTimeReader(BarStore(TimeframeRoutedBackend(Path(store_path))))
-        return shadow_samples(decisions, fills, reader, cfg, now)
+        return shadow_samples(decisions, fills, journal_reader(Path(store_path)), cfg, now)
     except (ValueError, OSError) as exc:
         print(f"Sin operaciones sombra ({exc}): solo las reales.", file=sys.stderr)
         return []
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m engine.ml_train", description=__doc__.splitlines()[0])
     parser.add_argument("--diario", type=Path, default=None, help="diario JSONL (por defecto, el de config/engine)")
     parser.add_argument("--forzar", action="store_true", help="reentrenar aunque no haya pasado el ciclo")

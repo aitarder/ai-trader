@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from core.contracts import Direction, StopKind, TradeProposal
-from engine.earnings_dates import CachedEarningsDates, business_days_between, near_release
+from engine.earnings_dates import BACK, DOWN, CachedEarningsDates, business_days_between, near_release, yahoo_fetch
+from engine.journal import MemoryJournal
 from engine.partial_exits import PartialState
 from engine.runner import EngineConfig
 from portfolio.trade_plan import PartialExit, PartialExitConfig, TradePlan, build_plan
+from product_api.notificaciones import messages_from_entries
 from tests.helpers_engine import T0, make_bars, stock
+from tests.test_engine_live_analysis import make_session
 from tests.test_engine_review import avail, sim_world
 
 AAA, BBB, CCC = stock("AAA"), stock("BBB"), stock("CCC")
@@ -180,6 +186,15 @@ def test_business_days_and_near_release() -> None:
     assert near_release([date(2026, 12, 22)], now, 1) == date(2026, 12, 22)
 
 
+def test_the_session_after_the_release_skips_the_holidays() -> None:
+    """Resultados el 24 tras el cierre: el 25 no hay bolsa, así que el primer día que los recoge es el lunes 28."""
+    assert business_days_between(date(2026, 12, 24), date(2026, 12, 28)) == 1
+    assert business_days_between(date(2027, 1, 19), date(2027, 1, 15)) == -1  # los bancos, y el lunes es Luther King
+    monday = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)
+    assert near_release([date(2026, 12, 24)], monday, 1) == date(2026, 12, 24)
+    assert near_release([date(2026, 12, 24)], monday + timedelta(days=1), 1) is None
+
+
 def test_cached_dates_once_per_day_and_failures_are_neutral() -> None:
     calls: list[str] = []
 
@@ -233,3 +248,164 @@ def test_adelanto_fallido_no_gasta_la_consulta_del_dia() -> None:
     assert cache.warm(["AAA"], now) == 0
     down[0] = False
     assert cache.release_dates("AAA", now + timedelta(hours=5)) == [date(2026, 12, 23)]
+
+
+def test_un_fallo_al_decidir_se_reintenta_el_mismo_dia() -> None:
+    down = [True]
+
+    def fetch(symbol: str) -> list[date]:
+        if down[0]:
+            raise OSError("sin red")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch)
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    assert cache.release_dates("AAA", now) == []
+    down[0] = False
+    assert cache.release_dates("AAA", now + timedelta(minutes=5)) == []  # aún no toca
+    assert cache.release_dates("AAA", now + timedelta(minutes=30)) == [date(2026, 12, 23)]
+
+
+def test_con_yahoo_colgado_el_paso_no_se_eterniza() -> None:
+    """Cada consulta espera 30 s: con 90 valores, 45 minutos con el motor parado y el vigilante lo cerraba."""
+    clock, hanging = [0.0], [True]
+    calls: list[str] = []
+
+    def fetch(symbol: str) -> list[date]:
+        calls.append(symbol)
+        clock[0] += 30.0 if hanging[0] else 0.2
+        if hanging[0] or symbol == "V0":
+            raise OSError("no contesta")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch, monotonic=lambda: clock[0])
+    symbols = [f"V{k}" for k in range(90)]
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    assert cache.warm(symbols, now - timedelta(hours=1)) == 0 and len(calls) == 8  # una tanda, y no sigue
+    calls.clear()
+    clock[0] = 0.0
+    for symbol in symbols:
+        assert cache.release_dates(symbol, now) == []
+    assert clock[0] == 60.0 and calls == ["V0", "V1"]
+    hanging[0] = False
+    later = now + timedelta(minutes=30)
+    found = [cache.release_dates(symbol, later) for symbol in symbols]
+    assert found == [[]] + [[date(2026, 12, 23)]] * 89  # uno sin fecha no deja sin preguntar a los demás
+
+
+def test_con_yahoo_colgado_a_ratos_el_paso_tampoco_se_eterniza() -> None:
+    clock = [0.0]
+
+    def fetch(symbol: str) -> list[date]:
+        hangs = int(symbol[1:]) % 2 == 0
+        clock[0] += 30.0 if hangs else 5.0
+        if hangs:
+            raise OSError("no contesta")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch, monotonic=lambda: clock[0])
+    symbols = [f"V{k}" for k in range(90)]
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    known = [bool(cache.release_dates(symbol, now)) for symbol in symbols]
+    assert clock[0] == 65.0 and sum(known) == 1  # colgada, buena y colgada: ahí se para (45 colgadas serían 22 min)
+    clock[0] = 0.0
+    cache.warm([f"V{k}" for k in range(200, 400)], now)
+    assert 300.0 <= clock[0] <= 450.0  # antes de abrir, varias a la vez y con más margen
+
+
+def test_avisa_si_yahoo_deja_de_dar_las_fechas_y_cuando_vuelve() -> None:
+    """Sin fechas la regla no frena nada: el bot podía pasar semanas entrando en días de resultados sin decirlo."""
+    without = {"NUEVA"}
+
+    def fetch(symbol: str) -> list[date]:
+        if symbol in without:
+            raise LookupError("Yahoo no da ninguna fecha")
+        return [date(2027, 2, 4)]
+
+    cache = CachedEarningsDates(fetch)
+    symbols = ["NUEVA", *(f"V{k}" for k in range(12))]
+
+    def step(now: datetime) -> str | None:
+        for symbol in symbols:
+            cache.release_dates(symbol, now)
+        return cache.outage(now)
+
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    assert cache.outage(now) is None and step(now) is None  # una suelta sin fecha no es un fallo de Yahoo
+    without.update(symbols)
+    now += timedelta(days=1)
+    assert cache.outage(now) is None  # un día nuevo y aún sin preguntar: no se sabe nada
+    assert [step(now + timedelta(minutes=5 * k)) for k in range(10)] == [DOWN] + [None] * 9
+    without.intersection_update({"NUEVA"})
+    assert [step(now + timedelta(minutes=60 + 5 * k)) for k in range(3)] == [BACK, None, None]
+    assert messages_from_entries([{"tipo": "note", "at": now.isoformat(), "mensaje": DOWN}])  # llega al móvil
+
+    clock = [0.0]
+
+    def hang(symbol: str) -> list[date]:
+        clock[0] += 30.0
+        raise OSError("no contesta")
+
+    cache = CachedEarningsDates(hang, monotonic=lambda: clock[0])
+    assert step(now) == DOWN and clock[0] == 60.0  # con dos esperas de 30 s ya no se pregunta por más
+
+
+def test_el_aviso_sale_en_el_diario_y_las_fechas_siguen_al_cambiar_la_lista(tmp_path: Path) -> None:
+    """Al rotar la lista del día se monta otra sesión: volvía a pedir las 90 fechas de una en una a media sesión."""
+    journal = MemoryJournal()
+    before, _, bars = make_session(tmp_path, None, journal)
+
+    def fetch(symbol: str) -> list[date]:
+        raise OSError("sin red")
+
+    cache = CachedEarningsDates(fetch)
+    now = bars[-1].available_at + timedelta(minutes=1)
+    for symbol in ("AAA", "BBB", "CCC"):
+        cache.release_dates(symbol, now)
+    before.engine.earnings = cache
+    before.run_once(now)
+    after, _, _ = make_session(tmp_path, None, journal)
+    after.engine.earnings = CachedEarningsDates()
+    after.continue_from(before)
+    after.run_once(now + timedelta(minutes=5))
+    assert after.engine.earnings is cache
+    assert [n.message for n in journal.notes].count(DOWN) == 1
+
+
+def test_si_la_empresa_cambia_la_fecha_vale_la_nueva() -> None:
+    answers = [[date(2027, 1, 28), date(2027, 2, 1)], [date(2027, 2, 4)], [date(2027, 5, 6)]]
+    cache = CachedEarningsDates(lambda symbol: answers.pop(0))
+    assert len(cache.release_dates("AAA", datetime(2027, 1, 20, 15, 0, tzinfo=UTC))) == 2  # un rango: aún no es firme
+    assert cache.release_dates("AAA", datetime(2027, 1, 25, 15, 0, tzinfo=UTC)) == [date(2027, 2, 4)]
+    # Ya presentada: se recuerda aunque Yahoo dé la siguiente (el día después tampoco se entra).
+    assert cache.release_dates("AAA", datetime(2027, 2, 5, 15, 0, tzinfo=UTC)) == [date(2027, 2, 4), date(2027, 5, 6)]
+
+
+@pytest.mark.parametrize(
+    ("calendar", "table", "expected"),
+    [
+        ({"Earnings Date": [date(2027, 1, 28)]}, OSError("sin tabla"), [date(2027, 1, 28)]),
+        ({}, [datetime(2027, 1, 28, 21, 0, tzinfo=UTC)], [date(2027, 1, 28)]),
+        ({"Earnings Date": []}, None, None),
+        ({}, None, None),  # lo que devuelve yfinance si Yahoo contesta con un error
+        ({}, OSError("sin tabla"), None),
+    ],
+)
+def test_yahoo_sin_ninguna_fecha_es_un_fallo(
+    monkeypatch: pytest.MonkeyPatch, calendar: dict[str, object], table: object, expected: list[date] | None
+) -> None:
+    class Ticker:
+        def __init__(self, symbol: str) -> None:
+            self.calendar = calendar
+
+        def get_earnings_dates(self, limit: int) -> object:
+            if isinstance(table, Exception):
+                raise table
+            return None if table is None else types.SimpleNamespace(index=table)
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=Ticker))
+    if expected is None:
+        with pytest.raises(LookupError):
+            yahoo_fetch("AAA")
+    else:
+        assert yahoo_fetch("AAA") == expected

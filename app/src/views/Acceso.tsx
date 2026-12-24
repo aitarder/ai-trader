@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { BrandMark, Icon } from "../components/Icon";
 import { Card, Segmented } from "../components/ui";
-import { ApiError, apiRequest, useResource } from "../lib/api";
+import { ApiError, PING_TIMEOUT_MS, apiRequest, useResource } from "../lib/api";
 import { useSettings } from "../lib/settings";
 import type { TeamJoined, TeamState } from "../lib/typesEquipo";
 
@@ -146,7 +146,7 @@ function TokenForm({ onDone }: { onDone: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     run(async () => {
-      await apiRequest({ ...settings, token: token.trim(), demo: false }, "/estado");
+      await apiRequest({ ...settings, token: token.trim(), demo: false }, "/estado", { timeoutMs: PING_TIMEOUT_MS });
       update({ token: token.trim() });
       onDone();
     });

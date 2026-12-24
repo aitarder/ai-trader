@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { InstalarBoton, PasosBot } from "../components/PasosBot";
-import { Card, Switch } from "../components/ui";
-import { ApiError, apiRequest, useApiClient, useResource } from "../lib/api";
-import { useSettings } from "../lib/settings";
+import { Card, ErrorState, Switch } from "../components/ui";
+import { ApiError, SLOW_TIMEOUT_MS, apiRequest, useApiClient, useResource } from "../lib/api";
+import { processState } from "../lib/format";
+import { isLocalApi, useSettings } from "../lib/settings";
 import { showCode, type Invite, type TeamJoined, type TeamState } from "../lib/typesEquipo";
 import { abrirEnlace, autoarranqueActivo, enApp, ponerAutoarranque } from "../lib/tauri";
 
@@ -13,6 +14,7 @@ interface Estado {
   activo: boolean;
   config: { activo: boolean; mantener_despierto: boolean };
   motor: { estado: string; detalle: string; pid: number | null; mantener_despierto: { activo: boolean; metodo: string | null } };
+  equipo?: { problema: string | null };
 }
 interface Hallazgo {
   ruta: string;
@@ -47,6 +49,7 @@ interface Tailscale {
 
 export function BotLocal() {
   const api = useApiClient();
+  const { settings } = useSettings();
   const est = useResource<Estado>("/bot-local/estado", 5000);
   const log = useResource<{ lineas: string[] }>("/bot-local/motor/log?lineas=40", 10000);
   const found = useResource<{ encontrados: Hallazgo[] }>("/bot-local/importar");
@@ -63,8 +66,11 @@ export function BotLocal() {
     est.refresh();
     log.refresh();
   };
-  const motor = (accion: string) => run(() => api(`/bot-local/motor/${accion}`, { method: "POST" }), `Motor: ${accion} enviado.`);
+  const motor = (accion: string) => run(() => api(`/bot-local/motor/${accion}`, { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }), `Motor: ${accion} enviado.`);
   const m = est.data?.motor;
+  const state = m ? processState(m.estado) : "…";
+  // Sin nada que añadir, el servidor manda «Parado.» como detalle de «parado»: no hace falta decirlo dos veces.
+  const detail = m?.detalle && m.detalle.replace(/\.$/, "").toLowerCase() !== state ? m.detalle : null;
   const gw = useResource<Gateway>("/bot-local/gateway", 5000);
   const ts = useResource<Tailscale>("/bot-local/tailscale", 15000);
   const [auto, setAuto] = useState<boolean | null>(null);
@@ -72,20 +78,25 @@ export function BotLocal() {
     void autoarranqueActivo().then(setAuto);
   }, []);
 
+  const title = isLocalApi(settings.apiUrl) ? "Este ordenador es el bot" : "El ordenador del bot";
+  if (est.error && !est.data) return <Card title={title}><ErrorState error={est.error} onRetry={est.refresh} /></Card>;
+
   return (
-    <Card title="Este ordenador es el bot" subtitle="El motor corre dentro de la app: se vigila y se relanza solo, y el equipo no se duerme mientras opera">
+    <Card title={title} subtitle="El motor corre dentro de la app: se vigila y se relanza solo, y el equipo no se duerme mientras opera">
       <p>
-        Estado: <strong>{m ? m.estado : "…"}</strong> <span className="muted">{m?.detalle}</span>
+        Estado: <strong>{state}</strong>
+        {detail ? <span className="muted"> {detail}</span> : null}
       </p>
       <p className="muted">
         Evitar suspensión: {m?.mantener_despierto.activo ? `sí (${m.mantener_despierto.metodo})` : "no"}
       </p>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
         <button className="btn primary" onClick={() => void motor("arrancar")}>Arrancar</button>
         <button className="btn" onClick={() => void motor("parar")}>Parar</button>
         <button className="btn" onClick={() => void motor("reiniciar")}>Reiniciar</button>
         <button
           className="btn"
+          disabled={!est.data}
           onClick={() => void run(() => api("/bot-local/config", { method: "PUT", body: { activo: !est.data?.activo } }), "Guardado.")}
         >
           {est.data?.activo ? "Desactivar el modo bot" : "Activar el modo bot (arranca al abrir la app)"}
@@ -113,7 +124,7 @@ export function BotLocal() {
       </section>
       <GatewaySeccion gw={gw.data} run={run} refresh={gw.refresh} />
       <TailscaleSeccion ts={ts.data} refresh={ts.refresh} />
-      <MovilSeccion ts={ts.data} refresh={ts.refresh} />
+      <MovilSeccion ts={ts.data} problema={est.data?.equipo?.problema ?? null} refresh={ts.refresh} />
       {log.data && log.data.lineas.length > 0 ? (
         <pre className="mono" style={{ maxHeight: 220, overflow: "auto", fontSize: 12, marginTop: 12 }}>{log.data.lineas.join("\n")}</pre>
       ) : null}
@@ -123,7 +134,7 @@ export function BotLocal() {
             <button
               key={f.ruta}
               className="btn"
-              onClick={() => void run(() => api("/bot-local/importar", { method: "POST", body: { carpeta: f.ruta } }), `Traído desde ${f.ruta} (el origen no se toca).`)}
+              onClick={() => void run(() => api("/bot-local/importar", { method: "POST", body: { carpeta: f.ruta }, timeoutMs: SLOW_TIMEOUT_MS }), `Traído desde ${f.ruta} (el origen no se toca).`)}
             >
               Traer mi bot de {f.ruta}
             </button>
@@ -142,12 +153,12 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
   const [password, setPassword] = useState("");
   if (!gw) return null;
   const falta = !gw.usuario_guardado || !gw.password_guardada;
-  const accion = (a: string) => run(() => api(`/bot-local/gateway/${a}`, { method: "POST" }), `IB Gateway: ${a} enviado.`).then(refresh);
+  const accion = (a: string) => run(() => api(`/bot-local/gateway/${a}`, { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }), `IB Gateway: ${a} enviado.`).then(refresh);
   return (
     <section style={{ marginTop: 16 }}>
       <h4 style={{ margin: "0 0 6px" }}>IB Gateway (paper)</h4>
       <p>
-        Estado: <strong>{gw.instalado ? gw.estado : "no instalado"}</strong>{" "}
+        Estado: <strong>{gw.instalado ? processState(gw.estado) : "no instalado"}</strong>{" "}
         <span className="muted">
           {gw.version ? `versión ${gw.version} · ` : ""}puerto {gw.puerto} {gw.puerto_abierto ? "abierto" : "cerrado"} · IBC {gw.ibc_listo ? "listo" : "sin descargar"}
           {gw.configurado ? " · configurado" : ""}
@@ -155,18 +166,20 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
       </p>
       {!gw.instalado ? (
         <>
-          <InstalarBoton
-            programa="gateway"
-            etiqueta="Instalar IB Gateway"
-            onListo={() => {
-              refresh();
-              // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
-              if (gw.usuario_guardado && gw.password_guardada) {
-                void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {} }), "IB Gateway instalado e IBC preparado.").then(refresh);
-              }
-            }}
-          />
-          <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR (a mano)</button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <InstalarBoton
+              programa="gateway"
+              etiqueta="Instalar IB Gateway"
+              onListo={() => {
+                refresh();
+                // Encadena «Preparar IBC» si ya hay usuario y contraseña guardados.
+                if (gw.usuario_guardado && gw.password_guardada) {
+                  void run(() => api("/bot-local/gateway/preparar", { method: "POST", body: {}, timeoutMs: SLOW_TIMEOUT_MS }), "IB Gateway instalado e IBC preparado.").then(refresh);
+                }
+              }}
+            />
+            <button className="btn" onClick={() => abrirEnlace(gw.url_descarga)}>Abrir la descarga de IBKR (a mano)</button>
+          </div>
           <ol className="muted">
             {gw.pasos.map((p) => (
               <li key={p}>{p}</li>
@@ -176,8 +189,8 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
       ) : null}
       {gw.instalado && falta ? (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
-          <input aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
-          <input aria-label="Contraseña de IBKR" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+          <input className="input" aria-label="Usuario de IBKR paper" placeholder="Usuario IBKR paper" value={usuario} onChange={(e) => setUsuario(e.target.value)} autoComplete="off" />
+          <input className="input" aria-label="Contraseña de IBKR" type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
         </div>
       ) : null}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -186,7 +199,12 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
           disabled={!gw.instalado}
           onClick={() =>
             void run(
-              () => api("/bot-local/gateway/preparar", { method: "POST", body: { usuario: usuario || null, password: password || null } }),
+              () =>
+                api("/bot-local/gateway/preparar", {
+                  method: "POST",
+                  body: { usuario: usuario || null, password: password || null },
+                  timeoutMs: SLOW_TIMEOUT_MS,
+                }),
               "IBC preparado.",
             ).then(() => {
               setPassword("");
@@ -251,7 +269,7 @@ const CODIGO_KEY = "ai-trader.codigo-movil";
  * «En tu móvil»: un botón deja lista la app para el iPhone (crea el acceso si no lo había, abre el panel solo a la red
  * de Tailscale y da un código de un solo uso) y enseña los pasos con la dirección ya puesta.
  */
-function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => void }) {
+function MovilSeccion({ ts, problema, refresh }: { ts: Tailscale | null; problema: string | null; refresh: () => void }) {
   const { settings, update } = useSettings();
   const [codigo, setCodigo] = useState<string | null>(() => sessionStorage.getItem(CODIGO_KEY));
   const [error, setError] = useState<string | null>(null);
@@ -279,13 +297,9 @@ function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => vo
           method: "POST",
           body: { nombre_equipo: "AI Trader", usuario: settings.user.trim().toLowerCase() || "ordenador" },
         });
-        const actual = { ...settings, token: yo.token, user: yo.usuario };
-        // Al cambiar de acceso la app se vuelve a montar entera: el código se recupera de sessionStorage.
-        try {
-          await activar(actual);
-        } finally {
-          update({ token: yo.token, user: yo.usuario });
-        }
+        const acceso = { token: yo.token, user: yo.usuario };
+        update(acceso); // lo primero: sin él, el resto de la app se queda fuera en cuanto existe el equipo
+        await activar({ ...settings, ...acceso });
         return;
       }
       await activar(settings);
@@ -310,7 +324,7 @@ function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => vo
         {ts.escuchando_equipo ? (
           <><strong>Activado.</strong> <span className="muted">Se abre solo desde tus aparatos de Tailscale, estés donde estés.</span></>
         ) : ts.panel_equipo ? (
-          <><strong>Activándose…</strong> <span className="muted">Se reintenta solo cada 30 segundos.</span></>
+          <><strong>Activándose…</strong> <span className="muted">{problema} Se reintenta solo cada 30 segundos.</span></>
         ) : (
           <span className="muted">Usa AI Trader desde el iPhone, también fuera de casa. Nada queda abierto a internet.</span>
         )}

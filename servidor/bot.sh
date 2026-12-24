@@ -85,7 +85,9 @@ case "${1:-ayuda}" in
   logs-gateway) dc logs -f --tail 100 ib-gateway ;;
   arrancar) dc up -d --build ;;
   parar) dc stop ;;
-  reiniciar) dc restart ;;
+  # «docker compose restart» arranca los mismos contenedores con los valores viejos: para que lo cambiado en
+  # servidor/.env cuente hay que volver a crearlos (los datos y los ajustes del Gateway viven fuera de ellos).
+  reiniciar) dc up -d --build --force-recreate ;;
   kill-switch)
     shift; motivo="${*:-desde el servidor}"
     mandar_orden kill_switch_on reason "$motivo"

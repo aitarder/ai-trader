@@ -34,6 +34,12 @@ def test_non_trend_votes_get_fixed() -> None:
     assert kind is StopKind.FIXED
 
 
+def test_a_newer_version_of_a_trend_strategy_is_also_trend() -> None:
+    """Si la validación aprueba ``trend_v2``, nadie la añade a la config: sus entradas perdían el stop trailing."""
+    signals = [sig("trend_v2", AAA, L), sig("mean_reversion_v2", AAA, L, strength=0.3)]
+    assert choose_stop_kind(StopPolicy(), signals, L, Horizon.MEDIUM)[0] is StopKind.TRAILING
+
+
 def test_votes_against_do_not_count() -> None:
     signals = [sig("trend_v1", AAA, L), sig("mean_reversion_v1", AAA, Direction.SHORT, strength=1.0)]
     assert choose_stop_kind(StopPolicy(), signals, L, Horizon.LONG)[0] is StopKind.TRAILING

@@ -23,6 +23,7 @@ from events.live.settings import MacroEventSpec, load_live_settings
 from events.news.classifier import ClassificationUnavailableError
 from events.news.store import NewsClassification, NewsItem, NewsStore
 from portfolio.trade_budget import TradeOutcome
+from product_api.notificaciones import messages_from_entries
 from risk.trade_limit import DailyEntryLimit
 from tests.helpers_engine import stock
 from tests.test_engine_live_analysis import SPY, FakeFeed, make_session
@@ -359,6 +360,72 @@ def test_si_claude_no_responde_la_noticia_queda_sin_clasificar() -> None:
     assert store.count() == 1 and len(store.unclassified()) == 1
 
 
+def test_un_proveedor_de_noticias_caido_se_apunta_una_vez_por_racha(tmp_path: Path) -> None:
+    """Con la clave de Finnhub caducada el bot se quedaba sin sus noticias y no lo decía en ningún sitio."""
+    down, broken, journal = [True], [False], MemoryJournal()
+
+    class Finnhub(FakeClient):
+        provider = "finnhub"
+
+        def fetch(self, *, since: datetime) -> list[NewsItem]:
+            if down[0]:
+                raise OSError("HTTP Error 401: Unauthorized")
+            return []
+
+    class Classifier(FakeClassifier):
+        def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
+            if broken[0]:
+                raise KeyError("sentido")
+            return super().classify(item, classified_at=classified_at)
+
+    source = build_pro(
+        LiveProConfig(news=True),
+        universe=[SPY],
+        journal=journal,
+        mode="paper",
+        state_dir=tmp_path,
+        analysis_enabled=True,
+        store=NewsStore(),
+        news_clients=[Finnhub(), FakeClient()],
+        classifier=Classifier(),
+    ).news
+    assert source is not None
+
+    def after(minutes: int) -> list[str]:
+        source.important_news(as_of=NOW + timedelta(minutes=minutes))
+        return [n.message for n in journal.notes]
+
+    first = "noticias: finnhub: OSError: HTTP Error 401: Unauthorized"
+    broken[0] = True
+    assert after(0) == [first, "noticias: clasificar: KeyError: 'sentido'"]
+    assert len(after(5)) == len(after(10)) == 2, "la misma racha no se repite en cada pasada"
+    broken[0] = False
+    assert source.important_news(as_of=NOW + timedelta(minutes=15)), "la del otro proveedor sí se usa"
+    down[0] = False
+    assert len(after(20)) == 2
+    down[0] = True
+    assert after(25)[2:] == [first]
+    assert messages_from_entries([{"tipo": "note", "at": NOW.isoformat(), "mensaje": first}]) == []  # solo al diario
+
+
+def test_encender_las_noticias_no_clasifica_los_meses_grabados_en_sombra() -> None:
+    """``ibkr_news`` graba miles de titulares sin clasificar. Al encender ``news``, ponerse al día de golpe tenía el
+    motor parado (y a Claude cobrando) por noticias que ya no pueden disparar nada."""
+    store = NewsStore()
+    for hours in range(3, 500):
+        old = NOW - timedelta(hours=hours)
+        store.add(NewsItem(f"vieja{hours}", "ibkr", old, "SPY misses estimates", symbols=("SPY",)), old)
+    recent = NOW - timedelta(minutes=30)
+    store.add(NewsItem("reciente", "ibkr", recent, "SPY misses estimates", symbols=("SPY",)), recent)
+    assert news_refresher(store, [], FakeClassifier())(NOW) == 1
+    assert [n.item.news_id for n in store.classified()] == ["reciente"]
+    many = NewsStore()
+    for n in range(30):
+        many.add(NewsItem(str(n), "ibkr", recent, "x"), recent)
+    refresh = news_refresher(many, [], FakeClassifier(), limit=20)
+    assert [refresh(NOW), refresh(NOW)] == [20, 10], "lo que no cabe en una pasada queda para la siguiente"
+
+
 # ---------------------------------------------------------------------------------------------- informes
 
 
@@ -429,6 +496,33 @@ def test_lo_enviado_sobrevive_a_un_reinicio_y_un_fallo_no_lanza(tmp_path: Path) 
     assert any("informe: error RuntimeError" in n.message for n in journal.notes)
 
 
+def test_un_informe_que_falla_se_apunta_una_vez_y_se_sigue_intentando(tmp_path: Path) -> None:
+    """Cada nota de error es un aviso al móvil: con un fallo fijo salía uno cada 5 minutos durante 3 horas."""
+
+    class Flaky(EventCalendar):
+        broken = True
+
+        def upcoming(self, as_of: datetime, horizon: timedelta) -> list[ScheduledEvent]:
+            if self.broken:
+                raise RuntimeError("calendario roto")
+            return []
+
+    journal = MemoryJournal()
+    r = runner(tmp_path, None, journal)
+    calendar = r.calendar = Flaky([], load_live_settings().calendar)
+
+    def errors() -> int:
+        return sum("informe: error" in n.message for n in journal.notes)
+
+    for minutes in range(0, 60, 5):
+        assert r.tick(CLOSE_AT + timedelta(minutes=minutes)) is None
+    assert errors() == 1
+    calendar.broken = False
+    assert r.tick(CLOSE_AT + timedelta(hours=1)) == "cierre", "en cuanto se puede, el informe sale"
+    calendar.broken = True
+    assert r.tick(CLOSE_AT + timedelta(days=1)) is None and errors() == 2, "otro día se vuelve a apuntar"
+
+
 def test_la_sesion_lanza_el_informe_desde_el_bucle(tmp_path: Path) -> None:
     journal = MemoryJournal()
     session, _, _ = make_session(tmp_path, None, journal)
@@ -457,6 +551,31 @@ def test_live_pro_apagado_por_defecto_y_validacion() -> None:
 def test_el_mapa_de_simbolos_no_incluye_cripto() -> None:
     btc = Instrument("BTC/USD", AssetClass.CRYPTO, "USD")
     assert instrument_map([SPY, btc]) == {"SPY": SPY}
+
+
+def test_con_clave_de_claude_pero_sin_su_paquete_el_motor_arranca(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claude solo explica: que falte el paquete ``anthropic`` no puede impedir que el motor opere."""
+
+    def missing() -> None:
+        raise ClassificationUnavailableError("falta el paquete 'anthropic'")
+
+    monkeypatch.setattr("engine.live_pro.make_anthropic_llm", missing)
+    parts = build_pro(
+        LiveProConfig(news=True, briefings=True),
+        universe=[SPY],
+        journal=MemoryJournal(),
+        mode="paper",
+        state_dir=tmp_path,
+        analysis_enabled=True,
+        store=NewsStore(),
+        news_clients=[FakeClient()],
+    )
+    assert parts.news is not None and parts.briefing is not None and parts.briefing.llm is None
+    assert "falta el paquete 'anthropic'" in capsys.readouterr().err
+    parts.news.important_news(as_of=NOW)
+    assert parts.news.errors == [], "las noticias se clasifican con reglas"
 
 
 def test_build_pro_monta_lo_pedido_con_objetos_falsos(tmp_path: Path) -> None:
@@ -527,6 +646,7 @@ def test_el_bucle_lanza_los_informes_aunque_los_mercados_esten_cerrados(
 
     monkeypatch.setattr(live, "build_session", lambda **kw: stub)
     monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "auto_retrain", lambda *a: None)
     monkeypatch.setattr(
         EngineConfig, "from_config", classmethod(lambda cls: EngineConfig(journal_path=tmp_path / "j.jsonl"))
     )

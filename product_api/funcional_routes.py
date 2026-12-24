@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from engine.journal import read_journal
+from product_api.diario import read_journal
 from product_api.funcional import (
     RUN_NAME,
     HealthInputs,

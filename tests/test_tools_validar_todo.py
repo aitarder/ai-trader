@@ -7,17 +7,21 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 import yaml
 
 from core.contracts import AssetClass, Bar, Instrument
 from data.config import load_data_config
-from data.store import BarStore, MemoryBackend
+from data.store import BarStore, MemoryBackend, PointInTimeReader
+from engine import strategy_roster
 from tests.helpers_engine import make_bars, random_walk
 from tools import validar_todo as vt
 from validation.advanced import load_advanced_settings
 from validation.config import load_validation_settings
+from validation.report import ValidationReport
 from validation.trial_registry import TrialRegistry
 from validation.walk_forward import WalkForwardConfig
 
@@ -143,6 +147,7 @@ def test_de_punta_a_punta_con_datos_sinteticos(universe_file: Path, tmp_path: Pa
     assert trend.report is not None and trend.plateau is not None
     assert {c.name for c in trend.report.checks} >= {"cpcv_paths", "pbo", "robustness_plateau", "mc_drawdown"}
     assert registry.n_trials("trend_v1") > 1  # cada variante de la rejilla quedó registrada
+    assert {t.dataset for t in registry.trials()} == {vt.dataset_id([_instrument(s) for s in SYMBOLS], "1d")}
     assert "| trend_v1 |" in text and "OMITIDA" in text and "MODO RÁPIDO" in text
     assert "trailing: no disponible" in text
 
@@ -165,6 +170,56 @@ def test_cli_escribe_el_informe(universe_file: Path, tmp_path: Path, monkeypatch
     assert code == 0
     files = list(out.glob("validacion_*.md"))
     assert len(files) == 1 and files[0].read_text(encoding="utf-8") == "# informe\n"
+
+
+@pytest.mark.parametrize(("mode", "slow_ma"), [("i3", 100.0), ("actuales", 50.0)])
+def test_lo_aprobado_vota_con_los_parametros_que_se_validaron(
+    mode: str, slow_ma: float, universe_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Se validaba trend_v2 con medias 20/100 (I3) y, al aprobarla, votaba con las 20/50 de la config."""
+    approvals = tmp_path / "engine_state" / "strategies_approved.json"
+    monkeypatch.setattr(strategy_roster, "roster_settings", lambda: (approvals, 24.0))
+    monkeypatch.setattr("engine.narrator.append_notices", lambda *_: None)
+    metrics = SimpleNamespace(sharpe=0.8, n_trades=200, max_drawdown=0.1)
+    report = cast(ValidationReport, SimpleNamespace(passed=True, checks=(), metrics=metrics))
+    outcomes = [vt.StrategyOutcome(sid, "ok", report=report) for sid in ("trend_v2", "trend_v1", "gap_drift_v1")]
+    monkeypatch.setattr(vt, "run_validation", lambda **_: ("# informe\n", outcomes))
+    args = ["--universo", str(universe_file), "--salida", str(tmp_path), "--registro", str(tmp_path / "t.jsonl")]
+    assert vt.main([*args, "--parametros", mode], backend=MemoryBackend()) == 0
+
+    later = datetime.now(UTC) + timedelta(days=2)
+    reader = PointInTimeReader(BarStore(MemoryBackend()))
+    voting = strategy_roster.default_strategies(reader, [], now=later, path=approvals, veto_hours=24.0)
+    by_id = {s.strategy_id: s for s in voting}
+    assert {"trend_v2", "gap_drift_v1"} <= set(by_id)
+    assert by_id["trend_v2"].metadata.params["slow_ma"] == slow_ma
+    assert by_id["trend_v1"].metadata.params["slow_ma"] == 50.0  # las ★ no dependen de la validación
+    results = strategy_roster.read_validation_results(approvals.with_name("validation_results.json"))
+    assert results["trend_v1"]["1d"]["params"]["slow_ma"] == slow_ma
+
+
+def test_el_segundo_informe_del_dia_no_pisa_al_primero(
+    universe_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Con una estrategia por proceso, en cadena, solo quedaba el informe de la última."""
+    monkeypatch.setattr(strategy_roster, "roster_settings", lambda: (tmp_path / "aprobadas.json", 24.0))
+    out = tmp_path / "reports"
+    args = ["--universo", str(universe_file), "--salida", str(out), "--registro", str(tmp_path / "t.jsonl")]
+    for text in ("# trend_v1\n", "# gap_drift_v1\n"):
+        monkeypatch.setattr(vt, "run_validation", lambda text=text, **_: (text, []))
+        assert vt.main(args, backend=MemoryBackend()) == 0
+        shown = re.search(r"^Informe: (.+)$", capsys.readouterr().out, re.MULTILINE)
+        assert shown is not None and Path(shown.group(1)).read_text(encoding="utf-8") == text
+    assert sorted(f.read_text(encoding="utf-8") for f in out.glob("validacion_*.md")) == [
+        "# gap_drift_v1\n",
+        "# trend_v1\n",
+    ]
+
+
+def test_los_datos_de_la_validacion_distinguen_activos_y_velas() -> None:
+    etf, stock = [_instrument("AAA"), _instrument("BBB")], [Instrument("AAA", AssetClass.STOCK, exchange="NYSE")]
+    assert vt.dataset_id(etf, "1d") == vt.dataset_id(etf[::-1], "1d")
+    assert len({vt.dataset_id(etf, "1d"), vt.dataset_id(etf, "1h"), vt.dataset_id(stock, "1d")}) == 3
 
 
 def test_cli_sin_datos_da_error_claro(universe_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -39,6 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any
 
+from core.files import utf8_output
 from core.paths import HOME_ENV, REPO_DIR
 
 APP_NAME = "AI Trader"
@@ -98,6 +99,7 @@ def run_module(argv: Sequence[str]) -> int:
         return 2
     module = argv[1]
     sys.argv = [module, *argv[2:]]
+    utf8_output()  # sin esto, en Windows todos los backtests lanzados desde la app acababan en error
     try:
         runpy.run_module(module, run_name="__main__", alter_sys=True)
     except SystemExit as exc:
@@ -154,19 +156,22 @@ def _default_serve(port: int) -> None:
     global _active_hub
     import uvicorn  # type: ignore[import-not-found,unused-ignore]
 
+    from product_api import limpieza
     from product_api.app import create_app
+    from product_api.red import event_loop
 
     app = create_app()
     hub = app.state.bot_local
     _active_hub = hub
     app.state.notifier.start()  # avisos al móvil (ntfy): el bucle no hace nada mientras no haya tema
+    limpieza.start()  # carpetas temporales de servidores y motores que se cerraron a la fuerza
     try:
         hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
         hub.watch_team_listener(lambda: start_team_panel(app, hub, port))  # compañeros y móvil, por Tailscale
     except Exception as exc:  # el bot no debe impedir que abra la app
         print(f"Bot local: {exc}", flush=True)
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None)
+        uvicorn.run(app, host="127.0.0.1", port=port, log_config=None, loop=event_loop())
     finally:
         shutdown_hub()
 
@@ -316,6 +321,7 @@ def main(
 
 def _ensure_streams() -> None:
     """Empaquetado sin consola, ``sys.stdout``/``stderr`` pueden ser ``None``: los manda a un archivo."""
+    utf8_output()  # antes de escribir nada: la carpeta del usuario puede llevar letras que cp1252 no tiene
     if sys.stdout is not None and sys.stderr is not None:
         return
     log_dir = user_data_dir()

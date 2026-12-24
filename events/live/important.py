@@ -70,7 +70,7 @@ def important_news(
         raise ValueError("min_importance en [0, 1] y max_age > 0")
     clock = NewsEventSource(store, instruments)
     out: list[ImportantNews] = []
-    for stored in store.classified():
+    for stored in clock.recent(as_of, max_age):
         cls = stored.classification
         if cls is None or not cls.valid or cls.severity < min_importance:
             continue

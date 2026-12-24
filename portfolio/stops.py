@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from core.contracts import Bar, Direction, Horizon, Signal, StopKind
+
+_VERSION = re.compile(r"_v\d+$")
+
+
+def family(strategy_id: str) -> str:
+    """La estrategia sin su versión: ``trend_v1`` y ``trend_v2`` son ``trend`` (miran lo mismo)."""
+    return _VERSION.sub("", strategy_id)
 
 
 def true_range(bar: Bar, prev_close: float) -> float:
@@ -61,7 +69,8 @@ def choose_stop_kind(
         return StopKind.TRAILING, "stop trailing (forzado por config)"
     in_favor = [s for s in signals if s.direction is direction]
     total = sum(s.strength * s.confidence for s in in_favor)
-    trend = sum(s.strength * s.confidence for s in in_favor if s.strategy_id in policy.trend_strategies)
+    trending_families = {family(sid) for sid in policy.trend_strategies}  # trend_v2 sigue tendencias igual que trend_v1
+    trend = sum(s.strength * s.confidence for s in in_favor if family(s.strategy_id) in trending_families)
     trending = total > 0 and trend > total / 2
     if horizon in policy.trailing_horizons and trending:
         return StopKind.TRAILING, f"stop trailing (tendencia {trend / total:.0%} del voto, horizonte {horizon.value})"

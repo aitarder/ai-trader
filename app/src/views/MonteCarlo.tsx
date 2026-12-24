@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { FanChart, Histogram } from "../components/FanChart";
+import { NumberInput } from "../components/NumberInput";
 import { Card, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
 import { compactNumber, money, num, pct } from "../lib/format";
@@ -168,14 +169,14 @@ function AssetMonteCarloCard() {
   const assets = useResource<{ activos: Asset[] }>("/activos", 300_000);
   const list = assets.data?.activos ?? [];
   const [symbol, setSymbol] = useState("");
-  const [horizon, setHorizon] = useState("20");
-  const [stop, setStop] = useState("5");
+  const [horizon, setHorizon] = useState(20);
+  const [stop, setStop] = useState(5);
   const [direction, setDirection] = useState("long");
   useEffect(() => {
     if (!symbol && list.length) setSymbol(list[0]!.simbolo);
   }, [list, symbol]);
-  const stopFrac = Math.min(0.5, Math.max(0.005, Number(stop) / 100 || 0.05));
-  const h = Math.min(250, Math.max(1, Math.round(Number(horizon)) || 20));
+  const stopFrac = Number((stop / 100).toFixed(6));
+  const h = Math.round(horizon);
   const path = symbol
     ? `/montecarlo/activo?simbolo=${encodeURIComponent(symbol)}&horizonte=${h}&stop=${stopFrac}&direccion=${direction}&simulaciones=2000`
     : null;
@@ -212,11 +213,11 @@ function AssetMonteCarloCard() {
         </label>
         <label>
           Horizonte (velas)
-          <input className="input" style={{ height: 30, width: 90 }} type="number" min={1} max={250} value={horizon} onChange={(e) => setHorizon(e.target.value)} />
+          <NumberInput className="input" style={{ height: 30, width: 90 }} min={1} max={250} step={1} value={h} onChange={(n) => n !== null && setHorizon(n)} />
         </label>
         <label>
           Stop (% del precio)
-          <input className="input" style={{ height: 30, width: 90 }} type="number" min={0.5} max={50} step={0.5} value={stop} onChange={(e) => setStop(e.target.value)} />
+          <NumberInput className="input" style={{ height: 30, width: 90 }} min={0.5} max={50} step={0.5} value={stop} onChange={(n) => n !== null && setStop(n)} />
         </label>
       </div>
       {list.length === 0 && assets.data ? (

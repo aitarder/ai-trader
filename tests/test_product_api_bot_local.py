@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from core.paths import HOME_ENV
 from product_api.bot_local import (
     NEEDS_HUMAN,
     RUNNING,
@@ -207,12 +208,14 @@ def test_tail_file(tmp_path: Path) -> None:
     assert tail_file(f, 3) == ["l497", "l498", "l499"]
 
 
-def test_sidecar_no_arranca_el_motor_dos_veces(tmp_path: Path) -> None:
+def test_sidecar_no_arranca_el_motor_dos_veces(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Con «este ordenador es el bot» activo, el motor lo lleva el gestor y no el arranque antiguo del servidor."""
     import io
 
     from product_api import sidecar
 
+    monkeypatch.chdir(tmp_path)  # ``main`` cambia la carpeta y AI_TRADER_HOME: que no les quede a los demás tests
+    monkeypatch.setenv(HOME_ENV, str(tmp_path))
     started: list[Path] = []
     (tmp_path / "bot_local.json").write_text('{"activo": true}', encoding="utf-8")
     sidecar.main(

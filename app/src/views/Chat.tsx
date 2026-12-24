@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import { Card } from "../components/ui";
-import { ApiError, useApiClient, useResource } from "../lib/api";
+import { useResource } from "../lib/api";
+import { useConversation } from "../lib/chat";
 import { money } from "../lib/format";
 import { useSettings } from "../lib/settings";
-import type { ChatAvailability, ChatMessage, ChatReply } from "../lib/types";
+import type { ChatAvailability } from "../lib/types";
 
 // Chat con el agente: preguntas libres sobre la cuenta, las operaciones y el diario. Contesta Claude (vía la API
 // del motor, con su límite de gasto) usando solo los datos del motor. Solo explica: nunca opera.
@@ -18,59 +19,25 @@ const SUGGESTIONS = [
   "¿Cuánto me están costando las comisiones y el spread?",
 ];
 
-const storeKey = (demo: boolean) => `ai-trader.chat.${demo ? "demo" : "motor"}.v1`;
-
-function loadHistory(demo: boolean): ChatMessage[] {
-  try {
-    const raw = localStorage.getItem(storeKey(demo));
-    return raw ? (JSON.parse(raw) as ChatMessage[]) : [];
-  } catch {
-    return [];
-  }
-}
-
 export function Chat() {
   const { settings } = useSettings();
-  const api = useApiClient();
   const avail = useResource<ChatAvailability>("/chat", 60_000);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(settings.demo));
+  const { messages, busy, spend, send: ask, clear } = useConversation();
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [spend, setSpend] = useState<{ gastado: number; presupuesto: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => setMessages(loadHistory(settings.demo)), [settings.demo]);
   useEffect(() => {
-    localStorage.setItem(storeKey(settings.demo), JSON.stringify(messages.slice(-60)));
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, settings.demo]);
+  }, [messages]);
 
   const available = avail.data?.disponible ?? false;
 
   const send = async (text: string) => {
-    const q = text.trim();
-    if (!q || busy) return;
-    const history = messages.filter((m) => !m.error).map((m) => ({ rol: m.rol, texto: m.texto }));
-    setMessages((m) => [...m, { rol: "usuario", texto: q, at: new Date().toISOString() }]);
+    if (busy) return;
     setDraft("");
-    setBusy(true);
-    try {
-      const r = await api<ChatReply>("/chat", { method: "POST", body: { pregunta: q, historial: history } });
-      setMessages((m) => [...m, { rol: "agente", texto: r.respuesta, at: new Date().toISOString() }]);
-      if (r.presupuesto_mes > 0) setSpend({ gastado: r.gastado_mes, presupuesto: r.presupuesto_mes });
-    } catch (e) {
-      const msg =
-        e instanceof ApiError
-          ? e.kind === "sin_conexion"
-            ? "No hay conexión con el motor."
-            : e.message
-          : String(e);
-      setMessages((m) => [...m, { rol: "agente", texto: msg, at: new Date().toISOString(), error: true }]);
-    } finally {
-      setBusy(false);
-      inputRef.current?.focus();
-    }
+    await ask(text);
+    inputRef.current?.focus();
   };
 
   const budget =
@@ -91,7 +58,7 @@ export function Chat() {
         <div className="banner offline" style={{ borderRadius: "var(--radius)", border: 0 }} role="status">
           <span className="dot bad" />
           <span>
-            <strong>Sin conexión con el motor.</strong> El chat necesita la API del motor.
+            <strong>{avail.error.message}</strong> El chat necesita la API del motor.
           </span>
         </div>
       ) : null}
@@ -184,7 +151,7 @@ export function Chat() {
           {budget ? ` Gastado este mes: ${money(budget.gastado)} de ${money(budget.presupuesto)}.` : ""}
         </span>
         {messages.length ? (
-          <button className="btn small ghost" style={{ marginLeft: "auto" }} onClick={() => setMessages([])}>
+          <button className="btn small ghost" style={{ marginLeft: "auto" }} disabled={busy} onClick={clear}>
             Borrar conversación
           </button>
         ) : null}

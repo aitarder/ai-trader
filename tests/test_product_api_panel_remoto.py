@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import socket
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -11,6 +15,7 @@ from typing import Any
 import pytest
 
 from product_api import __main__ as entry
+from product_api.notificaciones import Notifier
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,6 +28,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> dict[str, Any]:
 
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=fake_run))
     monkeypatch.setattr(sys, "argv", ["product_api", *argv])
+    monkeypatch.setattr(Notifier, "start", lambda self: None)  # su hilo seguiría vivo, con el .env de este ordenador
     assert entry.main() == 0
     return calls
 
@@ -105,7 +111,7 @@ def test_el_panel_se_reintenta_y_sigue_al_interruptor(tmp_path: Path) -> None:
         tmp_path,
         ConexionesService(tmp_path, use_keyring=False, env={}),
         service=BotLocalService(tmp_path),
-        listener=tailscale_app.TeamListener(FakeServer),
+        listener=tailscale_app.TeamListener(FakeServer, probe=lambda _host, _port: True),
     )
     ips: list[str | None] = [None, None, "100.64.0.1"]
 
@@ -123,3 +129,146 @@ def test_el_panel_se_reintenta_y_sigue_al_interruptor(tmp_path: Path) -> None:
     hub.apply_panel()
     assert wait_until(lambda: not hub.listener.listening)
     hub.shutdown()
+
+
+class QuietServer:
+    """Servidor falso: su hilo sigue vivo hasta que se le pide parar, conteste o no."""
+
+    made: list[tuple[str, int]] = []
+
+    def __init__(self, app: object, host: str, port: int) -> None:
+        self.should_exit = False
+        self.made.append((host, port))
+
+    def run(self) -> None:
+        while not self.should_exit:
+            time.sleep(0.005)
+
+
+def test_el_panel_se_vuelve_a_abrir_si_deja_de_contestar(tmp_path: Path) -> None:
+    """Tras hibernar o cambiar de cuenta de Tailscale el hilo seguía vivo: la app decía «escuchando» y el móvil no
+    entraba hasta cerrar y abrir la app."""
+    pytest.importorskip("fastapi")
+    from product_api import tailscale_app
+    from product_api.bot_local import BotLocalService
+    from product_api.bot_local_routes import BotLocalHub
+    from product_api.conexiones import ConexionesService
+    from tests.helpers_bot_local import wait_until
+
+    ip = ["100.64.0.1"]
+    probes: list[str] = []
+
+    def probe(host: str, _port: int) -> bool:
+        probes.append(host)
+        return host == ip[0]
+
+    QuietServer.made = []
+    hub = BotLocalHub(
+        tmp_path,
+        ConexionesService(tmp_path, use_keyring=False, env={}),
+        service=BotLocalService(tmp_path),
+        listener=tailscale_app.TeamListener(QuietServer, probe=probe),
+    )
+    hub.service.set_config({"panel_equipo": True})
+
+    def start() -> None:
+        hub.start_team_listener(object(), port=8765, ip=ip[0], allowed=True, why_not=None)
+
+    hub.watch_team_listener(start, every=0.01)
+    assert wait_until(lambda: len(probes) > 3)
+    assert QuietServer.made == [("100.64.0.1", 8765)]  # mientras contesta, no se toca
+    ip[0] = "100.64.0.9"
+    assert wait_until(lambda: hub.listener.address == "http://100.64.0.9:8765")
+    assert QuietServer.made == [("100.64.0.1", 8765), ("100.64.0.9", 8765)] and hub.listener.listening
+    hub.shutdown()
+
+
+def test_un_fallo_suelto_de_la_comprobacion_no_cierra_el_panel() -> None:
+    from product_api import tailscale_app
+
+    answers = [False, True, False, False]
+    listener = tailscale_app.TeamListener(QuietServer, probe=lambda _h, _p: answers.pop(0))
+    assert not listener.lost()  # sin abrir no hay nada que perder
+    assert listener.start(object(), ip="100.64.0.1", port=8765, allowed=True)
+    assert [listener.lost() for _ in range(4)] == [False, False, False, True]
+    assert not listener.listening and listener.address is None
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # uvicorn cierra su hilo
+def test_si_el_puerto_esta_ocupado_lo_dice_y_lo_sigue_intentando() -> None:
+    """Con el servidor de verdad: el hilo se cerraba solo y la app no decía por qué no se podía entrar."""
+    pytest.importorskip("uvicorn")
+    from product_api import tailscale_app
+    from tests.helpers_bot_local import wait_until
+
+    async def app(_scope: Any, _receive: Any, _send: Any) -> None:
+        raise AssertionError("nadie pide nada")
+
+    listener = tailscale_app.TeamListener()
+    with socket.create_server(("127.0.0.1", 0)) as busy:
+        port = busy.getsockname()[1]
+        assert listener.start(app, ip="127.0.0.1", port=port, allowed=True)
+        assert wait_until(lambda: not listener.listening)
+        assert listener.start(app, ip="127.0.0.1", port=port, allowed=True)
+        assert listener.problem is not None and str(port) in listener.problem
+        assert wait_until(lambda: not listener.listening)
+    listener.start(app, ip="127.0.0.1", port=port, allowed=True)
+    assert wait_until(lambda: tailscale_app.accepts_connections("127.0.0.1", port))
+    assert not listener.lost() and listener.problem is None and listener.listening
+    listener.stop()
+    assert not listener.listening
+
+
+def test_en_windows_una_conexion_cortada_no_cierra_el_puerto() -> None:
+    """El bucle de serie de Windows deja de escuchar tras un WinError 64 (python/cpython#93821)."""
+    pytest.importorskip("fastapi")
+    from product_api.red import event_loop
+
+    assert event_loop("win32") == "asyncio:SelectorEventLoop"
+    assert event_loop("darwin") == event_loop("linux") == "auto"
+    uvicorn = pytest.importorskip("uvicorn")
+    loop = uvicorn.Config(object(), loop=event_loop("win32")).get_loop_factory()
+    assert loop is asyncio.SelectorEventLoop
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="usa un programa falso de sh")
+def test_un_aparato_con_tildes_se_lee_bien_en_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tailscale escribe en UTF-8 y Windows lo leía como cp1252: con «Í» o «Á» en un nombre decía que no responde."""
+    pytest.importorskip("fastapi")
+    from product_api import red, tailscale_app
+
+    answer = {
+        "BackendState": "Running",
+        "Self": {"TailscaleIPs": ["100.64.0.2"], "DNSName": "mío.tail.ts.net."},
+        "Peer": {"a": {"HostName": "PORTÁTIL DE MARÍA", "TailscaleIPs": ["100.64.0.1"], "Online": True}},
+    }
+    (tmp_path / "estado.json").write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
+    program = tmp_path / "tailscale"
+    program.write_text(f"#!/bin/sh\ncat '{tmp_path / 'estado.json'}'\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr(red, "_tailscale_cmd", lambda: str(program))
+    monkeypatch.setattr("locale.getencoding", lambda: "cp1252")
+    monkeypatch.setattr("subprocess._text_encoding", lambda: "cp1252")
+    status = red.tailscale_status()
+    assert status is not None and [p.name for p in red.parse_status(status)[1]] == ["PORTÁTIL DE MARÍA"]
+    out = tailscale_app.estado(platform="win32")
+    assert out["sesion"] and out["nombre"] == "mío.tail.ts.net"
+
+
+def test_otro_programa_en_ese_puerto_no_rompe_la_busqueda() -> None:
+    """Si en un aparato de la red contesta algo que no es HTTP, «Buscar el bot» daba error 500."""
+    pytest.importorskip("fastapi")
+    from product_api import red
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def answer() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        assert red.probe("127.0.0.1", server.getsockname()[1]) is None
+        thread.join(5)

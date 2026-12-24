@@ -12,23 +12,27 @@ Dos piezas:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import os
 import re
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
+from core.files import publish, replace_file, temporary_for
 from data.corporate_actions import ADJUSTABLE_CLASSES, CorporateActionSource, adjust_bars, applicable_actions
 
 # Tope de velas en memoria de ``ParquetBackend`` (~300 bytes cada una → ~120 MB como mucho). Cabe de sobra el universo
 # del motor en vivo (100 valores x ~3.500 velas de 1 h); una investigación con miles de valores va rotando (LRU).
 DEFAULT_CACHE_BARS = 400_000
+
+_Only = Literal["first", "last"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +87,8 @@ class ParquetBackend:
 
     Parquet se lee directamente desde DuckDB o Polars para análisis. Necesita ``pyarrow``
     (``pip install -e ".[data]"``). La escritura es atómica (archivo temporal + renombrado) para no dejar
-    archivos a medias si se corta la luz o el proceso.
+    archivos a medias si se corta la luz o el proceso. Si aun así un archivo no se puede leer, se aparta (``.roto``) y
+    el activo cuenta como si no tuviera velas: se vuelven a bajar. Antes un solo archivo dañado paraba el motor entero.
     """
 
     _COLUMNS = ("timestamp", "available_at", "open", "high", "low", "close", "volume")
@@ -144,10 +149,18 @@ class ParquetBackend:
         self._remember(path, signature, tuple(bars))
         return bars
 
-    def _read(self, path: Path, instrument: Instrument) -> list[Bar]:
-        import pyarrow.parquet as pq
+    def last(self, instrument: Instrument) -> Bar | None:
+        """Su última vela, sin convertir las demás: la app la pide de cientos de activos a la vez."""
+        path = self._path(instrument)
+        signature = self._signature(path)
+        if signature is None:
+            return None
+        cached = self._recall(path, signature)
+        bars = cached if cached is not None else self._read(path, instrument, only="last")
+        return bars[-1] if bars else None
 
-        rows: list[dict[str, Any]] = pq.read_table(path, columns=list(self._COLUMNS)).to_pylist()
+    def _read(self, path: Path, instrument: Instrument, only: _Only | None = None) -> list[Bar]:
+        rows = _read_rows(path, self._COLUMNS, only=only)
         return [
             Bar(
                 instrument=instrument,
@@ -185,9 +198,9 @@ class ParquetBackend:
         )
         path = self._path(instrument)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".parquet.tmp")
+        tmp = temporary_for(path)
         pq.write_table(table, tmp)
-        os.replace(tmp, path)
+        publish(tmp, path)
         signature = self._signature(path)
         if signature is not None:
             self._remember(path, signature, tuple(bars))
@@ -195,18 +208,40 @@ class ParquetBackend:
     def instruments(self) -> list[Instrument]:
         if not self._root.exists():
             return []
-        import pyarrow.parquet as pq
-
         out: list[Instrument] = []
         for path in sorted(self._root.glob("*/*.parquet")):
-            meta = pq.read_table(path, columns=["symbol", "asset_class", "currency", "exchange"]).slice(0, 1)
-            rows: list[dict[str, Any]] = meta.to_pylist()
+            rows = _read_rows(path, ("symbol", "asset_class", "currency", "exchange"), only="first")
             if rows:
                 r = rows[0]
                 out.append(
                     Instrument(str(r["symbol"]), AssetClass(r["asset_class"]), str(r["currency"]), r["exchange"])
                 )
         return out
+
+
+def _read_rows(path: Path, columns: Sequence[str], *, only: _Only | None = None) -> list[dict[str, Any]]:
+    """Filas de un Parquet (o solo la primera o la última). Si está dañado se aparta (``<nombre>.roto``), se avisa y
+    cuenta como vacío."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    try:
+        table = pq.read_table(path, columns=list(columns))
+        if only is not None:
+            table = table.slice(0 if only == "first" else max(table.num_rows - 1, 0), 1)
+        rows: list[dict[str, Any]] = table.to_pylist()
+        return rows
+    except (pa.ArrowException, OSError, UnicodeDecodeError) as exc:
+        if isinstance(exc, OSError) and exc.errno is not None:
+            raise  # no se ha podido abrir (bloqueado por otro programa, permisos): el archivo está bien
+        broken = path.with_name(f"{path.name}.roto")
+        print(
+            f"AVISO: velas dañadas en {path} ({exc}): se apartan en {broken.name} y se vuelven a bajar.",
+            file=sys.stderr,
+        )
+        with contextlib.suppress(OSError):
+            replace_file(path, broken)
+        return []
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -274,10 +309,16 @@ class PointInTimeReader:
     (necesita ``actions``). Es lo que deben ver estrategias y director: sin esto un split parece un desplome.
     La vela más reciente sale con su precio real; solo cambian las anteriores a cada ex-date (detalles y la única
     excepción en ``data/corporate_actions.py``).
+    ``remember=False``: no guarda en memoria lo leído (para recorrer cientos de activos una vez cada uno).
     """
 
     def __init__(
-        self, store: BarStore, *, adjusted: bool = False, actions: CorporateActionSource | None = None
+        self,
+        store: BarStore,
+        *,
+        adjusted: bool = False,
+        actions: CorporateActionSource | None = None,
+        remember: bool = True,
     ) -> None:
         if adjusted and actions is None:
             raise ValueError("adjusted=True necesita una fuente de acciones corporativas (actions)")
@@ -286,6 +327,7 @@ class PointInTimeReader:
         self._store = store
         self._adjusted = adjusted
         self._actions = actions
+        self._remember = remember
         # Último resultado de ``_known`` por activo: en un paso se pide el mismo activo con el mismo ``as_of`` muchas
         # veces (momentum compara cada valor con todos los demás). Vale mientras no cambien ``as_of`` ni el almacén.
         self._memo: dict[Instrument, tuple[datetime, int, list[Bar]]] = {}
@@ -307,7 +349,8 @@ class PointInTimeReader:
         if memo is not None and memo[0] == as_of and memo[1] == generation:
             return memo[2]
         known = [b for b in self._store._all_bars(instrument) if b.available_at <= as_of]
-        self._memo[instrument] = (as_of, generation, known)
+        if self._remember:
+            self._memo[instrument] = (as_of, generation, known)
         return known
 
     def bars(self, instrument: Instrument, start: datetime, end: datetime, *, as_of: datetime) -> list[Bar]:

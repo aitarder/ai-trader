@@ -4,7 +4,7 @@ import { ExportButton } from "../components/ExportButton";
 import { Icon } from "../components/Icon";
 import { Card, Delta, Empty, ErrorState, Segmented } from "../components/ui";
 import { useResource } from "../lib/api";
-import { compactNumber, dateShort, frameName, money, num, pct, signedMoney, strategyName } from "../lib/format";
+import { compactNumber, count, dateShort, frameName, money, num, pct, signedMoney, strategyName } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { StatGroup, Stats } from "../lib/types";
 import { InformeSemanal } from "./InformeSemanal";
@@ -87,7 +87,7 @@ export function Estadisticas() {
             <div className="banner demo" style={{ borderRadius: "var(--radius)", border: 0, padding: "10px 16px" }} role="note">
               <Icon name="info" />
               <span>
-                <strong>Solo {r.operaciones} operaciones.</strong> Con menos de ~30, los porcentajes cambian mucho con
+                <strong>Solo {count(r.operaciones, "operación", "operaciones")}.</strong> Con menos de ~30, los porcentajes cambian mucho con
                 cada operación: tómalos como orientación, no como prueba.
               </span>
             </div>
@@ -98,7 +98,7 @@ export function Estadisticas() {
               <div className="tile-label">Acierto</div>
               <div className="tile-value">{pct(r.acierto, 1)}</div>
               <div className="tile-note">
-                {r.ganadoras} ganadoras de {r.operaciones} operaciones
+                {count(r.ganadoras, "ganadora", "ganadoras")} de {count(r.operaciones, "operación", "operaciones")}
               </div>
             </div>
             <div className="card tile">
@@ -106,7 +106,7 @@ export function Estadisticas() {
               <div className="tile-value">
                 <Delta value={r.resultado_neto ?? 0}>{signedMoney(r.resultado_neto)}</Delta>
               </div>
-              <div className="tile-note">Tras {money(r.costes_totales)} de costes</div>
+              <div className="tile-note">Tras {money(r.costes)} de costes</div>
             </div>
             <div className="card tile">
               <div className="tile-label">Profit factor</div>
@@ -150,7 +150,7 @@ export function Estadisticas() {
                   <KV label="Sortino (anual)" value={num(s.cuenta.sortino, 2)} />
                 </dl>
               </Card>
-              <Card title="Control de riesgo" subtitle={`${s.decisiones.total} decisiones en el periodo`}>
+              <Card title="Control de riesgo" subtitle={`${count(s.decisiones.total, "decisión", "decisiones")} en el periodo`}>
                 <dl className="kv" style={{ gridTemplateColumns: "1fr 1fr 1fr", margin: 0 }}>
                   <KV label="Aprobadas" value={String(s.decisiones.approve)} />
                   <KV label="Reducidas" value={String(s.decisiones.reduce)} />
@@ -176,7 +176,7 @@ export function Estadisticas() {
 
           <Card
             title="Por estrategia"
-            subtitle={`Cómo le va a cada una según votó · ${s.atribuidas} de ${r.operaciones} operaciones con su decisión de entrada`}
+            subtitle={`Cómo le va a cada una según votó · ${s.atribuidas} de ${count(r.operaciones, "operación", "operaciones")} con su decisión de entrada`}
             flush
           >
             {s.por_estrategia.length === 0 ? (

@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision, RiskVerdict, TradeProposal
+from core.contracts import (
+    AssetClass,
+    Bar,
+    DecisionRecord,
+    Direction,
+    Fill,
+    Instrument,
+    RiskDecision,
+    RiskVerdict,
+    TradeProposal,
+)
 from engine.journal import JsonlJournal
 from engine.live import auto_retrain
 from portfolio.ml_weights import MLConfig, retrain, shadow_samples, shrink_factor
@@ -125,6 +136,30 @@ def _shadow_world(n: int, seed: int = 7) -> tuple[list[DecisionRecord], list[Bar
         decisions.append(DecisionRecord(at, RiskVerdict(proposal, RiskDecision.BLOCK, 0.0, ("cupo",), 1.0), "paper"))
         closes += [100.0, 100.0, 103.0 if up else 97.0] + [100.0] * 7
     return decisions, hourly(T0, closes)
+
+
+def test_las_sombras_de_un_activo_no_dependen_de_los_demas() -> None:
+    """Se etiquetan activo por activo, leyendo una sola vez las velas de cada uno; salen en orden de cierre."""
+    msft = Instrument("MSFT", AssetClass.STOCK)
+    first, bars = _shadow_world(20)
+    second = [
+        replace(d, verdict=replace(d.verdict, proposal=replace(d.verdict.proposal, instrument=msft))) for d in first
+    ]
+    now = T0 + timedelta(days=200)
+    asked: list[Instrument] = []
+
+    class Reader(FakeReader):
+        def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
+            asked.append(instrument)
+            return super().latest(instrument, as_of=as_of, count=count)
+
+    alone = shadow_samples(first, [], FakeReader(bars), shadow_cfg(), now)
+    everything = Reader([*bars, *(replace(b, instrument=msft) for b in bars)])
+    both = shadow_samples([*second, *first], [], everything, shadow_cfg(), now)
+    assert alone and [s for s in both if s.instrument == SPY] == alone
+    assert [replace(s, instrument=SPY) for s in both if s.instrument == msft] == alone
+    assert [s.closed_at for s in both] == sorted(s.closed_at for s in both)
+    assert sorted(i.symbol for i in asked) == ["MSFT", "SPY"]
 
 
 def test_sombras_no_cuentan_para_el_minimo_ni_para_el_registro(tmp_path: Path) -> None:

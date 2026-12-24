@@ -32,6 +32,7 @@ from pathlib import Path
 
 from backtest_and_sim.sim_broker import SimBroker
 from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.files import utf8_output
 from core.interfaces import BarReader, CostEstimator
 from data.config import load_data_config
 from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions, load_actions_csv
@@ -382,6 +383,7 @@ def _parse_day(value: str) -> datetime:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m engine.backtest", description="Backtest completo del motor")
     parser.add_argument("--desde", required=True, type=_parse_day, help="primer día de decisiones (AAAA-MM-DD)")
     parser.add_argument("--hasta", type=_parse_day, default=None, help="último día (por defecto, hoy)")

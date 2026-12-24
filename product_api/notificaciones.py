@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import threading
 import urllib.error
@@ -53,6 +52,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 
+from core.files import read_text, write_text
+from engine.narrator import count
 from product_api.velas import frame_label
 
 ERROR_WORDS = ("error", "parado", "detenido", "kill-switch", "no se pudo", "sin conexión", "descuadre", "fallo")
@@ -77,6 +78,16 @@ SILENT_ALERT_MINUTES = 90.0  # tres latidos: un corte corto de internet o un cam
 HEARTBEAT_ID = "latido-ordenador"
 BLOCK_KEY = "block:"
 BLOCK_TITLE = "Bloqueada por riesgo: "
+# Notas que el motor repite en cada intento mientras dura el fallo: la misma, como mucho una vez cada tanto. Con el
+# Gateway caído salía una cada 5 min (cada 30 s si fallaba el análisis en directo) y gastaban el cupo de ntfy. Las demás
+# salen siempre: si un stop se pierde, vuelve y se pierde otra vez, el segundo aviso es igual al primero y hace falta.
+REPEATED_NOTES = (
+    "error en el paso: ",
+    "análisis en directo: error ",
+    "datos: no se pudo actualizar ",
+    "kill-switch: sin precio válido ",
+)
+REPEAT_MINUTES = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +197,8 @@ def messages_from_entries(entries: Iterable[Mapping[str, Any]]) -> list[Message]
             elif text.startswith(QUIET_NOTES):
                 continue  # descartes normales (van al informe diario) y noticias en sombra (no operan): no al móvil
             elif _ERROR_RE.search(text):
-                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", text[:400], "high", "warning", at))
+                body = text if not symbol or symbol in text else f"{symbol}: {text}"
+                out.append(Message(f"note:{at}:{text[:40]}", "Aviso del motor", body[:400], "high", "warning", at))
     return out
 
 
@@ -214,7 +226,8 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
         name = _PROC_NAMES.get(proc, proc)
         state, since = str(st.get("estado") or ""), str(st.get("desde") or "")
         detail = str(st.get("detalle") or "")[:300]
-        launches = int(st.get("lanzamientos") or 0)
+        # Seguidos: el total desde que se abrió la app no vale (tras días abierta, cada relanzamiento suelto avisaría).
+        launches = int(st.get("caidas_seguidas", st.get("lanzamientos")) or 0)
         if state == "necesita_persona":
             out.append(
                 Message(
@@ -232,7 +245,7 @@ def health_messages(health: Mapping[str, Mapping[str, Any]], now: datetime, aler
                 Message(
                     f"salud:{proc}:relanza:{launches // 10}",
                     f"{name} se cae y se relanza",
-                    f"Lleva {launches} arranques. {detail}",
+                    f"Lleva {launches} arranques seguidos. {detail}",
                     "high",
                     "rotating_light",
                     since,
@@ -284,6 +297,10 @@ def _in_window(message: Message, horizon: datetime | None) -> bool:
     return horizon is None or moment is None or moment >= horizon
 
 
+def _repeated(message: Message) -> bool:
+    return message.key.removeprefix(f"note:{message.at}:").startswith(REPEATED_NOTES)
+
+
 def _rejected_for_good(exc: Exception) -> bool:
     """ntfy rechaza ese aviso en concreto (4xx que no es 429): reintentarlo no sirve y atascaría a los demás."""
     return isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429
@@ -303,7 +320,7 @@ def held_summary(held: Sequence[Message]) -> Message:
     top = min((order.get(m.priority, 2) for m in held), default=2)
     return Message(
         f"silencio:{held[-1].key}",
-        f"AI Trader: {len(held)} avisos mientras estabas en clase",
+        f"AI Trader: {count(len(held), 'aviso', 'avisos')} mientras estabas en clase",
         "\n".join(lines),
         "high" if top <= 1 else "default",
         "school",
@@ -394,10 +411,11 @@ class Notifier:
         # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
         self._blocks: list[Message] = []
         self._blocks_sent_at: datetime | None = None
+        self._told: dict[str, datetime] = {}  # texto de cada nota que se repite → cuándo salió por última vez
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.cursor_path.read_text(encoding="utf-8"))
+            data = json.loads(read_text(self.cursor_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -431,8 +449,6 @@ class Notifier:
         operaciones y bloqueos («block:», «fill:») se perdían siempre y se volvían a mandar cada 30 s hasta gastar el
         cupo diario de ntfy.sh (250 avisos), y entonces ya no salía ningún aviso, tampoco los de salud.
         """
-        self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cursor_path.with_suffix(".tmp")
 
         def rows(messages: Sequence[Message]) -> list[dict[str, str]]:
             return [
@@ -445,8 +461,7 @@ class Notifier:
             data["bloqueos"] = rows(self._blocks)[-500:]
         if self._blocks_sent_at is not None:
             data["bloqueos_enviado"] = self._blocks_sent_at.isoformat()
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, self.cursor_path)
+        write_text(self.cursor_path, json.dumps(data))
 
     def prime(self) -> None:
         """Marca como vistos los avisos que ya había: al encenderlo no llega el historial entero."""
@@ -454,6 +469,22 @@ class Notifier:
             every = messages_from_entries(self.entries())
             horizon = _horizon(every)
             self._save({m.key for m in every if _in_window(m, horizon)})
+
+    def _without_repeats(self, messages: Iterable[Message], now: datetime) -> list[Message]:
+        """Quita las :data:`REPEATED_NOTES` iguales a otra de esta vuelta o de los últimos :data:`REPEAT_MINUTES`."""
+        self._told = {text: at for text, at in self._told.items() if now - at < timedelta(minutes=REPEAT_MINUTES)}
+        told = set(self._told)
+        out = []
+        for m in messages:
+            if _repeated(m):
+                if m.body in told:
+                    continue
+                told.add(m.body)
+            out.append(m)
+        return out
+
+    def _remember(self, messages: Iterable[Message], now: datetime) -> None:
+        self._told.update({m.body: now for m in messages if _repeated(m)})
 
     def _refresh_config(self) -> None:
         if self.config_source is None:
@@ -517,6 +548,7 @@ class Notifier:
             all_new = journal + alerts
             ok = None if self.allowed is None else set(self.allowed())
             wanted = [m for m in journal if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
+            wanted = self._without_repeats(wanted, now)
             urgent = [m for m in alerts if ok is None or TAG_CATEGORY.get(m.tags, "") in ("", *ok)]
             urgent += [m for m in wanted if m.key.startswith(REPORT_KEY)]
             wanted = [m for m in wanted if not m.key.startswith(REPORT_KEY)]
@@ -525,6 +557,7 @@ class Notifier:
             if self.config.is_quiet(now):  # horas de clase: se guarda todo y se manda al terminar
                 seen.update(m.key for m in all_new)
                 self._save(seen & live, [*held, *urgent, *wanted])
+                self._remember(wanted, now)
                 self.last_error = None
                 return 0
 
@@ -539,6 +572,7 @@ class Notifier:
                     skipped = f"aviso rechazado por ntfy y saltado: {type(exc).__name__}: {exc}"
                 seen.update(keys)
                 self._save(seen & live, still_held)  # apuntado al momento: un fallo después no lo repite
+                self._remember((message,), now)
 
             # Bloqueos: se apartan (vistos ya) y salen juntos, como mucho uno cada BLOCK_SUMMARY_MINUTES minutos.
             blocks = [m for m in wanted if m.key.startswith(BLOCK_KEY)]

@@ -14,7 +14,8 @@ Decisiones:
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -28,7 +29,33 @@ from data.sessions import SessionCalendar, SessionClose
 YAHOO_INTRADAY_MAX_DAYS = 727
 YAHOO_MAX_DAYS: dict[str, int] = {"1h": YAHOO_INTRADAY_MAX_DAYS, "30m": 57, "15m": 57}
 
+HUNG_S = 10.0  # lo que espera yfinance a cada petición: tardar eso y no traer nada es que Yahoo no contesta
+
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
+
+
+def _yfinance() -> Any:
+    try:
+        import yfinance
+    except ImportError as exc:
+        raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
+    return yfinance
+
+
+def download_table(symbols: Sequence[str], *, clock: Callable[[], float] = time.monotonic, **options: Any) -> Any:
+    """``yfinance.download`` de varios símbolos (una tabla por símbolo). Antes pide uno, para ver si Yahoo contesta.
+
+    Si Yahoo se traga las peticiones en vez de rechazarlas, ``yfinance`` agota la espera de todas y, con el motor recién
+    arrancado, de una en una: con 90 valores, media hora. El vigilante cerraba el motor a los 20 minutos y al volver a
+    arrancar pasaba lo mismo, sin dar un solo paso hasta que Yahoo contestaba.
+    """
+    yfinance = _yfinance()
+    options = {"group_by": "ticker", "auto_adjust": False, "progress": False, "threads": True, **options}
+    began = clock()
+    first = yfinance.download(list(symbols[:1]), **options)
+    if clock() - began >= HUNG_S and getattr(first, "empty", True):
+        raise DataSourceUnavailableError("Yahoo no contesta")
+    return first if len(symbols) == 1 else yfinance.download(list(symbols), **options)
 
 
 def daily_rows_to_raw(rows: Iterable[DailyRow], session: SessionClose) -> list[RawBar]:
@@ -54,11 +81,7 @@ class YahooSource:
     def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
         if self._interval != "1d":
             return self._fetch_intraday(instrument, start, end)
-        try:
-            import yfinance
-        except ImportError as exc:
-            raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
-
+        yfinance = _yfinance()
         # yfinance trata "end" como exclusivo: pedimos un día más y filtramos después.
         frame: Any = yfinance.Ticker(instrument.symbol).history(
             start=start.astimezone(UTC).date(),
@@ -83,11 +106,7 @@ class YahooSource:
         return [b for b in bars if start <= b.timestamp <= end]
 
     def _fetch_intraday(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
-        try:
-            import yfinance
-        except ImportError as exc:
-            raise DataSourceUnavailableError('falta yfinance: ejecuta  pip install -e ".[sources]"') from exc
-
+        yfinance = _yfinance()
         session = self._sessions.close_for(instrument)
         now = self._now or datetime.now(UTC)
         # Yahoo rechaza pedir más historia de la que guarda (~730 días de 1 h, ~60 de 15/30 min): se recorta el inicio.

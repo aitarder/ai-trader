@@ -156,10 +156,37 @@ def test_informe_del_dia() -> None:
     assert headline.startswith("18-12; cuenta 10.100 $ (+1,0 %)") and "volatilidad de la cartera (2)" in headline
 
 
+def test_de_una_sola_operacion_se_habla_en_singular() -> None:
+    lines = _journal()
+    report = build_report(lines, DAY)
+    assert "; 1 entrada, 1 cierre (+38 $ netos); 5 descartes, " in report.headline()
+    assert "Cerradas 1 (1 gana, 0 pierden): +38 $ netos." in report.phone_text()
+    text = report.markdown()
+    assert "(1 ganadora, 0 perdedoras)" in text and "## Operaciones (1 entrada, 0 cierres decididos)" in text
+    trend = "JPM cierra por encima de su media"
+    only = [e for e in lines if e["type"] in ("fill", "equity") or trend in str(e)]
+    report = build_report(only, DAY)
+    assert "; 1 descarte, el que más frena" in report.headline()
+    assert "(1 descarte)" in report.markdown() and "(1 vez, 100 % de los descartes)" in report.markdown()
+
+
 def test_dia_objetivo_tras_el_cierre_y_fin_de_semana() -> None:
     assert target_day(datetime(2026, 12, 18, 21, 0, tzinfo=UTC)) == date(2026, 12, 17)  # 16:00 NY: aún no
     assert target_day(datetime(2026, 12, 18, 21, 30, tzinfo=UTC)) == DAY  # 16:30 NY
     assert target_day(datetime(2026, 12, 20, 12, 0, tzinfo=UTC)) == DAY  # domingo → viernes
+
+
+def test_en_festivo_no_hay_informe_nuevo_ni_aviso_vacio(tmp_path: Path) -> None:
+    """El 25-12 (viernes, sin bolsa) salía un «Resumen del día» sin nada que contar."""
+    assert target_day(datetime(2026, 12, 25, 22, 0, tzinfo=UTC)) == date(2026, 12, 24)
+    assert target_day(datetime(2026, 12, 28, 15, 0, tzinfo=UTC)) == date(2026, 12, 24)  # lunes: aún el jueves
+    path = tmp_path / "journal.jsonl"
+    path.write_text(json.dumps(_equity("2026-12-24T18:00:00+00:00", 10_000.0)) + "\n", encoding="utf-8")
+    journal = MemoryJournal()
+    runner = DailyReportRunner(path, tmp_path / "informes", journal, "paper")
+    assert runner.tick(datetime(2026, 12, 24, 21, 30, tzinfo=UTC)) is not None
+    assert runner.tick(datetime(2026, 12, 25, 21, 30, tzinfo=UTC)) is None
+    assert len(journal.notes) == 1
 
 
 def test_runner_una_vez_por_dia_y_nota_para_el_movil(tmp_path: Path) -> None:
@@ -271,7 +298,7 @@ def test_resumen_movil_con_el_porque_de_cada_operacion() -> None:
     text = report.phone_text()
     lines = text.splitlines()
     assert lines[0] == "18-12: perdido −10 $ (−0,1 %), cuenta 9.990 $."
-    assert lines[1].startswith("Cerradas 2 (1 ganan, 1 pierden)")
+    assert lines[1].startswith("Cerradas 2 (1 gana, 1 pierde)")
     assert "• AAPL largo −32 $. Entró: trend v2 a favor. Salió: saltó el stop." in lines
     assert any(line.startswith("• MSFT corto +38 $") for line in lines)
     assert "Abiertas hoy (2):" in lines and "Abiertas al cierre: XOM." in lines

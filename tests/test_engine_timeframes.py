@@ -8,13 +8,14 @@ from pathlib import Path
 import pytest
 
 from core.contracts import AssetClass, Bar, Instrument
-from data.store import BarStore, MemoryBackend
+from data.store import BarStore, MemoryBackend, PointInTimeReader
 from engine.live import LiveAsset, check_store_timeframes, route_assets
 from engine.realtime import RealtimeConfig, plan_lines
 from engine.timeframes import (
     AnyFrameBackend,
     TimeframeRoutedBackend,
     frame_for_symbol,
+    journal_reader,
     parse_timeframes,
     scanner_source_for,
     source_frame,
@@ -138,5 +139,23 @@ def test_any_frame_backend_reads_the_freshest_folder(tmp_path: Path) -> None:
     assert reader.instruments() == [aapl]
     loaded = reader.load(aapl)
     assert len(loaded) == 4 and loaded[-1].timestamp == T0 + 5 * timedelta(minutes=30)
+    assert reader.last(aapl) == loaded[-1]
+    assert reader.last(stock("MSFT")) is None
     with pytest.raises(PermissionError):
         reader.save(aapl, loaded)
+
+
+def test_the_journal_reader_also_finds_what_left_the_list_of_the_day(tmp_path: Path) -> None:
+    """El ML aprende de decisiones de días pasados: casi siempre de valores que hoy ya no están en la lista."""
+    gone = stock("AAPL")
+    routes = TimeframeRoutedBackend(tmp_path)
+    store = BarStore(routes)
+    routes.set_assets([LiveAsset(gone, "yahoo:15m")])
+    store.write(bars(gone, timedelta(minutes=15)))
+    routes.set_assets([LiveAsset(stock("MSFT"), "yahoo:15m")])  # la lista de hoy
+    now = T0 + timedelta(hours=1)
+    assert PointInTimeReader(store).latest(gone, as_of=now, count=10) == []
+    reader = journal_reader(tmp_path)
+    assert [b.close for b in reader.latest(gone, as_of=now, count=10)] == [10, 11, 12]
+    assert len(reader.latest(gone, as_of=T0 + timedelta(minutes=20), count=10)) == 2  # y sin ver el futuro
+    assert reader.latest(stock("MSFT"), as_of=now, count=10) == []

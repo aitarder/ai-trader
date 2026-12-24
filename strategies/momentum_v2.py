@@ -10,7 +10,7 @@ Como ``momentum_v1`` (ranking de rentabilidad ``lookback`` velas saltando las ``
   desde la más antigua. Es reproducible: mismas velas → mismo voto. Con ``hold_memory`` = 1 es "mirar el percentil de
   la vela anterior".
 - Solo se compara con activos de la **misma clase** (``Instrument.asset_class``): cripto contra cripto, acciones
-  contra acciones (con ventanas por clase, mezclarlas no tiene sentido).
+  contra acciones (con ventanas por clase, mezclarlas no tiene sentido), y cuyas velas duren lo mismo (como la v1).
 - ``strength``: 0,5 al borde del grupo de entrada, 1 en el extremo; en la zona de mantener baja de 0,5 hacia 0.
 - Parámetros por clase con ``by_asset_class`` (ver ``config/strategies.example.yaml``).
 """
@@ -21,10 +21,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from core.bars import usual_spacing
 from core.contracts import AssetClass, Bar, Direction, Horizon, Instrument, LookAheadError, Signal
 from core.interfaces import BarReader
 from strategies.base_strategy import BaseStrategy, StrategyMetadata
 from strategies.indicators import clip01
+from strategies.momentum import SPACING_BARS
 from strategies.params import Params, require_window, resolve_params_by_class
 
 STRATEGY_ID = "momentum_v2"
@@ -134,6 +136,7 @@ class MomentumV2Strategy(BaseStrategy):
             return self._flat(instrument, now, f"historia insuficiente ({len(bars)}/{cfg.needed})")
         memory = min(cfg.memory, len(bars) - cfg.needed)
 
+        spacing = usual_spacing(bars[-SPACING_BARS:])
         peer_bars: dict[Instrument, list[Bar]] = {}
         for peer in self.universe:
             if peer == instrument or peer.asset_class != instrument.asset_class:
@@ -141,7 +144,8 @@ class MomentumV2Strategy(BaseStrategy):
             fetched = self.reader.latest(peer, as_of=now, count=cfg.needed + memory)
             if any(b.available_at > now for b in fetched):
                 raise LookAheadError(f"{self.strategy_id}: el lector devolvió velas futuras de {peer.symbol}")
-            peer_bars[peer] = fetched
+            if usual_spacing(fetched[-SPACING_BARS:]) == spacing:
+                peer_bars[peer] = fetched
 
         long = short = False
         last: tuple[float, int] | None = None

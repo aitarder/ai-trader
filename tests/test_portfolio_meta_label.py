@@ -102,6 +102,17 @@ def test_muestras_del_diario_netas_de_costes() -> None:
     assert set(s[0].features) == {"edge", "stop", "n_favor", "agreement", "conviction", "fraction"}
 
 
+def test_una_entrada_en_varias_ejecuciones_arriesga_lo_mismo_que_en_una() -> None:
+    """IBKR parte las órdenes: contando solo el primer trozo, el resultado en R salía multiplicado (aquí, por 5)."""
+    d, f = world(1)
+    entry, exit_ = f
+    pieces = [replace(entry, quantity=q, costs=c) for q, c in ((2.0, 0.2), (5.0, 0.5), (3.0, 0.3))]
+    pieces = [replace(p, filled_at=p.filled_at + timedelta(seconds=i)) for i, p in enumerate(pieces)]
+    halves = [replace(exit_, quantity=-4.0, costs=0.4), replace(exit_, quantity=-6.0, costs=0.6)]
+    (whole,), (split,) = samples_from_journal(d, f), samples_from_journal(d, [*pieces, *halves])
+    assert split.net_r == pytest.approx(whole.net_r) and split.won == whole.won
+
+
 def test_reentreno_solo_por_ciclo_y_con_minimo(tmp_path: Path) -> None:
     c = cfg(tmp_path)
     d, f = world(20)

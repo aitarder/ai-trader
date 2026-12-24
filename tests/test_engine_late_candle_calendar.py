@@ -22,6 +22,7 @@ from tests.helpers_engine import (
     memory_reader,
     stock,
 )
+from tests.helpers_risk import session_bars as intraday_bars
 
 AAA = stock("AAA")
 NY = SessionClose("America/New_York", time(16, 0), time(9, 30))
@@ -164,6 +165,16 @@ def test_crypto_keeps_the_period_rule_even_with_a_calendar() -> None:
     assert decide(bars, ts + timedelta(hours=2), sessions=CALENDAR, instrument=btc).decisions
     late = decide(bars, ts + timedelta(days=1, hours=2), sessions=CALENDAR, instrument=btc)
     assert not late.decisions and late_notes(late)
+
+
+def test_the_first_intraday_candle_of_the_day_also_gets_old() -> None:
+    """La vela anterior es de la víspera (18 h): con ese hueco, la primera vela servía para decidir horas después."""
+    half_hour = timedelta(minutes=30)
+    first = utc(2024, 1, 9, 15, 0)  # martes: cierra la primera vela de 30 min (10:00 en Nueva York)
+    bars = intraday_bars(AAA, [100.0] * 5, half_hour, first)
+    assert decide(bars, first + timedelta(minutes=29), sessions=CALENDAR).decisions
+    stale = decide(bars, first + timedelta(hours=3), sessions=CALENDAR)  # sin velas nuevas: el proveedor, atascado
+    assert not stale.decisions and "otro periodo entero" in late_notes(stale)[0]
 
 
 # --------------------------------------------------------------------------------------- data/sessions.py

@@ -18,7 +18,7 @@ export function demoPantallasRequest(path: string, now: number): unknown {
           decidido: iso(5 + i * 7),
           direccion: dir,
           probabilidad: 0.48 + i * 0.03,
-          veredicto: dir === "flat" ? "approved" : i === 2 ? "reduced" : "approved",
+          veredicto: i === 2 ? "reduce" : "approve",
           motivo: dir === "flat" ? "los votos no llegan al umbral" : `mayoría ${dir === "long" ? "al alza" : "a la baja"} con Monte Carlo a favor`,
           motivos_riesgo: i === 2 ? ["tamaño recortado por volatilidad objetivo"] : [],
           votos: STRATS.map((e, j) => ({
@@ -65,9 +65,9 @@ export function demoPantallasRequest(path: string, now: number): unknown {
       posiciones: [{ simbolo: "SPY", valor: 4785.6, peso: 0.4786, stop: 575.0, perdida_si_salta_el_stop: 185.6 }],
       limites: [
         { nombre: "Pérdida máxima del día", limite: 0.03, usado: 0.004, explicacion: "Si se alcanza, no entra nada nuevo hasta mañana." },
-        { nombre: "Caída máxima total", limite: 0.2, usado: 0.021, explicacion: "Si se alcanza, salta el kill-switch." },
-        { nombre: "Exposición total", limite: 1, usado: 0.48, explicacion: "Suma de todas las posiciones frente al capital asignado (sin apalancamiento)." },
-        { nombre: "Mayor posición", limite: 0.2, usado: 0.18, explicacion: "Ninguna posición puede pesar más que esto." },
+        { nombre: "Caída máxima total", limite: 0.1, usado: 0.021, explicacion: "Si se alcanza, el bot NO se para solo: el kill-switch es manual («Parar todo»)." },
+        { nombre: "Exposición total", limite: 1.5, usado: 0.48, explicacion: "Suma de todas las posiciones frente al capital asignado (usa margen de la cuenta)." },
+        { nombre: "Mayor posición", limite: 0.6, usado: 0.48, explicacion: "La posición más cerca de su tope. Ninguna entrada nueva puede pesar más que esto." },
         { nombre: "Riesgo por operación", limite: 0.02, usado: null, explicacion: "Lo máximo que se pierde en una operación si salta su stop." },
       ],
       cortos_permitidos: true,

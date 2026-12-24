@@ -15,8 +15,9 @@ import csv
 import io
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
+from urllib.parse import quote as url_quote
 from urllib.request import urlopen
 
 from core.contracts import AssetClass, Instrument
@@ -31,6 +32,7 @@ EXCHANGE = "BINANCE"
 _PREFIX_RE = re.compile(r"<Prefix>([^<]+)</Prefix>")
 _KEY_RE = re.compile(r"<Key>([^<]+)</Key>")
 _MONTH_RE = re.compile(r"-(\d{4})-(\d{2})\.zip$")
+_NEXT_RE = re.compile(r"<NextMarker>([^<]+)</NextMarker>")
 
 
 def fetch_text(url: str, timeout: float = 30.0) -> str:
@@ -127,17 +129,33 @@ def parse_klines_zip(data: bytes) -> list[RawBar]:
         return parse_klines_csv(zf.read(names[0]).decode("utf-8"))
 
 
+def _index_pages(fetch: Callable[[str], str]) -> Iterator[str]:
+    """El listado de pares, página a página: S3 da como mucho 1.000 por petición y Binance tiene más de 3.000."""
+    marker = ""
+    while True:
+        page = fetch(
+            f"{BUCKET_URL}?delimiter=/&prefix={KLINES_PREFIX}" + (f"&marker={url_quote(marker)}" if marker else "")
+        )
+        yield page
+        found = _NEXT_RE.search(page)
+        if found is None or "<IsTruncated>true</IsTruncated>" not in page:
+            return
+        if found.group(1) <= marker:
+            raise ValueError("el listado de Binance no avanza: la lista de pares saldría incompleta")
+        marker = found.group(1)
+
+
 def load_listings(
     quote: str = "USDT", *, today: date | None = None, fetch: Callable[[str], str] = fetch_text
 ) -> list[Listing]:
     """Descarga los listados de todos los pares con cotizada ``quote`` (una petición por par: tarda)."""
     now = today or datetime.now(UTC).date()
-    index = fetch(f"{BUCKET_URL}?delimiter=/&prefix={KLINES_PREFIX}")
+    symbols = {symbol for page in _index_pages(fetch) for symbol in parse_symbols(page)}
     listings: list[Listing] = []
-    for symbol in parse_symbols(index):
+    for symbol in sorted(symbols):
         if not symbol.endswith(quote):
             continue
-        xml = fetch(f"{BUCKET_URL}?prefix={KLINES_PREFIX}{symbol}/1d/")
+        xml = fetch(f"{BUCKET_URL}?prefix={KLINES_PREFIX}{url_quote(symbol)}/1d/")  # hay pares con letras chinas
         months = parse_months(xml)
         if months:
             listings.append(listing_from_months(symbol, months, now))

@@ -37,6 +37,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core.contracts import AssetClass, Bar
+from core.files import utf8_output
 from data.config import load_data_config
 from data.store import ParquetBackend
 from events.news.client import split_ibkr_headline
@@ -222,6 +223,7 @@ def report(rows: Sequence[Line], outcomes: Sequence[Outcome], unclear: int) -> s
 
 
 def main(argv: Sequence[str] | None = None, *, api: NewsApi | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m tools.estudio_noticias", description=__doc__.splitlines()[0])
     parser.add_argument("--store", type=Path, default=None, help="almacén de velas de 1 h")
     parser.add_argument("--noticias", type=Path, required=True, help="almacén SQLite de noticias")

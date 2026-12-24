@@ -31,8 +31,10 @@ from typing import TYPE_CHECKING, Any
 
 from core.contracts import DecisionRecord, Direction, RiskDecision
 from engine.control import read_status
-from engine.journal import decision_to_dict, parse_dt, read_journal
-from product_api.stats import _entry_decision, _num, agent_stats
+from engine.journal import decision_to_dict, parse_dt
+from engine.narrator import count
+from product_api.diario import read_journal
+from product_api.stats import EntryDecisions, _num, agent_stats
 from validation.metrics import Trade, build_trade_book
 
 if TYPE_CHECKING:
@@ -75,12 +77,15 @@ class HealthInputs:
     market_open: Callable[[datetime], bool]
     bars_end: Callable[[Any], datetime | None]  # Instrument → timestamp de su última vela
     probe: Callable[[str, int], bool] = tcp_probe
+    # (activo, su última vela, ahora) → si, con su bolsa abierta, le falta la vela que ya debería tener
+    bar_missing: Callable[[Any, datetime | None, datetime], bool] = lambda *_: False
 
 
 def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     """Config real (``config/live``, ``execution``, ``data``). ``None`` si el motor aún no está configurado."""
     from data.config import load_data_config
-    from engine.live import LiveConfig, market_open
+    from engine.bar_watch import PATIENCE, bar_late
+    from engine.live import LiveConfig, bar_grace, market_open, source_timeframe
     from execution.settings import IbkrSettings
 
     try:
@@ -94,13 +99,18 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     # S24: el almacén del motor; #47: con sus carpetas de 15 y 30 min
     store = AnyFrameBackend(settings.store_path or live.store_path or data_config.store_path)
     grace = 2 * timedelta(minutes=live.interval_minutes)
+    spacing = {asset.instrument: source_timeframe(asset.source) for asset in live.assets}
+    late_after = bar_grace(live, data_config) + PATIENCE  # como el aviso del motor
+
+    def bar_missing(instrument: Any, last: datetime | None, now: datetime) -> bool:
+        return bool(bar_late(instrument, spacing.get(instrument), last, now, data_config.sessions, late_after))
 
     def last_bar(instrument: Any) -> datetime | None:
         try:
-            bars = store.load(instrument)
+            bar = store.last(instrument)
         except (OSError, ValueError):
             return None
-        return max((b.timestamp for b in bars), default=None)
+        return bar.timestamp if bar is not None else None
 
     return HealthInputs(
         universe=live.universe,
@@ -109,8 +119,10 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         lock_path=live.lock_path,
         ibkr_host=ibkr.host,
         ibkr_port=ibkr.port,
-        market_open=lambda now: market_open(now, live.universe, data_config, grace=grace),
+        # El mismo calendario que el motor: si no, en un festivo o tras un cierre a las 13:00 la salud decía «parado».
+        market_open=lambda now: market_open(now, live.universe, data_config, grace=grace, calendar=live.us_calendar),
         bars_end=last_bar,
+        bar_missing=bar_missing,
     )
 
 
@@ -122,6 +134,17 @@ def _age_text(delta: timedelta) -> str:
         return f"hace {minutes} min"
     hours = minutes // 60
     return f"hace {hours} h" if hours < 48 else f"hace {hours // 24} días"
+
+
+def _read_lock(path: Path, now: datetime) -> tuple[timedelta, str] | None:
+    """``(antigüedad, dueño)`` del candado del motor, o ``None`` si no hay: lo quita al acabar cada paso."""
+    try:
+        return (
+            now - datetime.fromtimestamp(path.stat().st_mtime, UTC),
+            path.read_text(encoding="utf-8", errors="replace").strip(),
+        )
+    except OSError:
+        return None
 
 
 def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) -> dict[str, Any]:
@@ -164,7 +187,7 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
     if inputs is not None:
         for instrument in inputs.universe:
             last = inputs.bars_end(instrument)
-            late = last is None or now - last > inputs.max_bar_age
+            late = last is None or now - last > inputs.max_bar_age or inputs.bar_missing(instrument, last, now)
             bars.append(
                 {
                     "simbolo": instrument.symbol,
@@ -176,9 +199,9 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
             )
 
     lock: dict[str, Any] = {"existe": False, "texto": "Sin candado: no hay un paso en curso.", "atascado": False}
-    if inputs is not None and inputs.lock_path.exists():
-        age = now - datetime.fromtimestamp(inputs.lock_path.stat().st_mtime, UTC)
-        owner = inputs.lock_path.read_text(encoding="utf-8", errors="replace").strip()
+    held = _read_lock(inputs.lock_path, now) if inputs is not None else None
+    if inputs is not None and held is not None:
+        age, owner = held
         stuck = age > max(timedelta(minutes=30), 6 * interval)
         lock = {
             "existe": True,
@@ -187,7 +210,7 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
             "desde": (now - age).isoformat(),
             "texto": (
                 f"Candado de hace {_age_text(age)[5:]} ({owner or 'sin datos'}): si el motor está parado, "
-                f"es un resto de un cierre brusco; bórralo a mano ({inputs.lock_path})."
+                f"es un resto de un cierre brusco y lo quita él solo al arrancar ({inputs.lock_path})."
                 if stuck
                 else f"Hay un paso en curso ({owner or 'sin datos'})."
             ),
@@ -259,9 +282,9 @@ def outcomes(path: Path) -> dict[str, str]:
         return {}
     journal = read_journal(path)
     out: dict[str, str] = {}
-    decisions = list(journal.decisions)
+    entries = EntryDecisions(journal.decisions)
     for trade in build_trade_book(journal.fills).closed:
-        d = _entry_decision(decisions, trade)
+        d = entries.origin(trade)
         if d is not None and trade.net_pnl != 0:
             out[_decision_key(d.decided_at.isoformat(), trade.instrument.symbol)] = (
                 "ganadora" if trade.net_pnl > 0 else "perdedora"
@@ -382,11 +405,11 @@ def _stance(vote: Direction, trade: Direction) -> str:
 def trades_csv(journal_path: Path) -> bytes:
     """Todas las operaciones cerradas (sin el tope de 300 que tiene la lista de la pantalla), netas de costes."""
     journal = read_journal(journal_path) if journal_path.exists() else None
-    decisions = list(journal.decisions) if journal else []
+    entries = EntryDecisions(journal.decisions if journal else [])
     trades = list(build_trade_book(journal.fills).closed) if journal else []
     rows = []
     for t in trades:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         votes = (
             "; ".join(
                 f"{s.strategy_id}:{_stance(s.direction, t.direction)}"
@@ -540,8 +563,9 @@ def decision_detail(journal_path: Path, at: str, symbol: str, model_path: Path |
         if f.instrument == p.instrument and when <= f.filled_at < end
     ]
     result = None
+    entries = EntryDecisions(decisions)
     for t in build_trade_book(journal.fills).closed:
-        if _entry_decision(decisions, t) is record:
+        if entries.origin(t) is record:
             result = {"neto": _num(t.net_pnl), "bruto": _num(t.gross_pnl), "costes": _num(t.costs)}
     return {
         "decision": decision_to_dict(record) | {"simbolo": symbol},
@@ -627,7 +651,8 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
     lines = []
     if trades:
         lines.append(
-            f"{len(trades)} operaciones cerradas ({wins} ganadoras): resultado neto de costes {net:+.2f} USD, "
+            f"{count(len(trades), 'operación cerrada', 'operaciones cerradas')} "
+            f"({count(wins, 'ganadora', 'ganadoras')}): resultado neto de costes {net:+.2f} USD, "
             f"costes {math.fsum(t.costs for t in trades):.2f} USD."
         )
     else:
@@ -636,9 +661,9 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
         change = equity[-1].equity - equity[0].equity
         lines.append(f"La cuenta pasó de {equity[0].equity:.2f} a {equity[-1].equity:.2f} USD ({change:+.2f}).")
     lines.append(
-        f"El director tomó {len(decisions)} decisiones: {verdicts['approve']} aprobadas, "
-        f"{verdicts['reduce']} reducidas "
-        f"y {verdicts['block']} bloqueadas por riesgo."
+        f"El director tomó {count(len(decisions), 'decisión', 'decisiones')}: "
+        f"{count(verdicts['approve'], 'aprobada', 'aprobadas')}, {count(verdicts['reduce'], 'reducida', 'reducidas')} "
+        f"y {count(verdicts['block'], 'bloqueada', 'bloqueadas')} por riesgo."
     )
     lines.append(learned["texto"])
     return empty | {

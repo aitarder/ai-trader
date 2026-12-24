@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,8 @@ from typing import Any
 from fastapi import FastAPI
 
 from core.contracts import DecisionRecord
-from engine.journal import EquityPoint, read_journal
+from engine.journal import EquityPoint
+from product_api.diario import read_journal
 from product_api.stats import agent_stats
 from product_api.velas import frame_label
 from risk.limits import RiskLimits
@@ -44,25 +45,27 @@ def _num(x: float | None) -> float | None:
 def market_view(
     decisions: Sequence[DecisionRecord],
     status: Mapping[str, Any],
-    last_price: Callable[[str], float | None],
+    last_closes: Callable[[Collection[str]], Mapping[str, float]],
 ) -> list[dict[str, Any]]:
-    """Una fila por activo con su última decisión (la más reciente primero en el tiempo de decisión)."""
+    """Una fila por activo con su última decisión (la más reciente primero en el tiempo de decisión).
+
+    ``last_closes`` da el último cierre guardado de los activos sin precio en la foto del motor, todos de una vez."""
     latest: dict[str, DecisionRecord] = {}
     for d in decisions:
         symbol = d.verdict.proposal.instrument.symbol
         if symbol not in latest or d.decided_at >= latest[symbol].decided_at:
             latest[symbol] = d
     positions = {p["symbol"]: p for p in status.get("positions", []) if isinstance(p, Mapping)}
+    prices = {symbol: p["last_price"] for symbol, p in positions.items() if p.get("last_price") is not None}
+    symbols = sorted(set(latest) | set(positions))
+    prices |= last_closes([s for s in symbols if s not in prices])
     rows: list[dict[str, Any]] = []
-    for symbol in sorted(set(latest) | set(positions)):
+    for symbol in symbols:
         record = latest.get(symbol)
         pos = positions.get(symbol)
-        price = pos.get("last_price") if pos else None
-        if price is None:
-            price = last_price(symbol)
         row: dict[str, Any] = {
             "simbolo": symbol,
-            "precio": _num(price),
+            "precio": _num(prices.get(symbol)),
             "posicion": pos.get("quantity") if pos else 0.0,
             "decidido": None,
             "direccion": None,
@@ -120,8 +123,16 @@ def scanner_view(record_path: Path) -> dict[str, Any]:
         }
     try:
         data = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("la lista del día no es un objeto JSON")
     except (OSError, ValueError):
-        return {"activo": False, "explicacion": "No se pudo leer la lista del día.", "activos": [], "fuera": []}
+        return {
+            "activo": False,
+            "explicacion": "No se pudo leer la lista del día.",
+            "activos": [],
+            "fuera": [],
+            "avisos": [],
+        }
     return {
         "activo": True,
         "sesion": data.get("session"),
@@ -169,6 +180,7 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
     stop_total = 0.0
     gross = 0.0
     unprotected: list[str] = []
+    caps: list[float] = []  # tope de cada posición: cambia según la clase (los ETF admiten más)
     for p in positions:
         qty = float(p.get("quantity") or 0.0)
         price = float(p.get("last_price") or p.get("avg_price") or 0.0)
@@ -191,13 +203,15 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
                 "perdida_si_salta_el_stop": loss,
             }
         )
+        caps.append(limits.exposure_cap(str(p.get("asset_class") or "")))
     returns = _daily_returns(equity)
     historical: float | None = None
     if len(returns) >= MIN_DAYS_FOR_HISTORY:
         historical = max(0.0, -_quantile(returns, BAD_DAY_QUANTILE) * equity_now)
     daily_pnl = float(status.get("daily_pnl") or 0.0)
     drawdown = float(status.get("drawdown") or 0.0)
-    biggest = max((r["peso"] or 0.0 for r in per_position), default=0.0)
+    weights = [(r["peso"] or 0.0, cap) for r, cap in zip(per_position, caps, strict=True)]
+    biggest, biggest_cap = max(weights, key=lambda x: x[0] / x[1], default=(0.0, limits.max_exposure_per_asset))
     limites = [
         {
             "nombre": "Pérdida máxima del día",
@@ -209,19 +223,24 @@ def risk_view(status: Mapping[str, Any], limits: RiskLimits, equity: Sequence[Eq
             "nombre": "Caída máxima total",
             "limite": limits.max_total_drawdown,
             "usado": drawdown,
-            "explicacion": "Si se alcanza, salta el kill-switch.",
+            "explicacion": (
+                "Si se alcanza, salta el kill-switch."
+                if limits.kill_switch_auto
+                else "Si se alcanza, el bot NO se para solo: el kill-switch es manual («Parar todo»)."
+            ),
         },
         {
             "nombre": "Exposición total",
             "limite": limits.max_gross_exposure,
             "usado": gross / capital if capital > 0 else 0.0,
-            "explicacion": "Suma de todas las posiciones frente al capital asignado (sin apalancamiento).",
+            "explicacion": "Suma de todas las posiciones frente al capital asignado "
+            + ("(usa margen de la cuenta)." if limits.leverage > 1 else "(sin apalancamiento)."),
         },
         {
             "nombre": "Mayor posición",
-            "limite": limits.max_exposure_per_asset,
+            "limite": biggest_cap,
             "usado": biggest,
-            "explicacion": "Ninguna posición puede pesar más que esto.",
+            "explicacion": "La posición más cerca de su tope. Ninguna entrada nueva puede pesar más que esto.",
         },
         {
             "nombre": "Riesgo por operación",
@@ -299,7 +318,7 @@ def add_routes(
     journal_path: Path,
     status: Callable[[], Mapping[str, Any]],
     limits: Callable[[], RiskLimits],
-    last_price: Callable[[str], float | None],
+    last_closes: Callable[[Collection[str]], Mapping[str, float]],
     record_path: Path | None = None,
 ) -> None:
     """Registra ``/mercado``, ``/escaner``, ``/riesgo`` y ``/paper-real``."""
@@ -312,7 +331,7 @@ def add_routes(
     @app.get("/mercado", dependencies=guard)
     def mercado() -> dict[str, Any]:
         j = journal()
-        rows = market_view(j.decisions if j else [], status(), last_price)
+        rows = market_view(j.decisions if j else [], status(), last_closes)
         return {"actualizado": datetime.now().astimezone().isoformat(timespec="seconds"), "activos": rows}
 
     @app.get("/escaner", dependencies=guard)

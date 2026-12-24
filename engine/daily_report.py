@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,8 +38,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.config import load_config
+from core.files import utf8_output, write_text
+from core.market_calendar import UsMarketCalendar
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
-from engine.narrator import explain, read_entries, short_why
+from engine.narrator import count, explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
 
 NY = ZoneInfo("America/New_York")
@@ -191,11 +192,13 @@ class DailyReport:
             if self.equity_start:
                 text += f" ({_signed((self.equity_end / self.equity_start - 1) * 100, 1)} %)"
             parts.append(text)
-        parts.append(f"{len(self.entries)} entradas, {len(self.closed)} cierres ({_signed(self.realized, 0)} $ netos)")
+        entries, closed = count(len(self.entries), "entrada", "entradas"), count(len(self.closed), "cierre", "cierres")
+        parts.append(f"{entries}, {closed} ({_signed(self.realized, 0)} $ netos)")
         ranking = self.ranking()
         if ranking:
             label, n, _, _ = ranking[0]
-            parts.append(f"{len(self.discards)} descartes, el que más frena: {label.lower()} ({n})")
+            discards = count(len(self.discards), "descarte", "descartes")
+            parts.append(f"{discards}, el que más frena: {label.lower()} ({n})")
         else:
             parts.append("sin descartes")
         return "; ".join(parts) + "."
@@ -216,7 +219,8 @@ class DailyReport:
         if self.closed:
             wins = sum(1 for t in self.closed if t.net_pnl > 0)
             lines.append(
-                f"Cerradas {len(self.closed)} ({wins} ganan, {len(self.closed) - wins} pierden): "
+                f"Cerradas {len(self.closed)} ({count(wins, 'gana', 'ganan')}, "
+                f"{count(len(self.closed) - wins, 'pierde', 'pierden')}): "
                 f"{_signed(self.realized, 0)} $ netos."
             )
             for t in self.closed:
@@ -257,12 +261,14 @@ class DailyReport:
             lines.append("- Sin fotos de la cuenta ese día (motor parado o mercado cerrado).")
         wins = sum(1 for t in self.closed if t.net_pnl > 0)
         lines.append(
-            f"- Operaciones cerradas: {len(self.closed)} ({wins} ganadoras, {len(self.closed) - wins} perdedoras), "
+            f"- Operaciones cerradas: {len(self.closed)} ({count(wins, 'ganadora', 'ganadoras')}, "
+            f"{count(len(self.closed) - wins, 'perdedora', 'perdedoras')}), "
             f"resultado neto {_signed(self.realized)} $."
         )
         lines.append(f"- Costes pagados (comisión, spread, slippage): {_num(self.costs)} $.")
         lines.append("")
-        lines.append(f"## Operaciones ({len(self.entries)} entradas, {len(self.exits)} cierres decididos)")
+        exits = count(len(self.exits), "cierre decidido", "cierres decididos")
+        lines.append(f"## Operaciones ({count(len(self.entries), 'entrada', 'entradas')}, {exits})")
         lines += [f"- {t}" for t in self.entries + self.exits] or ["- Ninguna."]
         if self.closed:
             lines.append("")
@@ -272,11 +278,12 @@ class DailyReport:
             ]
         lines.append("")
         ranking = self.ranking()
-        lines.append(f"## Qué frenó entradas ({len(self.discards)} descartes)")
+        lines.append(f"## Qué frenó entradas ({count(len(self.discards), 'descarte', 'descartes')})")
         if ranking:
             label, n, _, _ = ranking[0]
             share = n / len(self.discards)
-            lines.append(f"El que más frena: **{label}** ({n} veces, {_num(share * 100, 0)} % de los descartes).")
+            times = count(n, "vez", "veces")
+            lines.append(f"El que más frena: **{label}** ({times}, {_num(share * 100, 0)} % de los descartes).")
             lines.append("")
             lines.append("| Filtro | Veces | Valores | Último ejemplo |")
             lines.append("| --- | ---: | ---: | --- |")
@@ -406,10 +413,11 @@ def _add_decision(report: DailyReport, entry: Mapping[str, Any], at: datetime) -
 
 
 def target_day(now: datetime, after: time = DEFAULT_AFTER) -> date:
-    """Último día de bolsa (lunes a viernes) cuyo informe ya toca a la hora ``now``."""
+    """Último día con sesión en Nueva York (ni fin de semana ni festivo) cuyo informe ya toca a la hora ``now``."""
     local = now.astimezone(NY)
+    calendar = UsMarketCalendar()
     day = local.date() if local.time() >= after else local.date() - timedelta(days=1)
-    while day.weekday() >= 5:
+    while not calendar.is_trading_day(day):  # en festivo no hay nada que contar: saldría un resumen vacío al móvil
         day -= timedelta(days=1)
     return day
 
@@ -422,9 +430,7 @@ def write_report(journal_path: Path, day: date, out_dir: Path) -> tuple[Path, Da
     path = out_dir / f"informe_diario_{day.isoformat()}.md"
     text = report.markdown()
     for target in (path, out_dir / "ultimo_informe_diario.md"):
-        tmp = target.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        write_text(target, text)
     return path, report
 
 
@@ -455,7 +461,7 @@ class DailyReportRunner:
         try:
             path, report = write_report(self.journal_path, day, self.out_dir)
             self.last_day = day
-            (self.out_dir / STATE_NAME).write_text(json.dumps({"last_day": day.isoformat()}), encoding="utf-8")
+            write_text(self.out_dir / STATE_NAME, json.dumps({"last_day": day.isoformat()}))
             # Primera línea: el titular (Diario de la app); el resto, el resumen para el móvil (notificaciones).
             note = f"{NOTE_PREFIX}{report.headline()} ({path.name})\n{report.phone_text()}"
             self.journal.record_note(Note(now, note), self.mode)
@@ -467,6 +473,7 @@ class DailyReportRunner:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Informe diario del bot (resultado, operaciones y filtros)")
     parser.add_argument("--diario", type=Path, default=None, help="journal.jsonl (por defecto, el de config/engine)")
     parser.add_argument("--dia", help="día de bolsa (AAAA-MM-DD, Nueva York); por defecto, el último cerrado")

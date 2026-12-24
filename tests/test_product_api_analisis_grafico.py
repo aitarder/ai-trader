@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,7 +13,7 @@ from data.store import MemoryBackend
 from engine_ai.client import LabUnavailableError
 from events.fear import VIX
 from events.regime import SPY
-from product_api.analisis_grafico import analizar
+from product_api.analisis_grafico import _prepare, analizar
 from tests.helpers_events import us_business_days, vix_bars
 from tests.helpers_strategies import T0
 
@@ -118,6 +118,47 @@ def test_hourly_frame_needs_hourly_candles_and_daily_groups_them() -> None:
     assert daily["paso_segundos"] == 86_400
 
 
+def _session_bars(minutes: int, days: int = 60) -> list[Bar]:
+    """Velas de ``minutes`` de la sesión de Nueva York (14:30-21:00 UTC en invierno) de ``days`` días laborables."""
+    out: list[Bar] = []
+    closes = iter(_wave(days * 26))
+    for day in us_business_days(date(2024, 1, 2), days):
+        opens = datetime(day.year, day.month, day.day, 14, 30, tzinfo=UTC)
+        for i in range(390 // minutes):
+            at, c = opens + timedelta(minutes=minutes * (i + 1)), next(closes)
+            out.append(Bar(AAA, at, at, c, c * 1.002, c * 0.998, c, 1_000.0))
+    return out
+
+
+def test_one_hour_means_one_hour_also_with_15_minute_candles() -> None:
+    """El bot opera con velas de 15 y 30 min: «1 hora» analizaba esas mismas velas y decía «marco 1h»."""
+    store = MemoryBackend()
+    store.save(AAA, _session_bars(15))
+    a = analizar(store, "AAA", "1h")
+    assert a["paso_segundos"] == 3_600
+    hourly = _prepare(_session_bars(15, days=1), "1h")
+    assert [b.timestamp.strftime("%H:%M") for b in hourly] == [
+        "15:30", "16:30", "17:30", "18:30", "19:30", "20:30", "21:00",
+    ]  # fmt: skip
+    assert sum(b.volume for b in hourly) == 26_000.0  # ninguna vela se pierde ni se cuenta dos veces
+
+
+def test_one_hour_needs_candles_of_one_hour_or_less() -> None:
+    store = MemoryBackend()
+    store.save(AAA, _bars(AAA, _wave(300), timedelta(hours=4)))
+    with pytest.raises(ValueError, match="1 hora"):
+        analizar(store, "AAA", "1h")
+
+
+def test_uses_the_instrument_that_is_still_updated() -> None:
+    """Con dos activos del mismo símbolo analizaba el primero, aunque sus velas acabaran hace meses."""
+    old = Instrument("AAA", AssetClass.STOCK)
+    store = MemoryBackend()
+    store.save(old, _bars(old, _wave(100)))
+    store.save(AAA, _bars(AAA, _wave(200)))
+    assert analizar(store, "aaa", "1d")["t_ultima"] == int((T0 + 199 * timedelta(days=1)).timestamp())
+
+
 def test_unknown_instrument_and_frame() -> None:
     with pytest.raises(LookupError):
         analizar(_store(), "ZZZ", "1d")
@@ -145,8 +186,16 @@ def test_claude_only_explains_and_falls_back_to_the_template() -> None:
 
 
 def test_question_without_claude_is_answered_honestly() -> None:
-    a = analizar(_store(), "AAA", "1d", question="¿Subirá?")
-    assert "hace falta Claude" in a["texto"]
+    def off(prompt: str, context: dict[str, Any]) -> str:
+        raise LabUnavailableError("sin clave")
+
+    def silent(prompt: str, context: dict[str, Any]) -> str:
+        return "  "
+
+    for explain in (None, off, silent):  # la API siempre pasa ``explain`` si hay pregunta: ese caso no avisaba
+        a = analizar(_store(), "AAA", "1d", question="¿Subirá?", explain=explain)
+        assert "hace falta Claude" in a["texto"] and a["texto_origen"] == "plantilla"
+    assert "hace falta Claude" not in analizar(_store(), "AAA", "1d", explain=off)["texto"]
 
 
 def test_endpoint() -> None:
