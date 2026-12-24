@@ -620,7 +620,8 @@ class IbkrBroker:
             try:
                 self._send_partial(instrument, contract, quantity, held, now)
             except BrokerConnectionError:
-                self._ledger.pending_partials[key] = (instrument, quantity)
+                # No vuelve a la espera: la orden pudo llegar a IBKR y mandarla otra vez vendería el doble. Al
+                # reconectar se busca por su ``order_ref``; si IBKR no la conoce, el motor repite la salida parcial.
                 raise
             except BrokerError as exc:
                 log.error("salida parcial de %s no enviada: %s", key, exc)

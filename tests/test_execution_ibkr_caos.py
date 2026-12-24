@@ -35,6 +35,7 @@ class Session:
     broker: IbkrBroker = field(init=False)
     delivered: float = 0.0  # suma de lo que ha llegado al motor
     must_close: bool = False  # hay un cierre decidido que aún no ha aceptado el broker
+    partials: int = 0  # salidas parciales pedidas
     now: datetime = T0
 
     def __post_init__(self) -> None:
@@ -79,6 +80,7 @@ class Session:
         elif action == "parcial" and abs(held) >= 2:
             self.broker.trail_stop(SPY)
             part = rng.randint(1, int(abs(held)) - 1)
+            self.partials += 1
             self.broker.submit_partial(verdict(SPY, Direction.FLAT, part, at=self.now), self.now)
         elif action == "cierre":
             self.must_close = True
@@ -104,6 +106,7 @@ def test_pase_lo_que_pase_hay_un_stop_por_toda_la_posicion_y_solo_uno(seed: int,
             run.step("nada")
         broker, held = run.broker, client.quantity(KEY)
         assert broker.halted_reason is None
+        assert sum(1 for o in broker._ledger.orders.values() if o.partial and o.executed > 0) <= run.partials
         assert run.delivered == pytest.approx(held)
         assert sum(p.quantity for p in broker.state(run.now).positions) == pytest.approx(held)
         alive = [(o.request.order_type in STOPS, o.request.quantity - o.filled) for o in client.alive()]

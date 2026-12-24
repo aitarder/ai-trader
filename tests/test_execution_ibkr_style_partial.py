@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from core.contracts import Direction, RiskVerdict
 from execution.ibkr_broker import IbkrBroker
-from execution.ibkr_client import OrderAction, OrderStatus
+from execution.ibkr_client import BrokerConnectionError, BrokerError, OrderAction, OrderStatus
 from execution.order_style import OrderStyle
 from tests.helpers_execution import BTC, SPY, T0, FakeCosts, FakeIbkrClient, make_settings, verdict
 
@@ -108,6 +110,77 @@ def test_kill_switch_does_not_send_the_rest_of_an_entry() -> None:
     broker.fills(T4)
     broker.fills(T4 + timedelta(minutes=5))
     assert len(client.placed) == 1
+
+
+def test_a_flat_while_the_limit_expires_sells_what_was_bought_and_no_rest_goes_out() -> None:
+    client = FakeIbkrClient(confirm_cancels=False)
+    broker, client = world(style(on_timeout="market"), client=client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    entry = client.last_ref()
+    client.execute(entry, quantity=4, price=99.9)
+    broker.fills(T3)  # caducada: se pide su cancelación
+    broker.submit(verdict(SPY, Direction.FLAT, 4), T3)
+    client.finish(entry, OrderStatus.CANCELLED)
+    broker.fills(T4)
+    assert [(o.action, o.quantity) for o in client.placed] == [(OrderAction.BUY, 10), (OrderAction.SELL, 4)]
+
+
+def test_a_rest_that_ibkr_refuses_does_not_break_the_step(caplog: pytest.LogCaptureFixture) -> None:
+    broker, client = world(style(on_timeout="market"))
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.place_error = BrokerError("sin poder de compra")
+    broker.fills(T3)
+    broker.fills(T4)
+    assert "resto de" in caplog.text and "sin poder de compra" in caplog.text
+    assert len(client.placed) == 1 and broker.pending_instruments() == frozenset()
+
+
+def test_a_connection_lost_while_sending_the_rest_is_not_swallowed() -> None:
+    broker, client = world(style(on_timeout="market"))
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.drop_on_place = True
+    with pytest.raises(BrokerConnectionError):
+        broker.fills(T3)
+    rest = client.last_ref()
+    client.execute(rest, price=100.0)  # la orden sí había llegado a IBKR
+    broker.fills(T4)
+    assert [p.quantity for p in broker.state(T4).positions] == [10]
+    assert len(client.placed) == 2
+
+
+@pytest.mark.parametrize("filled,expected", [(True, ("loc", 10.0, 100.2)), (False, ("loc_cancelled", 10.0, None))])
+def test_a_limit_on_close_is_measured_filled_or_not(filled: bool, expected: tuple[str, float, float | None]) -> None:
+    loc = OrderStyle.from_dict({"close": {"enabled": True, "kind": "loc", "loc_margin": 0.005, "daily_only": False}})
+    broker, client = world(loc)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    if filled:
+        client.execute(client.last_ref(), price=100.2)
+    else:
+        client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    broker.fills(T1)
+    [record] = broker.take_execution_records()
+    assert (record.kind, record.quantity, record.price) == expected
+
+
+def test_a_market_on_close_is_measured_only_if_it_fills() -> None:
+    moc = OrderStyle.from_dict({"close": {"enabled": True, "kind": "moc", "daily_only": False}})
+    broker, client = world(moc)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.finish(client.last_ref(), OrderStatus.CANCELLED)
+    broker.fills(T1)
+    assert broker.take_execution_records() == []
+    broker.submit(verdict(SPY, Direction.LONG, 10), T2)
+    client.execute(client.last_ref(), price=100.1)
+    broker.fills(T3)
+    assert [(r.kind, r.price) for r in broker.take_execution_records()] == [("moc", 100.1)]
+
+
+def test_a_limit_without_a_valid_tick_is_not_sent() -> None:
+    broker, client = world(style())
+    client.ticks["STK:SPY:USD"] = 0.0
+    with pytest.raises(BrokerError, match="tick mínimo inválido"):
+        broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert client.placed == [] and broker.pending_instruments() == frozenset()
 
 
 def test_exits_stay_at_market_unless_configured() -> None:
@@ -240,6 +313,42 @@ def test_a_partial_that_would_close_everything_is_ignored() -> None:
     assert len(client.placed) == sent
 
 
+def test_a_partial_needs_a_flat_with_a_quantity() -> None:
+    broker, client = world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    for bad in (verdict(SPY, Direction.LONG, 4), partial_verdict(0)):
+        with pytest.raises(ValueError, match="FLAT con cantidad positiva"):
+            broker.submit_partial(bad, T2)
+    assert len(client.placed) == 1
+
+
+def test_a_connection_lost_while_sending_a_partial_neither_repeats_nor_loses_it() -> None:
+    broker, client = world(stops=True)
+    enter(broker, client)
+    client.drop_on_place = True
+    broker.submit_partial(partial_verdict(4), T2)
+    assert not client.connected
+    partial = client.last_ref()
+    client.execute(partial, price=110.0)  # la orden sí había llegado a IBKR
+    broker.fills(T3)
+    assert [p.quantity for p in broker.state(T3).positions] == [6]
+    assert [o.quantity for o in broker.protective_orders()] == [6]
+    assert sum(o.action is OrderAction.SELL and o.order_type == "MKT" for o in client.placed) == 1
+
+
+def test_a_partial_that_never_reached_ibkr_is_left_to_the_engine_and_the_stop_comes_back() -> None:
+    client = FakeIbkrClient(forget_orders_on_reconnect=True)
+    broker, client = world(client=client, stops=True)
+    enter(broker, client)
+    client.drop_on_place = True
+    broker.submit_partial(partial_verdict(4), T2)
+    broker.fills(T3)
+    assert broker.pending_instruments() == frozenset()  # el motor la da por no hecha y la repite
+    assert [o.quantity for o in broker.protective_orders()] == [10]
+
+
 def test_the_waiting_partial_survives_a_restart(tmp_path: Path) -> None:
     client = FakeIbkrClient(confirm_cancels=False)
     broker, client = world(client=client, tmp=tmp_path, stops=True)
@@ -282,3 +391,4 @@ def test_trail_stop_sends_a_trail_with_its_floor_at_the_entry() -> None:
 def test_trail_stop_without_a_position_does_nothing() -> None:
     broker, _ = world(stops=True)
     assert not broker.trail_stop(SPY)
+    assert not broker.move_stop_to_breakeven(SPY)
