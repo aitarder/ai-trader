@@ -25,8 +25,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.contracts import Direction, Instrument, RiskDecision
-from engine.journal import read_journal
+from core.contracts import Instrument
 from engine.strategy_roster import (
     BUILDERS,
     CORE_IDS,
@@ -37,7 +36,8 @@ from engine.strategy_roster import (
     validation_results_path,
 )
 from portfolio.voting import signal_vote
-from product_api.stats import _entry_decision, _num
+from product_api.diario import read_journal
+from product_api.stats import EntryDecisions, _num
 from validation.metrics import Trade, build_trade_book
 
 MIN_TRADES = 20  # con menos operaciones, el resultado de una estrategia es casi todo suerte
@@ -108,9 +108,9 @@ def frame_from_config() -> FrameOf:
     return lambda instrument: source_frame(live.source_of(instrument))
 
 
-def _shares(trade: Trade, decisions: Sequence[Any]) -> tuple[dict[str, float], float | None]:
+def _shares(trade: Trade, entries: EntryDecisions) -> tuple[dict[str, float], float | None]:
     """``({estrategia: parte de la operación}, R neto)``; sin decisión reconocible, ``({}, None)``."""
-    entry = _entry_decision(decisions, trade)
+    entry = entries.origin(trade)
     if entry is None:
         return {}, None
     proposal = entry.verdict.proposal
@@ -181,10 +181,7 @@ def weekly_panel(
     since = until - timedelta(days=6)
     journal = read_journal(journal_path) if journal_path.exists() else None
     trades = [t for t in (build_trade_book(journal.fills).closed if journal else []) if t.closed_at.date() <= until]
-    by_asset: dict[Instrument, list[Any]] = {}
-    for d in journal.decisions if journal else []:
-        if d.verdict.decision is not RiskDecision.BLOCK and d.verdict.proposal.direction is not Direction.FLAT:
-            by_asset.setdefault(d.verdict.proposal.instrument, []).append(d)
+    entries = EntryDecisions(journal.decisions if journal else [])
 
     ends = [until - timedelta(days=7 * k) for k in reversed(range(weeks))]
     week: dict[str, _Tally] = {}
@@ -193,7 +190,7 @@ def weekly_panel(
     frames: dict[str, _Tally] = {}
     all_week, all_time = _Tally(), _Tally()
     for t in trades:
-        shares, r = _shares(t, by_asset.get(t.instrument, []))
+        shares, r = _shares(t, entries)
         closed = t.closed_at.date()
         this_week = closed >= since
         all_time.add(t, 1.0, r)

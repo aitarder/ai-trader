@@ -138,5 +138,7 @@ def test_any_frame_backend_reads_the_freshest_folder(tmp_path: Path) -> None:
     assert reader.instruments() == [aapl]
     loaded = reader.load(aapl)
     assert len(loaded) == 4 and loaded[-1].timestamp == T0 + 5 * timedelta(minutes=30)
+    assert reader.last(aapl) == loaded[-1]
+    assert reader.last(stock("MSFT")) is None
     with pytest.raises(PermissionError):
         reader.save(aapl, loaded)

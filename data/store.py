@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from core.contracts import AssetClass, Bar, Instrument, LookAheadError
 from core.files import publish, replace_file, temporary_for
@@ -31,6 +31,8 @@ from data.corporate_actions import ADJUSTABLE_CLASSES, CorporateActionSource, ad
 # Tope de velas en memoria de ``ParquetBackend`` (~300 bytes cada una → ~120 MB como mucho). Cabe de sobra el universo
 # del motor en vivo (100 valores x ~3.500 velas de 1 h); una investigación con miles de valores va rotando (LRU).
 DEFAULT_CACHE_BARS = 400_000
+
+_Only = Literal["first", "last"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +149,18 @@ class ParquetBackend:
         self._remember(path, signature, tuple(bars))
         return bars
 
-    def _read(self, path: Path, instrument: Instrument) -> list[Bar]:
-        rows = _read_rows(path, self._COLUMNS)
+    def last(self, instrument: Instrument) -> Bar | None:
+        """Su última vela, sin convertir las demás: la app la pide de cientos de activos a la vez."""
+        path = self._path(instrument)
+        signature = self._signature(path)
+        if signature is None:
+            return None
+        cached = self._recall(path, signature)
+        bars = cached if cached is not None else self._read(path, instrument, only="last")
+        return bars[-1] if bars else None
+
+    def _read(self, path: Path, instrument: Instrument, only: _Only | None = None) -> list[Bar]:
+        rows = _read_rows(path, self._COLUMNS, only=only)
         return [
             Bar(
                 instrument=instrument,
@@ -198,7 +210,7 @@ class ParquetBackend:
             return []
         out: list[Instrument] = []
         for path in sorted(self._root.glob("*/*.parquet")):
-            rows = _read_rows(path, ("symbol", "asset_class", "currency", "exchange"), first_only=True)
+            rows = _read_rows(path, ("symbol", "asset_class", "currency", "exchange"), only="first")
             if rows:
                 r = rows[0]
                 out.append(
@@ -207,14 +219,17 @@ class ParquetBackend:
         return out
 
 
-def _read_rows(path: Path, columns: Sequence[str], *, first_only: bool = False) -> list[dict[str, Any]]:
-    """Filas de un Parquet. Si está dañado se aparta (``<nombre>.roto``), se avisa y cuenta como vacío."""
+def _read_rows(path: Path, columns: Sequence[str], *, only: _Only | None = None) -> list[dict[str, Any]]:
+    """Filas de un Parquet (o solo la primera o la última). Si está dañado se aparta (``<nombre>.roto``), se avisa y
+    cuenta como vacío."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     try:
         table = pq.read_table(path, columns=list(columns))
-        rows: list[dict[str, Any]] = (table.slice(0, 1) if first_only else table).to_pylist()
+        if only is not None:
+            table = table.slice(0 if only == "first" else max(table.num_rows - 1, 0), 1)
+        rows: list[dict[str, Any]] = table.to_pylist()
         return rows
     except (pa.ArrowException, OSError, UnicodeDecodeError) as exc:
         if isinstance(exc, OSError) and exc.errno is not None:

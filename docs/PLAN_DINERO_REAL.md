@@ -36,7 +36,7 @@ S32 los enseña, pero decide **solo el principal**: elegir «el mejor de varios�
 | 2 | Operaciones cerradas | ≥ 100 |
 | 3 | PSR frente a Sharpe 0 (retornos diarios) | ≥ 0,95 (o MinTRL cumplido: equivale) |
 | 4 | Factor de beneficio **neto** de costes | ≥ 1,2 |
-| 5 | Caída máxima del paper | ≤ 1,5× la del backtest de referencia (`--backtest`, por defecto el último `runs/backtest-*`) |
+| 5 | Caída máxima del paper | ≤ 1,5× la del backtest de referencia (`--backtest`, por defecto el último guardado en `runs/`, de consola o de la app) |
 | 6 | Costes y deslizamiento reales | ≤ 1,25× los previstos por `risk/` |
 | 7 | Incidentes graves (kill-switch, errores, desconexiones) | 0 en las últimas 4 semanas |
 

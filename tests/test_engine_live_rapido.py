@@ -8,6 +8,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -39,9 +40,9 @@ def test_parquet_lee_de_memoria_y_nota_si_otro_proceso_cambia_el_archivo(tmp_pat
     reads: list[Path] = []
     original = backend._read
 
-    def counting(path: Path, instrument: Instrument) -> list[Bar]:
+    def counting(path: Path, instrument: Instrument, only: Literal["first", "last"] | None = None) -> list[Bar]:
         reads.append(path)
-        return original(path, instrument)
+        return original(path, instrument, only)
 
     backend._read = counting  # type: ignore[method-assign]
     for _ in range(50):

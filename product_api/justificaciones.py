@@ -26,9 +26,10 @@ from typing import Any
 
 from core.contracts import AssetClass, DecisionRecord, Direction, Fill, Instrument, RiskDecision, Signal
 from engine.control import read_status
-from engine.journal import Note, parse_dt, read_journal
+from engine.journal import Note, parse_dt
+from product_api.diario import read_journal
 from product_api.funcional import parse_reason
-from product_api.stats import _entry_decision
+from product_api.stats import EntryDecisions
 from product_api.velas import FrameAt, frame_lookup
 from validation.metrics import build_trade_book
 
@@ -371,8 +372,9 @@ def _broker_stop_event(note: Note) -> dict[str, Any] | None:
 def _results(decisions: Sequence[DecisionRecord], fills: Sequence[Fill]) -> dict[int, dict[str, Any]]:
     """Resultado neto de cada operación cerrada, por ``id`` de la decisión que la abrió."""
     out: dict[int, dict[str, Any]] = {}
+    entries = EntryDecisions(decisions)
     for t in build_trade_book(fills).closed:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         if entry is not None and not math.isnan(t.net_pnl):
             out[id(entry)] = {
                 "neto": round(t.net_pnl, 2),

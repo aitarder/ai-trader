@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from core.contracts import Direction
+from core.contracts import DecisionRecord, Direction, Instrument
 from engine.journal import EquityPoint, JsonlJournal
 from product_api import pantallas
 from risk.limits import load_risk_limits
+from tests.helpers_engine import stock
 from tests.test_portfolio_ml_weights import T0, decision, signal
 
 LIMITS = load_risk_limits()
+
+
+def replace_instrument(record: DecisionRecord, instrument: Instrument) -> DecisionRecord:
+    """La misma decisión, sobre otro activo."""
+    proposal = record.verdict.proposal
+    signals = tuple(replace(s, instrument=instrument) for s in proposal.contributing_signals)
+    other = replace(proposal, instrument=instrument, contributing_signals=signals)
+    return replace(record, verdict=replace(record.verdict, proposal=other))
 
 
 def status(**kw: object) -> dict[str, object]:
@@ -36,7 +46,7 @@ def status(**kw: object) -> dict[str, object]:
 def test_mercado_muestra_la_ultima_decision_con_votos_y_precio() -> None:
     old = decision(T0, [signal("trend_v1", Direction.SHORT, T0)], Direction.SHORT)
     new = decision(T0 + timedelta(hours=1), [signal("trend_v1", Direction.LONG, T0), signal("rev", Direction.FLAT, T0)])
-    rows = pantallas.market_view([new, old], status(positions=[]), lambda s: 101.5)
+    rows = pantallas.market_view([new, old], status(positions=[]), lambda symbols: dict.fromkeys(symbols, 101.5))
     assert len(rows) == 1
     row = rows[0]
     assert row["simbolo"] == "SPY" and row["precio"] == 101.5 and row["direccion"] == "long"
@@ -44,7 +54,7 @@ def test_mercado_muestra_la_ultima_decision_con_votos_y_precio() -> None:
 
 
 def test_mercado_incluye_posiciones_sin_decision_con_su_precio() -> None:
-    rows = pantallas.market_view([], status(), lambda s: None)
+    rows = pantallas.market_view([], status(), lambda symbols: {})
     assert {r["simbolo"]: r["precio"] for r in rows} == {"IWM": 50.0, "QQQ": 198.0, "SPY": 102.0}
 
 
@@ -92,6 +102,52 @@ def test_escaner_sin_registro_y_con_registro(tmp_path: Path) -> None:
         "motivo": "escáner: volumen",
         "marco": "15 min",
     }
+
+
+@pytest.mark.parametrize("content", ["", "{a medias", "[1, 2]"])
+def test_escaner_con_la_lista_danada_trae_las_mismas_claves(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "realtime_universe.json"
+    without = pantallas.scanner_view(path)
+    path.write_text(content, encoding="utf-8")
+    view = pantallas.scanner_view(path)
+    assert view["activo"] is False and "No se pudo leer" in view["explicacion"]
+    assert view.keys() == without.keys()
+
+
+def test_mercado_mira_el_almacen_una_vez_y_no_una_por_activo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Con 100 activos tardaba 9 s (la app espera 8) porque recorría todos los archivos por cada activo."""
+    pytest.importorskip("pyarrow")
+    from fastapi.testclient import TestClient
+
+    from core.contracts import Bar
+    from data.store import ParquetBackend
+    from product_api.app import ApiSettings, create_app
+
+    insts = [stock(f"S{k:02d}") for k in range(12)]
+    journal = JsonlJournal(tmp_path / "j.jsonl")
+    for k, inst in enumerate(insts):
+        root = tmp_path / "velas" / ("" if k % 2 else "marco_30m")
+        bars = [
+            Bar(inst, T0 + timedelta(hours=h), T0 + timedelta(hours=h + 1), 10.0, 12.0, 9.0, 10.0 + k / 100 + h, 1.0)
+            for h in range(2)
+        ]
+        ParquetBackend(root).save(inst, bars)
+        journal.record(replace_instrument(decision(T0, [signal("trend_v1", Direction.LONG, T0)]), inst))
+    listed: list[Path] = []
+    real = ParquetBackend.instruments
+
+    def counting(self: ParquetBackend) -> list[Instrument]:
+        listed.append(self._root)
+        return real(self)
+
+    monkeypatch.setattr(ParquetBackend, "instruments", counting)
+    monkeypatch.setattr(ParquetBackend, "load", lambda *_: pytest.fail("no hace falta leer todas las velas"))
+    st = ApiSettings(
+        state_dir=tmp_path, journal_path=tmp_path / "j.jsonl", runs_dir=tmp_path, store_path=tmp_path / "velas"
+    )
+    rows = TestClient(create_app(st)).get("/mercado").json()["activos"]
+    assert {r["simbolo"]: r["precio"] for r in rows} == {f"S{k:02d}": 11.0 + k / 100 for k in range(12)}
+    assert len(listed) == len(set(listed)) == 3  # la carpeta de 1 h, la de 30 min y la de 15 min
 
 
 def test_paper_frente_a_real_con_perfil_interno_y_real_apagado(tmp_path: Path) -> None:

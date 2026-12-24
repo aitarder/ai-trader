@@ -53,7 +53,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Stop que sigue al precio tras el parcial | `engine/runner.py` (`_trail_after_partial`) | `execution/ledger.py` (`StopSpec`: mejor nivel alcanzado, nunca retrocede al reponerlo), `execution/ibkr_broker.py` (`trail_stop`), `backtest_and_sim/sim_broker.py`, `config/portfolio.example.yaml` → `partial_exits.trail_after_first` |
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | Las velas (15 min, 30 min, 1 h) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
-| Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
+| Diario mal o vacío; la app va más lenta cuanto más crece | `engine/journal.py` (`JournalReader`), `product_api/diario.py` (un solo lector para toda la app) | `engine_state/journal.jsonl`, `tests/test_engine_journal_reader.py` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
 | El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |

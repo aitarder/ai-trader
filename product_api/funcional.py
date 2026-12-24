@@ -31,8 +31,9 @@ from typing import TYPE_CHECKING, Any
 
 from core.contracts import DecisionRecord, Direction, RiskDecision
 from engine.control import read_status
-from engine.journal import decision_to_dict, parse_dt, read_journal
-from product_api.stats import _entry_decision, _num, agent_stats
+from engine.journal import decision_to_dict, parse_dt
+from product_api.diario import read_journal
+from product_api.stats import EntryDecisions, _num, agent_stats
 from validation.metrics import Trade, build_trade_book
 
 if TYPE_CHECKING:
@@ -100,10 +101,10 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
 
     def last_bar(instrument: Any) -> datetime | None:
         try:
-            bars = store.load(instrument)
+            bar = store.last(instrument)
         except (OSError, ValueError):
             return None
-        return max((b.timestamp for b in bars), default=None)
+        return bar.timestamp if bar is not None else None
 
     return HealthInputs(
         universe=live.universe,
@@ -273,9 +274,9 @@ def outcomes(path: Path) -> dict[str, str]:
         return {}
     journal = read_journal(path)
     out: dict[str, str] = {}
-    decisions = list(journal.decisions)
+    entries = EntryDecisions(journal.decisions)
     for trade in build_trade_book(journal.fills).closed:
-        d = _entry_decision(decisions, trade)
+        d = entries.origin(trade)
         if d is not None and trade.net_pnl != 0:
             out[_decision_key(d.decided_at.isoformat(), trade.instrument.symbol)] = (
                 "ganadora" if trade.net_pnl > 0 else "perdedora"
@@ -396,11 +397,11 @@ def _stance(vote: Direction, trade: Direction) -> str:
 def trades_csv(journal_path: Path) -> bytes:
     """Todas las operaciones cerradas (sin el tope de 300 que tiene la lista de la pantalla), netas de costes."""
     journal = read_journal(journal_path) if journal_path.exists() else None
-    decisions = list(journal.decisions) if journal else []
+    entries = EntryDecisions(journal.decisions if journal else [])
     trades = list(build_trade_book(journal.fills).closed) if journal else []
     rows = []
     for t in trades:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         votes = (
             "; ".join(
                 f"{s.strategy_id}:{_stance(s.direction, t.direction)}"
@@ -554,8 +555,9 @@ def decision_detail(journal_path: Path, at: str, symbol: str, model_path: Path |
         if f.instrument == p.instrument and when <= f.filled_at < end
     ]
     result = None
+    entries = EntryDecisions(decisions)
     for t in build_trade_book(journal.fills).closed:
-        if _entry_decision(decisions, t) is record:
+        if entries.origin(t) is record:
             result = {"neto": _num(t.net_pnl), "bruto": _num(t.gross_pnl), "costes": _num(t.costs)}
     return {
         "decision": decision_to_dict(record) | {"simbolo": symbol},

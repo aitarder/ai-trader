@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -164,6 +165,27 @@ def test_a_file_that_cannot_be_opened_is_not_a_damaged_one(tmp_path: Path, monke
         with pytest.raises(PermissionError):
             ParquetBackend(tmp_path).load(SPY)
     assert path.exists() and ParquetBackend(tmp_path).load(SPY) == [bar(0)]
+
+
+def test_last_is_the_last_bar_without_reading_the_rest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("pyarrow")
+    import data.store as store_module
+
+    assert ParquetBackend(tmp_path).last(SPY) is None  # sin archivo
+    ParquetBackend(tmp_path).save(SPY, [bar(k, close=100.0 + k) for k in range(50)])
+    ParquetBackend(tmp_path).save(BTC, [])
+    assert ParquetBackend(tmp_path).last(BTC) is None  # vacío
+    made: list[Bar] = []
+
+    def counting(**kw: Any) -> Bar:
+        made.append(Bar(**kw))
+        return made[-1]
+
+    monkeypatch.setattr(store_module, "Bar", counting)
+    assert ParquetBackend(tmp_path).last(SPY) == bar(49, close=149.0)
+    assert len(made) == 1
+    loaded = ParquetBackend(tmp_path)
+    assert loaded.last(SPY) == loaded.load(SPY)[-1] == loaded.last(SPY)  # sin caché, y con ella
 
 
 def test_parquet_roundtrip(tmp_path: Path) -> None:

@@ -308,9 +308,9 @@ def evaluate(
 
 
 def _backtest_drawdown(path: Path | None) -> float | None:
-    if path is None:
-        candidates = sorted(Path("runs").glob("backtest-*/journal.jsonl"), key=lambda p: p.stat().st_mtime)
-        path = candidates[-1] if candidates else None
+    if path is None:  # el último: ``backtest-*`` si se lanzó por consola y ``api-*`` si se lanzó desde la app
+        runs = [p for name in ("backtest-*", "api-*") for p in Path("runs").glob(f"{name}/journal.jsonl")]
+        path = max(runs, key=lambda p: p.stat().st_mtime, default=None)
     if path is None or not path.exists():
         return None
     pts = sorted((e.at, e.equity) for e in read_journal(path).equity)

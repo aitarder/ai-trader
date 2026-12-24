@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from bisect import bisect_right, insort
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -375,6 +377,35 @@ class JsonlJournal:
         )
 
 
+def _add_entry(out: MemoryJournal, entry: dict[str, Any]) -> None:
+    """Añade a ``out`` una línea del diario ya descodificada."""
+    kind = entry.get("type")
+    if kind == "decision":
+        decision = decision_from_dict(entry)
+        out.decisions.append(decision)
+        out.note_frame(decision.verdict.proposal.instrument, decision.decided_at, entry.get("velas"))
+    elif kind == "fill":
+        fill = fill_from_dict(entry)
+        out.fills.append(fill)
+        out.note_frame(fill.instrument, fill.filled_at, entry.get("velas"))
+    elif kind == "equity":
+        out.equity.append(
+            EquityPoint(
+                at=parse_dt(entry["at"]),
+                equity=float(entry["equity"]),
+                cash=float(entry["cash"]),
+                allocated_capital=float(entry["allocated_capital"]),
+                drawdown=float(entry["drawdown"]),
+                kill_switch_active=bool(entry["kill_switch_active"]),
+            )
+        )
+    elif kind == "note":
+        raw = entry.get("instrument")
+        out.notes.append(Note(parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None))
+    else:
+        raise ValueError(f"tipo de entrada desconocido en el diario: {kind!r}")
+
+
 def read_journal(path: Path) -> MemoryJournal:
     """Lee un diario JSONL y lo devuelve como objetos (para la API, la app y los tests).
 
@@ -394,31 +425,114 @@ def read_journal(path: Path) -> MemoryJournal:
             if i == len(lines) - 1:
                 break
             raise
-        kind = entry.get("type")
-        if kind == "decision":
-            decision = decision_from_dict(entry)
-            out.decisions.append(decision)
-            out.note_frame(decision.verdict.proposal.instrument, decision.decided_at, entry.get("velas"))
-        elif kind == "fill":
-            fill = fill_from_dict(entry)
-            out.fills.append(fill)
-            out.note_frame(fill.instrument, fill.filled_at, entry.get("velas"))
-        elif kind == "equity":
-            out.equity.append(
-                EquityPoint(
-                    at=parse_dt(entry["at"]),
-                    equity=float(entry["equity"]),
-                    cash=float(entry["cash"]),
-                    allocated_capital=float(entry["allocated_capital"]),
-                    drawdown=float(entry["drawdown"]),
-                    kill_switch_active=bool(entry["kill_switch_active"]),
-                )
-            )
-        elif kind == "note":
-            raw = entry.get("instrument")
-            out.notes.append(
-                Note(parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None)
-            )
-        else:
-            raise ValueError(f"tipo de entrada desconocido en el diario: {kind!r}")
+        _add_entry(out, entry)
     return out
+
+
+@dataclass(slots=True)
+class _Followed:
+    """Hasta dónde se ha leído un diario que sigue creciendo."""
+
+    file_id: tuple[int, int]  # para notar que ya es otro archivo
+    offset: int = 0  # bytes leídos; siempre justo después de un salto de línea
+    tail: bytes = b""  # últimos bytes leídos, para notar que lo han reescrito
+    journal: MemoryJournal = field(default_factory=MemoryJournal)
+    used: float = 0.0
+
+
+class JournalReader:
+    """Como :func:`read_journal`, sin volver a leer lo ya leído: para la app, que consulta el diario sin parar.
+
+    El diario solo crece, y leerlo entero cuesta más cada semana: con 3 meses (28 MB) cada consulta tardaba segundos
+    en la Surface y ocupaba cientos de MB, y la app espera 8 s como mucho antes de decir que no hay conexión. Aquí se
+    guarda lo leído y cada consulta lee solo las líneas nuevas. Si el archivo es otro, se ha acortado o lo han
+    reescrito, se lee de cero.
+
+    Recuerda ``max_files`` diarios (el del motor y, p. ej., el de un backtest que se esté mirando) y suelta los que no
+    se consultan en ``keep_s`` segundos. Se puede usar desde varios hilos; devuelve copias.
+    """
+
+    _TAIL = 256
+
+    def __init__(
+        self, *, max_files: int = 2, keep_s: float = 600.0, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._max_files = max_files
+        self._keep_s = keep_s
+        self._clock = clock
+        self._followed: dict[Path, _Followed] = {}
+        self._lock = threading.Lock()
+
+    def read(self, path: Path) -> MemoryJournal:
+        with self._lock:
+            now = self._clock()
+            self._followed = {p: f for p, f in self._followed.items() if now - f.used <= self._keep_s}
+            try:
+                fh = path.open("rb")
+            except FileNotFoundError:
+                self._followed.pop(path, None)
+                return MemoryJournal()
+            with fh:
+                known = self._resume(path, fh)
+                unfinished = self._read_new(known, fh)
+            known.used = now
+            self._followed.pop(path, None)
+            self._followed[path] = known  # el último consultado, al final
+            while len(self._followed) > self._max_files:
+                del self._followed[next(iter(self._followed))]
+            j = known.journal
+            out = MemoryJournal(
+                list(j.decisions),
+                list(j.fills),
+                list(j.equity),
+                list(j.notes),
+                {symbol: list(noted) for symbol, noted in j.frames.items()},
+            )
+        if unfinished is not None:
+            _add_entry(out, unfinished)
+        return out
+
+    def _resume(self, path: Path, fh: IO[bytes]) -> _Followed:
+        """Lo ya leído de ``path`` si sigue siendo el mismo archivo con más líneas; si no, desde el principio."""
+        stat = os.fstat(fh.fileno())
+        file_id = (stat.st_dev, stat.st_ino)
+        known = self._followed.get(path)
+        if known is not None and known.file_id == file_id and stat.st_size >= known.offset:
+            fh.seek(known.offset - len(known.tail))
+            if fh.read(len(known.tail)) == known.tail:
+                return known
+        fh.seek(0)
+        return _Followed(file_id)
+
+    def _read_new(self, known: _Followed, fh: IO[bytes]) -> dict[str, Any] | None:
+        """Suma a ``known`` las líneas nuevas terminadas. Devuelve la última si aún no tiene salto pero ya se entiende.
+
+        Si una línea está dañada no se apunta nada de lo leído ahora: la próxima consulta vuelve a dar el error.
+        """
+        new = MemoryJournal()
+        offset, tail = known.offset, known.tail
+        unfinished: dict[str, Any] | None = None
+        for raw in fh:
+            text = raw.decode("utf-8", errors="replace")
+            try:
+                entry: dict[str, Any] | None = json.loads(text) if text.strip() else None
+            except json.JSONDecodeError:
+                if fh.read(1):
+                    raise
+                break  # la última, a medio escribir
+            if not raw.endswith(b"\n"):
+                unfinished = entry
+                break
+            if entry is not None:
+                _add_entry(new, entry)
+            offset += len(raw)
+            tail = (tail + raw)[-self._TAIL :]
+        known.offset, known.tail = offset, tail
+        known.journal.decisions += new.decisions
+        known.journal.fills += new.fills
+        known.journal.equity += new.equity
+        known.journal.notes += new.notes
+        for symbol, noted in new.frames.items():
+            for item in noted:
+                insort(known.journal.frames.setdefault(symbol, []), item)
+        return unfinished

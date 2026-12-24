@@ -61,9 +61,9 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -74,18 +74,20 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from core.config import load_config
-from core.contracts import Direction, Instrument
+from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument
 from core.files import write_text
 from core.paths import REPO_DIR, project_root
 from data.config import load_data_config
-from data.store import StorageBackend
 from engine.control import CommandInbox, read_status
 from engine.journal import (
+    EquityPoint,
+    MemoryJournal,
+    Note,
     decision_to_dict,
     fill_to_dict,
     instrument_to_dict,
-    read_journal,
 )
+from engine.timeframes import AnyFrameBackend
 from engine_ai.client import LabConfig, LabUnavailableError
 from execution.settings import ROOT, read_dotenv
 from portfolio.ml_weights import MLConfig
@@ -113,14 +115,16 @@ from product_api import (
 )
 from product_api.charts import asset_monte_carlo, candles, trades_monte_carlo
 from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, availability
+from product_api.diario import read_journal
 from product_api.stats import agent_stats
 from product_api.validacion import ValidationRunner
-from product_api.velas import frame_lookup
+from product_api.velas import FrameAt, frame_lookup
 from risk.limits import load_risk_limits
 from validation.metrics import build_trade_book
 
 MODES = ("simulacion", "semiautomatico", "automatico")
 APPLIED_MODES = ("simulacion",)  # lo que el motor sabe hacer hoy
+NOTIFIER_DAYS = 7  # de sobra: los avisos solo cuentan el último día del diario (``notificaciones.WINDOW_HOURS``)
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,9 +358,12 @@ def _job_dict(job: BacktestJob) -> dict[str, Any]:
 
 
 def _read_settings(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {"modo": "simulacion"}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    """Ajustes de la app. Sin archivo, o dañado (p. ej. por un apagón), modo simulación: si diera error, la pantalla
+    principal no cargaría nunca."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
     return data if isinstance(data, dict) else {"modo": "simulacion"}
 
 
@@ -364,60 +371,71 @@ def _write_settings(path: Path, data: Mapping[str, Any]) -> None:
     write_text(path, json.dumps(dict(data), indent=2))
 
 
-def _journal_entries(settings: ApiSettings) -> list[dict[str, Any]]:
-    if not settings.journal_path.exists():
-        return []
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    """Una entrada del diario sin convertir a JSON todavía."""
+
+    at: datetime
+    kind: str
+    instrument: Instrument | None
+    item: DecisionRecord | Fill | Note | EquityPoint
+
+    def to_dict(self, frame_at: FrameAt) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "tipo": self.kind,
+            "at": self.at.isoformat(),
+            "simbolo": self.instrument.symbol if self.instrument else None,
+        }
+        if isinstance(self.item, DecisionRecord):
+            frame = frame_at(self.item.verdict.proposal.instrument, self.at)
+            return base | {"velas": frame} | decision_to_dict(self.item)
+        if isinstance(self.item, Fill):
+            return base | {"velas": frame_at(self.item.instrument, self.at)} | fill_to_dict(self.item)
+        if isinstance(self.item, Note):
+            instrument = instrument_to_dict(self.instrument) if self.instrument else None
+            return base | {"mensaje": self.item.message, "instrumento": instrument}
+        return base | {"equity": self.item.equity, "cash": self.item.cash, "drawdown": self.item.drawdown}
+
+
+def _journal_rows(
+    journal: MemoryJournal, kinds: Collection[str] | None = None, symbol: str | None = None
+) -> list[_Entry]:
+    """Entradas del diario de esos tipos y ese símbolo, la más nueva primero."""
+    rows = [_Entry(d.decided_at, "decision", d.verdict.proposal.instrument, d) for d in journal.decisions]
+    rows += [_Entry(f.filled_at, "fill", f.instrument, f) for f in journal.fills]
+    rows += [_Entry(n.at, "note", n.instrument, n) for n in journal.notes]
+    if kinds is None or "equity" in kinds:
+        rows += [_Entry(e.at, "equity", None, e) for e in journal.equity]
+    rows = [
+        r
+        for r in rows
+        if (kinds is None or r.kind in kinds)
+        and (symbol is None or (r.instrument is not None and r.instrument.symbol == symbol))
+    ]
+    rows.sort(key=lambda r: r.at, reverse=True)
+    return rows
+
+
+def _journal_entries(
+    settings: ApiSettings,
+    kinds: Collection[str] | None = None,
+    symbol: str | None = None,
+    *,
+    last_days: int | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Entradas del diario listas para el JSON, la más nueva primero; con ``last_days``, solo las de los días
+    anteriores a la última."""
     journal = read_journal(settings.journal_path)
+    rows = _journal_rows(journal, kinds, symbol)
+    if last_days is not None and rows:
+        since = rows[0].at - timedelta(days=last_days)
+        rows = [r for r in rows if r.at >= since]
     frame_at = frame_lookup(journal)
-    entries: list[dict[str, Any]] = []
-    for d in journal.decisions:
-        entries.append(
-            {
-                "tipo": "decision",
-                "at": d.decided_at.isoformat(),
-                "simbolo": d.verdict.proposal.instrument.symbol,
-                "velas": frame_at(d.verdict.proposal.instrument, d.decided_at),
-                **decision_to_dict(d),
-            }
-        )
-    for f in journal.fills:
-        entries.append(
-            {
-                "tipo": "fill",
-                "at": f.filled_at.isoformat(),
-                "simbolo": f.instrument.symbol,
-                "velas": frame_at(f.instrument, f.filled_at),
-                **fill_to_dict(f),
-            }
-        )
-    for n in journal.notes:
-        entries.append(
-            {
-                "tipo": "note",
-                "at": n.at.isoformat(),
-                "simbolo": n.instrument.symbol if n.instrument else None,
-                "mensaje": n.message,
-                "instrumento": instrument_to_dict(n.instrument) if n.instrument else None,
-            }
-        )
-    for e in journal.equity:
-        entries.append(
-            {
-                "tipo": "equity",
-                "at": e.at.isoformat(),
-                "simbolo": None,
-                "equity": e.equity,
-                "cash": e.cash,
-                "drawdown": e.drawdown,
-            }
-        )
-    entries.sort(key=lambda x: str(x["at"]), reverse=True)
-    return entries
+    return [r.to_dict(frame_at) for r in rows[:limit]]
 
 
 def _equity_curve(settings: ApiSettings, since: date | None) -> list[dict[str, Any]]:
-    if not settings.journal_path.exists():
-        return []
     points = sorted(read_journal(settings.journal_path).equity, key=lambda e: e.at)
     return [
         {
@@ -469,7 +487,7 @@ def _chat_context(settings: ApiSettings) -> dict[str, Any]:
     status = read_status(settings.status_path)
     stats = _stats(settings, None)
     stats["operaciones"] = stats["operaciones"][:25]
-    recent = [e for e in _journal_entries(settings) if e["tipo"] != "equity"][:30]
+    recent = _journal_entries(settings, ("decision", "fill", "note"), limit=30)
     compact: list[dict[str, Any]] = []
     for e in recent:
         if e["tipo"] == "decision":
@@ -521,15 +539,13 @@ def _for_run(settings: ApiSettings, run: str | None) -> ApiSettings:
     return replace(settings, journal_path=path)
 
 
-def _store(settings: ApiSettings) -> StorageBackend:
+def _store(settings: ApiSettings) -> AnyFrameBackend:
     """Velas guardadas por ``data/`` (solo lectura). En los tests, ``store_path`` apunta a una carpeta temporal.
 
     Sin ``store_path`` propio se usa el almacén del motor (``store_path`` de ``config/live``, S24: velas de 1 h) para
     que los gráficos enseñen las mismas velas sobre las que decide; si no tiene, el de ``config/data``. Con las
     carpetas de 15 y 30 min (#47), las del marco en que opera ahora cada activo.
     """
-    from engine.timeframes import AnyFrameBackend
-
     return AnyFrameBackend(settings.store_path or _live_store_path() or load_data_config().store_path)
 
 
@@ -541,11 +557,16 @@ def _live_store_path() -> Path | None:
     return Path(str(raw)) if raw else None
 
 
-def _find_instrument(store: StorageBackend, symbol: str) -> Instrument:
-    for inst in store.instruments():
-        if inst.symbol.upper() == symbol.upper():
-            return inst
-    raise HTTPException(404, f"no hay velas de {symbol} en el almacén de datos")
+def _find_instrument(store: AnyFrameBackend, symbol: str) -> Instrument:
+    """El activo de ese símbolo. Si hay varios (p. ej. guardado antes sin bolsa y ahora con ella), el de velas más
+    recientes: con el primero, el gráfico podía quedarse en el que ya no se actualiza."""
+    found = [i for i in store.instruments() if i.symbol.upper() == symbol.upper()]
+    if not found:
+        raise HTTPException(404, f"no hay velas de {symbol} en el almacén de datos")
+    if len(found) == 1:
+        return found[0]
+    ends = {i: bar.timestamp for i in found if (bar := store.last(i)) is not None}
+    return max(found, key=lambda i: ends.get(i, datetime.min.replace(tzinfo=UTC)))
 
 
 def _saved_runs(settings: ApiSettings) -> list[dict[str, Any]]:
@@ -651,11 +672,12 @@ def create_app(
         if kinds is not None and (not kinds or not kinds <= {"decision", "fill", "note", "equity"}):
             raise HTTPException(422, "tipo debe ser decision, fill, note o equity (o varios separados por comas)")
         limit = max(1, min(limite, 1000))
-        rows = [
-            e
-            for e in _journal_entries(settings)
-            if (kinds is None or e["tipo"] in kinds) and (simbolo is None or e["simbolo"] == simbolo)
-        ]
+        if all(f is None for f in (desde, hasta, estrategia, veredicto, resultado)):  # Inicio, cada 15 s
+            journal = read_journal(settings.journal_path)
+            found = _journal_rows(journal, kinds, simbolo)
+            frame_at = frame_lookup(journal)
+            return {"total": len(found), "entradas": [r.to_dict(frame_at) for r in found[:limit]]}
+        rows = _journal_entries(settings, kinds, simbolo)
         try:  # S7e: fechas, estrategia, veredicto y resultado
             rows = funcional.refine_entries(
                 rows,
@@ -849,13 +871,24 @@ def create_app(
     seguridad_routes.add_routes(app, security, team, deps)
     aprendizaje.add_routes(app, settings, deps)
 
-    def _last_close(symbol: str) -> float | None:
+    def _last_closes(symbols: Collection[str]) -> dict[str, float]:
+        """Último cierre guardado de cada símbolo, mirando el almacén una sola vez. Antes se recorría entero por cada
+        símbolo: con 100 activos tardaba más de lo que espera la app y Mercado decía que no había conexión."""
+        wanted, bars = set(symbols), dict[str, Bar]()
         try:
             store = _store(settings)
-            bars = store.load(_find_instrument(store, symbol))
-        except (HTTPException, OSError, ValueError):
-            return None
-        return bars[-1].close if bars else None
+            instruments = [i for i in store.instruments() if i.symbol in wanted]
+        except (OSError, ValueError):
+            return {}
+        for instrument in instruments:
+            try:
+                bar = store.last(instrument)
+            except (OSError, ValueError):
+                continue
+            newest = bars.get(instrument.symbol)
+            if bar is not None and (newest is None or bar.timestamp > newest.timestamp):
+                bars[instrument.symbol] = bar
+        return {symbol: bar.close for symbol, bar in bars.items()}
 
     pantallas.add_routes(  # S30: Mercado en vivo, Escáner, Riesgo y Paper frente a real
         app,
@@ -864,7 +897,7 @@ def create_app(
         journal_path=settings.journal_path,
         status=lambda: read_status(settings.status_path) or {},
         limits=load_risk_limits,
-        last_price=_last_close,
+        last_closes=_last_closes,
     )
     red.add_routes(app, deps, version=_version())  # S28: /hola (pública, sin datos) y /tailscale
     if config_bot_service is None:  # S40
@@ -874,7 +907,7 @@ def create_app(
     app.state.config_bot = config_bot_service  # S39 (gestor del motor) puede poner aquí su restart_engine
     notifier = notificaciones.Notifier(
         settings.ntfy,
-        lambda: _journal_entries(settings),
+        lambda: _journal_entries(settings, ("decision", "fill", "note"), last_days=NOTIFIER_DAYS),
         settings.state_dir / "notificaciones.json",
         allowed=config_bot_service.avisos_permitidos,
         config_source=_ntfy_now if own_settings else None,

@@ -164,7 +164,7 @@ class AnyFrameBackend:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self._backends: list[StorageBackend] = [ParquetBackend(root)]
+        self._backends = [ParquetBackend(root)]
         self._backends.extend(ParquetBackend(subfolder(root, tf)) for tf in SUBFOLDER_TIMEFRAMES)
 
     def load(self, instrument: Instrument) -> list[Bar]:
@@ -174,6 +174,11 @@ class AnyFrameBackend:
             if bars and (not best or bars[-1].timestamp > best[-1].timestamp):
                 best = bars
         return best
+
+    def last(self, instrument: Instrument) -> Bar | None:
+        """La última vela de :meth:`load`, sin leer las demás."""
+        found = [bar for backend in self._backends if (bar := backend.last(instrument)) is not None]
+        return max(found, key=lambda bar: bar.timestamp, default=None)
 
     def save(self, instrument: Instrument, bars: Sequence[Bar]) -> None:
         raise PermissionError("AnyFrameBackend es solo de lectura")

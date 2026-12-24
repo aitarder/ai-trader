@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -54,6 +55,18 @@ def _api(tmp: Path) -> TestClient:
         web_dir=web,
     )
     return TestClient(create_app(st))
+
+
+def test_con_dos_activos_del_mismo_simbolo_se_ve_el_que_sigue_vivo(tmp_path: Path) -> None:
+    """Se guardó primero sin bolsa y luego con ella: el gráfico enseñaba el primero que salía, aunque fuera el viejo."""
+    c = _api(tmp_path)
+    fresh = Bar(SPY, T0 + timedelta(days=90), T0 + timedelta(days=90), 7.0, 7.0, 7.0, 7.0, 1.0)
+    for exchange in ("A", "B", "C", "D"):  # el orden de los archivos depende del hash del nombre
+        other = replace(SPY, exchange=exchange)
+        ParquetBackend(tmp_path / "store").save(other, [replace(b, instrument=other) for b in _bars(5)])
+    alive = replace(SPY, exchange="VIVA")
+    ParquetBackend(tmp_path / "store").save(alive, [replace(fresh, instrument=alive)])
+    assert [v["c"] for v in c.get("/velas", params={"simbolo": "spy"}).json()["velas"]] == [7.0]
 
 
 def test_velas_con_operaciones_y_stops(tmp_path: Path) -> None:

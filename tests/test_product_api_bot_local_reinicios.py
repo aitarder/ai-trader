@@ -94,8 +94,8 @@ def test_a_slow_stop_does_not_leave_two_watchers(tmp_path: Path) -> None:
     go.set()
     first.join(5)
     assert not first.is_alive()
+    assert wait_until(lambda: sup.status()["estado"] == RUNNING)
     assert len(popen.calls) == 1 and not popen.procs[0].terminated, "un solo motor, y sigue en marcha"
-    assert sup.status()["estado"] == RUNNING
     sup.stop()
 
 

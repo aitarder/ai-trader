@@ -6,10 +6,11 @@ import subprocess
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from core.contracts import Direction
-from engine.journal import JsonlJournal, Note
+from engine.journal import EquityPoint, JsonlJournal, Note
 from product_api.app import ApiSettings, BacktestIn, BacktestRunner, create_app
 from tests.test_engine_live import FakeSource, day, session
 from tests.test_portfolio_ml_weights import SPY, T0, decision, signal
@@ -69,6 +70,28 @@ def test_modo_se_guarda_y_dice_si_se_aplica(tmp_path: Path) -> None:
     assert c.put("/modo", json={"modo": "turbo"}).status_code == 422
     assert c.put("/modo", json={"modo": "semiautomatico"}).json() == {"modo": "semiautomatico", "aplicado": False}
     assert c.get("/modo").json()["modo"] == "semiautomatico"
+
+
+@pytest.mark.parametrize("content", [b"", b'{"modo": "semi', b"\x00" * 40, b"[]", b"\xff\xfe"])
+def test_unos_ajustes_danados_no_dejan_la_app_sin_pantalla_principal(tmp_path: Path, content: bytes) -> None:
+    c = api(tmp_path)
+    c.put("/modo", json={"modo": "semiautomatico"})
+    path = next(p for p in tmp_path.glob("*.json") if "semiautomatico" in p.read_text(encoding="utf-8"))
+    path.write_bytes(content)  # un apagón a mitad de guardarlos
+    assert c.get("/estado").json()["modo"] == c.get("/modo").json()["modo"] == "simulacion"
+    assert c.put("/modo", json={"modo": "semiautomatico"}).status_code == 200  # y se arregla al guardar
+    assert c.get("/estado").json()["modo"] == "semiautomatico"
+
+
+def test_los_avisos_leen_la_ultima_semana_del_diario_y_no_todo(tmp_path: Path) -> None:
+    j = JsonlJournal(tmp_path / "j.jsonl")
+    for i in range(60):
+        at = T0 + timedelta(days=i)
+        j.record_note(Note(at, f"aviso {i}"), "paper")
+        j.record_equity(EquityPoint(at, 1.0, 1.0, 1.0, 0.0, False), "paper")
+    j.close()
+    entries = api(tmp_path).app.state.notifier.entries()  # type: ignore[attr-defined]
+    assert [e["mensaje"] for e in entries] == [f"aviso {i}" for i in range(59, 51, -1)]  # sin las fotos de la cuenta
 
 
 def test_token_obligatorio_si_esta_configurado(tmp_path: Path) -> None:

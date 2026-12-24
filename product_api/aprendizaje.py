@@ -27,10 +27,10 @@ from typing import TYPE_CHECKING, Any
 from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
 from core.files import read_lines
-from engine.journal import read_journal
 from engine_ai.client import LabConfig
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal
-from product_api.stats import _entry_decision
+from product_api.diario import read_journal
+from product_api.stats import EntryDecisions
 from validation.deflated_sharpe import deflated_sharpe_ratio
 from validation.metrics import build_trade_book
 from validation.trial_registry import Trial, TrialRegistry
@@ -167,8 +167,9 @@ def monthly_accuracy(decisions: Sequence[DecisionRecord], fills: Sequence[Fill])
     a favor y ganó, o en contra y perdió; los votos neutrales no cuentan)."""
     book = build_trade_book(fills)
     cells: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))  # sid → mes → [bien, n]
+    entries = EntryDecisions(decisions)
     for t in book.closed:
-        entry = _entry_decision(decisions, t)
+        entry = entries.origin(t)
         if entry is None:
             continue
         month = f"{t.closed_at:%Y-%m}"
