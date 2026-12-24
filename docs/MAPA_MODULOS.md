@@ -22,6 +22,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Una estrategia no vota o vota raro | `strategies/<nombre>.py` | `strategies/params.py` + `config/strategies.example.yaml`, `strategies/indicators.py`, `strategies/base_strategy.py` |
 | El director decide raro, pesos, probabilidad | `portfolio/director.py`, `portfolio/voting.py` | `portfolio/ml_weights.py`, `portfolio/params.py` + `config/portfolio.example.yaml` |
 | Una estrategia no vota / «banquillo» / mala racha | `portfolio/strategy_bench.py` (`engine_state/strategy_bench.json`) | `engine/strategy_bench_job.py`, `config/strategy_bench.example.yaml`; ver estado: `python -m engine.strategy_bench_job` |
+| El voto de una estrategia pesa más o menos que antes (validación continua) | `portfolio/strategy_selection.py` (`engine_state/strategy_weights.json`) | `engine/strategy_bench_job.py` (`run_weekly_selection`), `config/strategy_selection.example.yaml` (apagada por defecto) |
 | Monte Carlo (cálculo) | `portfolio/monte_carlo.py` | `product_api/charts.py` (gráfico) |
 | Stop, objetivo, plan por operación, beneficio ≥ 2× riesgo | `portfolio/stops.py`, `portfolio/trade_plan.py` | `portfolio/market_context.py`, `strategies/key_levels.py` |
 | Noticias/eventos cambian el riesgo | `portfolio/event_overlay.py` | `events/` (ver abajo) |

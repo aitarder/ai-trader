@@ -70,7 +70,7 @@ from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_p
 from engine.market_calendar import UsMarketCalendar
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
-from engine.strategy_bench_job import backtest_simulator, run_weekly_bench
+from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
 from engine.timeframes import TimeframeRoutedBackend, bar_frame, scanner_source_for, source_frame
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
@@ -83,6 +83,7 @@ from portfolio.director import VotingDirector
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, apply_weights, retrain, shadow_samples
 from portfolio.params import load_params
 from portfolio.strategy_bench import BenchConfig
+from portfolio.strategy_selection import SelectionConfig
 from risk.costs import CostModel
 from risk.entry_filters import EntryFilters
 from risk.kill_switch import KillSwitch
@@ -780,6 +781,7 @@ def build_session(
             director_params,
             allow_short=limits.allow_short,
             bench_path=_bench_path(),  # banquillo: estrategias en mala racha en real no votan
+            strategy_state_path=_selection_path(),  # validación continua: cuánto pesa el voto de cada una
         ),
         risk=RiskEngine(
             limits,
@@ -939,6 +941,25 @@ def _bench_path() -> Path | None:
         print(f"Banquillo apagado: config/strategy_bench no vale ({exc})", file=sys.stderr)
         return None
     return cfg.state_path if cfg.enabled else None
+
+
+def _selection_path() -> Path | None:
+    """Pesos de la validación continua si está encendida (``config/strategy_selection``); config rota → sin ella."""
+    try:
+        cfg = SelectionConfig.from_config()
+    except (ValueError, OSError) as exc:
+        print(f"Validación continua apagada: config/strategy_selection no vale ({exc})", file=sys.stderr)
+        return None
+    return cfg.state_path if cfg.enabled else None
+
+
+def _safe_selection(session: LiveSession, journal_path: Path, now: datetime) -> None:
+    """Revisión semanal de los pesos (solo paper, con los mercados cerrados). Nunca para el motor."""
+    try:
+        for text in run_weekly_selection(journal_path=journal_path, now=now, journal=session.journal, mode=MODE):
+            print(f"{now.isoformat(timespec='minutes')}: {text}", flush=True)
+    except Exception as exc:  # nunca debe parar el motor
+        print(f"Error en la validación continua: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _safe_bench(session: LiveSession, journal_path: Path, now: datetime, beat: Callable[[], None]) -> None:
@@ -1410,6 +1431,7 @@ def main(
                         print(f"{now.isoformat(timespec='minutes')}: {message}", flush=True)
                 if real is None:  # banquillo: una vez por semana, con el diario de paper
                     _safe_bench(session, journal_path, now, beat)
+                    _safe_selection(session, journal_path, now)
                 _safe_warm_earnings(session, now, beat)
                 _safe_record_news(session, now)
                 _wait(session, interval, sleep, beat)
