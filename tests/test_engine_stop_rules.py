@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -9,7 +11,7 @@ from typing import Any
 import pytest
 
 from core.contracts import Direction, StopKind, TradeProposal
-from engine.earnings_dates import CachedEarningsDates, business_days_between, near_release
+from engine.earnings_dates import CachedEarningsDates, business_days_between, near_release, yahoo_fetch
 from engine.partial_exits import PartialState
 from engine.runner import EngineConfig
 from portfolio.trade_plan import PartialExit, PartialExitConfig, TradePlan, build_plan
@@ -242,3 +244,85 @@ def test_adelanto_fallido_no_gasta_la_consulta_del_dia() -> None:
     assert cache.warm(["AAA"], now) == 0
     down[0] = False
     assert cache.release_dates("AAA", now + timedelta(hours=5)) == [date(2026, 12, 23)]
+
+
+def test_un_fallo_al_decidir_se_reintenta_el_mismo_dia() -> None:
+    down = [True]
+
+    def fetch(symbol: str) -> list[date]:
+        if down[0]:
+            raise OSError("sin red")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch)
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    assert cache.release_dates("AAA", now) == []
+    down[0] = False
+    assert cache.release_dates("AAA", now + timedelta(minutes=5)) == []  # aún no toca
+    assert cache.release_dates("AAA", now + timedelta(minutes=30)) == [date(2026, 12, 23)]
+
+
+def test_con_yahoo_colgado_el_paso_no_se_eterniza() -> None:
+    """Cada consulta espera 30 s: con 90 valores, 45 minutos con el motor parado y el vigilante lo cerraba."""
+    clock, hanging = [0.0], [True]
+    calls: list[str] = []
+
+    def fetch(symbol: str) -> list[date]:
+        calls.append(symbol)
+        clock[0] += 30.0 if hanging[0] else 0.2
+        if hanging[0] or symbol == "V0":
+            raise OSError("no contesta")
+        return [date(2026, 12, 23)]
+
+    cache = CachedEarningsDates(fetch, monotonic=lambda: clock[0])
+    symbols = [f"V{k}" for k in range(90)]
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+    assert cache.warm(symbols, now - timedelta(hours=1)) == 0 and len(calls) == 8  # una tanda, y no sigue
+    calls.clear()
+    clock[0] = 0.0
+    for symbol in symbols:
+        assert cache.release_dates(symbol, now) == []
+    assert clock[0] == 60.0 and calls == ["V0", "V1"]
+    hanging[0] = False
+    later = now + timedelta(minutes=30)
+    found = [cache.release_dates(symbol, later) for symbol in symbols]
+    assert found == [[]] + [[date(2026, 12, 23)]] * 89  # uno sin fecha no deja sin preguntar a los demás
+
+
+def test_si_la_empresa_cambia_la_fecha_vale_la_nueva() -> None:
+    answers = [[date(2027, 1, 28), date(2027, 2, 1)], [date(2027, 2, 4)], [date(2027, 5, 6)]]
+    cache = CachedEarningsDates(lambda symbol: answers.pop(0))
+    assert len(cache.release_dates("AAA", datetime(2027, 1, 20, 15, 0, tzinfo=UTC))) == 2  # un rango: aún no es firme
+    assert cache.release_dates("AAA", datetime(2027, 1, 25, 15, 0, tzinfo=UTC)) == [date(2027, 2, 4)]
+    # Ya presentada: se recuerda aunque Yahoo dé la siguiente (el día después tampoco se entra).
+    assert cache.release_dates("AAA", datetime(2027, 2, 5, 15, 0, tzinfo=UTC)) == [date(2027, 2, 4), date(2027, 5, 6)]
+
+
+@pytest.mark.parametrize(
+    ("calendar", "table", "expected"),
+    [
+        ({"Earnings Date": [date(2027, 1, 28)]}, OSError("sin tabla"), [date(2027, 1, 28)]),
+        ({}, [datetime(2027, 1, 28, 21, 0, tzinfo=UTC)], [date(2027, 1, 28)]),
+        ({"Earnings Date": []}, None, None),
+        ({}, None, None),  # lo que devuelve yfinance si Yahoo contesta con un error
+        ({}, OSError("sin tabla"), None),
+    ],
+)
+def test_yahoo_sin_ninguna_fecha_es_un_fallo(
+    monkeypatch: pytest.MonkeyPatch, calendar: dict[str, object], table: object, expected: list[date] | None
+) -> None:
+    class Ticker:
+        def __init__(self, symbol: str) -> None:
+            self.calendar = calendar
+
+        def get_earnings_dates(self, limit: int) -> object:
+            if isinstance(table, Exception):
+                raise table
+            return None if table is None else types.SimpleNamespace(index=table)
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=Ticker))
+    if expected is None:
+        with pytest.raises(LookupError):
+            yahoo_fetch("AAA")
+    else:
+        assert yahoo_fetch("AAA") == expected

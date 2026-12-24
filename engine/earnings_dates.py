@@ -12,9 +12,12 @@ Fuente: Yahoo (``yfinance``), gratis y sin clave, la misma que ya da las velas e
 Cada acción se pide como mucho una vez por día de Nueva York, cuando el motor va a decidir sobre ella sin posición
 abierta o, mejor, antes de abrir (``CachedEarningsDates.warm``, con los mercados cerrados) para no retrasar el primer
 paso de la sesión.
-Las fechas vistas se guardan en memoria mientras dura el proceso, así que el día siguiente a la presentación se sigue
-sabiendo aunque Yahoo ya muestre la del trimestre que viene. Si Yahoo falla, no hay fecha (lado neutral, se avisa una
-vez en el log): esta regla solo reduce entradas, nunca abre nada.
+Las fechas ya pasadas se guardan en memoria mientras dura el proceso, así que el día siguiente a la presentación se
+sigue sabiendo aunque Yahoo ya muestre la del trimestre que viene; las que aún no han llegado son las de la última
+respuesta (las empresas las cambian). Si Yahoo falla, no hay fecha (lado neutral, se avisa una vez en el log): esta
+regla solo reduce entradas, nunca abre nada. Si los fallos se comen ``MAX_WASTED_S`` segundos se da a Yahoo por caído
+y no se le pregunta por nadie más durante ``RETRY``: cada consulta puede esperar 30 s y, con 90 valores de uno en uno,
+el paso duraría más de los 20 minutos que da el vigilante, que cerraría el motor una y otra vez.
 
 Solo en vivo (paper y real): el calendario de Yahoo no dice cuándo se anunció cada fecha, así que en backtest sería
 mirar el futuro. Ahí no se aplica.
@@ -23,6 +26,7 @@ mirar el futuro. Ahí no se aplica.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -34,7 +38,8 @@ from core.market_calendar import UsMarketCalendar
 log = logging.getLogger(__name__)
 
 _NY = ZoneInfo("America/New_York")
-WARM_RETRY = timedelta(minutes=30)  # entre dos intentos de adelantar las fechas del día
+RETRY = timedelta(minutes=30)  # entre dos intentos: de adelantar las fechas del día o de un valor que falló
+MAX_WASTED_S = 60.0  # segundos perdidos en consultas fallidas, sin ninguna buena, para dar a Yahoo por caído
 
 Fetcher = Callable[[str], Iterable[date]]
 
@@ -56,8 +61,11 @@ def _as_date(value: Any) -> date | None:
     return None
 
 
-def yahoo_fetch(symbol: str) -> list[date]:  # pragma: no cover - red real
-    """Fechas de resultados de ``symbol`` según Yahoo. Lanza si Yahoo no responde."""
+def yahoo_fetch(symbol: str) -> list[date]:
+    """Fechas de resultados de ``symbol`` según Yahoo. Lanza si no da ninguna.
+
+    ``yfinance`` se traga los errores de Yahoo (401, 500...) y devuelve un calendario vacío: contaba como «no presenta
+    nada» y ese día se podía entrar en plena presentación."""
     import yfinance as yf
 
     ticker = yf.Ticker(symbol)
@@ -77,55 +85,86 @@ def yahoo_fetch(symbol: str) -> list[date]:  # pragma: no cover - red real
                     found.add(day)
     except Exception as exc:  # noqa: BLE001 - según la versión de yfinance; la otra vía ya da la próxima fecha
         log.debug("get_earnings_dates de %s no disponible: %s", symbol, exc)
+    if not found:
+        raise LookupError("Yahoo no da ninguna fecha")
     return sorted(found)
 
 
 class CachedEarningsDates:
-    """Fechas por símbolo con una consulta como mucho por día de Nueva York (ver el docstring del módulo)."""
+    """Fechas por símbolo con una consulta buena como mucho por día de Nueva York (ver el docstring del módulo)."""
 
-    def __init__(self, fetch: Fetcher = yahoo_fetch) -> None:
+    def __init__(self, fetch: Fetcher = yahoo_fetch, *, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._fetch = fetch
+        self._monotonic = monotonic
         self._dates: dict[str, set[date]] = {}
         self._fetched_on: dict[str, date] = {}
+        self._failed_at: dict[str, datetime] = {}
         self._warned: set[str] = set()
         self._warmed_at: datetime | None = None
+        self._wasted = 0.0  # segundos en consultas fallidas desde la última buena
+        self._down_until: datetime | None = None
 
     def warm(self, symbols: Sequence[str], now: datetime, *, workers: int = 4) -> int:
         """Adelanta la consulta del día de ``symbols``, varios a la vez. Devuelve cuántos se han conseguido.
 
-        Un fallo aquí NO cuenta como consultado: se vuelve a intentar (como mucho cada ``WARM_RETRY``) y, si no,
-        cuando el motor vaya a decidir, como siempre."""
+        Un fallo aquí NO cuenta como consultado: se vuelve a intentar (como mucho cada ``RETRY``) y, si no, cuando el
+        motor vaya a decidir, como siempre. Van por tandas: si una entera falla, no se sigue (Yahoo está caído)."""
         today = now.astimezone(_NY).date()
         missing = [s for s in dict.fromkeys(symbols) if self._fetched_on.get(s.upper()) != today]
-        if not missing or (self._warmed_at is not None and now - self._warmed_at < WARM_RETRY):
+        if not missing or (self._warmed_at is not None and now - self._warmed_at < RETRY):
             return 0
         self._warmed_at = now
 
         def one(symbol: str) -> tuple[str, set[date]] | None:
             try:
-                return symbol.upper(), set(self._fetch(symbol))
+                return symbol, set(self._fetch(symbol))
             except Exception as exc:  # noqa: BLE001 - se reintenta más tarde
                 log.debug("fechas de resultados de %s sin adelantar: %s", symbol, exc)
                 return None
 
+        done = 0
+        size = 2 * workers
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="resultados") as pool:
-            done = [found for found in pool.map(one, missing) if found is not None]
-        for key, dates in done:
-            self._dates.setdefault(key, set()).update(dates)
-            self._fetched_on[key] = today
-        return len(done)
+            for first in range(0, len(missing), size):
+                found = [item for item in pool.map(one, missing[first : first + size]) if item is not None]
+                for symbol, dates in found:
+                    self._save(symbol, dates, today)
+                done += len(found)
+                if not found:
+                    break
+        return done
+
+    def _save(self, symbol: str, dates: Iterable[date], today: date) -> None:
+        key = symbol.upper()
+        past = {day for day in self._dates.get(key, ()) if day <= today}
+        self._dates[key] = past | set(dates)
+        self._fetched_on[key] = today
+
+    def _should_ask(self, key: str, now: datetime) -> bool:
+        if self._fetched_on.get(key) == now.astimezone(_NY).date():
+            return False
+        if self._down_until is not None and now < self._down_until:
+            return False
+        failed = self._failed_at.get(key)
+        return failed is None or now - failed >= RETRY
 
     def release_dates(self, symbol: str, now: datetime) -> Sequence[date]:
-        today = now.astimezone(_NY).date()
         key = symbol.upper()
-        if self._fetched_on.get(key) != today:
-            self._fetched_on[key] = today  # también si falla: no se reintenta en cada paso del día
+        if self._should_ask(key, now):
+            asked = self._monotonic()
             try:
-                self._dates.setdefault(key, set()).update(self._fetch(symbol))
+                self._save(symbol, self._fetch(symbol), now.astimezone(_NY).date())
+                self._wasted = 0.0
             except Exception as exc:  # noqa: BLE001 - cualquier fallo de la fuente = sin fecha (lado neutral)
+                self._failed_at[key] = now
+                self._wasted += self._monotonic() - asked
                 if key not in self._warned:
                     self._warned.add(key)
                     log.warning("fechas de resultados de %s no disponibles: %s", symbol, exc)
+                if self._wasted >= MAX_WASTED_S:
+                    self._wasted = 0.0
+                    self._down_until = now + RETRY
+                    log.warning("Yahoo no responde con las fechas de resultados: se le vuelve a preguntar en %s", RETRY)
         return sorted(self._dates.get(key, ()))
 
 
