@@ -65,10 +65,59 @@ def test_stopping_while_launching_does_not_leave_an_orphan(tmp_path: Path) -> No
     assert launching.wait(5)
     stopper = threading.Thread(target=sup.stop)
     stopper.start()
-    assert wait_until(sup._stop.is_set)
+    assert wait_until(sup._run.stop.is_set)
     go.set()
     stopper.join(5)
     assert proc.terminated and not sup.running and sup.status()["estado"] == STOPPED
+
+
+def test_a_slow_stop_does_not_leave_two_watchers(tmp_path: Path) -> None:
+    """Reiniciar mientras el hilo anterior seguía ocupado lo devolvía a la vida: dos vigilantes y dos motores."""
+    busy, go = threading.Event(), threading.Event()
+    asks: list[str] = []
+
+    def wait_for() -> str | None:
+        asks.append(threading.current_thread().name)
+        if len(asks) == 1:  # la primera comprobación se queda colgada
+            busy.set()
+            go.wait(5)
+        return None
+
+    popen = FakePopen([None, None])
+    sup = Supervisor(spec(tmp_path, wait_for=wait_for), popen=popen)
+    sup.start()
+    first = sup._thread
+    assert first is not None and busy.wait(5)
+    sup.stop(timeout=0.01)
+    sup.start()
+    assert wait_until(lambda: len(popen.calls) == 1)
+    go.set()
+    first.join(5)
+    assert not first.is_alive()
+    assert len(popen.calls) == 1 and not popen.procs[0].terminated, "un solo motor, y sigue en marcha"
+    assert sup.status()["estado"] == RUNNING
+    sup.stop()
+
+
+def test_an_unexpected_error_does_not_end_the_watch(tmp_path: Path) -> None:
+    """Sin memoria (la Surface va justa) el hilo vigilante moría en silencio y nadie relanzaba ya el motor."""
+    popen = FakePopen([None, None])
+    sup = Supervisor(spec(tmp_path), popen=popen)
+    original, fails = sup._watch, [MemoryError("sin memoria")]
+
+    def flaky(proc: Any, run: Any) -> int | None:
+        if fails:
+            raise fails.pop()
+        return original(proc, run)
+
+    sup._watch = flaky  # type: ignore[method-assign]
+    sup.start()
+    log = tmp_path / "motor.log"
+    assert wait_until(lambda: log.exists() and "error al vigilar (MemoryError" in log.read_text(encoding="utf-8"))
+    assert len(popen.calls) == 1, "el motor sigue vivo: se vigila ese, no se lanza otro"
+    popen.procs[0].code = 1
+    assert wait_until(lambda: len(popen.calls) == 2), "y si se cae, se relanza"
+    sup.stop()
 
 
 def test_a_passing_error_launching_is_retried(tmp_path: Path) -> None:
@@ -188,8 +237,8 @@ def test_only_crashes_in_a_row_are_a_relaunch_alert(tmp_path: Path) -> None:
     sup = Supervisor(spec(tmp_path), popen=FakePopen([75, 75, 75, 75, None]), clock=ticking(STEADY_SECONDS))
     original = sup._set
 
-    def spy(state: str, detail: str) -> None:
-        original(state, detail)
+    def spy(state: str, detail: str, run: Any = None) -> None:
+        original(state, detail, run)
         states.append(sup.status())
 
     sup._set = spy  # type: ignore[method-assign]
@@ -205,8 +254,8 @@ def test_only_crashes_in_a_row_are_a_relaunch_alert(tmp_path: Path) -> None:
     seen: list[dict[str, Any]] = []
     set_quick = quick._set
 
-    def spy_quick(state: str, detail: str) -> None:
-        set_quick(state, detail)
+    def spy_quick(state: str, detail: str, run: Any = None) -> None:
+        set_quick(state, detail, run)
         seen.append(quick.status())
 
     quick._set = spy_quick  # type: ignore[method-assign]
