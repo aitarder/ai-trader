@@ -158,8 +158,12 @@ def test_an_open_gateway_is_watched_and_replaced_when_it_closes(tmp_path: Path) 
     cerraba, el motor se quedaba esperando hasta que alguien abriera la app y pulsara Arrancar."""
     up = [True]
     popen = FakePopen([None])
+
+    def serving() -> bool:  # el que se lanza sí da servicio: si no, se relanzaría otra vez a los pocos milisegundos
+        return up[0] or bool(popen.calls)
+
     sup = Supervisor(
-        spec(tmp_path, name="IB Gateway", serving=lambda: up[0], adopt_running=True, stuck_check_every=0.001),
+        spec(tmp_path, name="IB Gateway", serving=serving, adopt_running=True, stuck_check_every=0.001),
         popen=popen,
         clock=ticking(),
     )
