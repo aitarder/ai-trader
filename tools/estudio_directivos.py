@@ -21,7 +21,7 @@ Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería busca
 - Sin mirar el futuro: muchos se presentan tras el cierre, así que se entra en la APERTURA de la sesión siguiente al
   día en que se publicó y se sale al cierre del plazo. Una señal nueva mientras se está dentro alarga el plazo.
 - Resultado = rendimiento de la acción menos la media de todas en las mismas horas, menos ``--coste`` pb de ida y
-  vuelta por operación (55: lo que paga el bot de verdad con sus tamaños, ``estudios/costes.md``).
+  vuelta por operación (55: lo que paga el bot de verdad con sus tamaños, según ``tools/estudio_costes.py``).
 - ``t`` sobre la media por acción y día en cartera, agrupando por día y con 10 días de autocorrelación
   (Driscoll-Kraay): muchas compras en el mismo desplome no cuentan como datos independientes.
 - PASA si en el tramo de diseño (hasta 2016) gana tras costes con t ≥ 3 y en el de comprobación (2017-2022) vuelve a
@@ -29,6 +29,9 @@ Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería busca
   señal:plazo`` y una vez, para la que haya pasado.
 - Control: ``DRAWS`` sorteos con las fechas de ``compra`` y acciones al azar. Su ``t`` tiene que salir con media ~0 y
   desviación ~1; si no, el método está mal.
+
+Resultado del 24-12-2026: no pasa ninguna. La más cercana es ``jefe`` a 60 sesiones, +343 pb netos con t 2,2 hasta 2016
+y +141 con t 0,9 en 2017-2022: no se distingue de la suerte. El tramo precintado sigue sin abrir.
 
 Límites: las acciones son las grandes de HOY. Las empresas que se hundieron después de que sus directivos compraran no
 están, y eso favorece a las compras: un resultado bueno aquí es necesario, no suficiente. Sin dividendos. Una empresa

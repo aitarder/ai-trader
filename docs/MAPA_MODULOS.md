@@ -48,7 +48,6 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | «El ordenador del bot no da señal» (latido), avisos al móvil | `product_api/notificaciones.py` (`beat`) | `tests/test_product_api_red_notificaciones.py`, `engine_state/notificaciones.json` |
 | Validar estrategias en GitHub, sin la Surface | `.github/workflows/validar.yml` | `config/validation_universe_acciones.example.yaml`, `tools/validar_todo.py` |
-| Compras de directivos (SEC): si anticipan subidas | `tools/estudio_directivos.py` | `.github/workflows/estudio_directivos.yml` (se lanza en GitHub) |
 | Las velas (15 min, 30 min, 1 h) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
@@ -58,7 +57,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
 | Tipo de mercado (tendencia/lateral/pánico) no pondera, pesos por tipo | `portfolio/market_context.py`, `portfolio/regime_weights.py`, `engine/market_type_feed.py` (SPY y VIX diarios en `<almacén>/contexto_1d`) | `tools/estudio_regimen.py`, `config/portfolio` → `market_type` |
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
-| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR), `tools/estudio_noticias.py` (si los BRFUPDN anticipan algo) |
+| Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR), `tools/estudio_noticias.py` (si los BRFUPDN anticipan algo), `tools/estudio_directivos.py` (si lo hacen las compras de directivos) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
 | Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
