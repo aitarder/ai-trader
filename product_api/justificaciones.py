@@ -6,7 +6,8 @@ No decide nada ni toca el motor: traduce a frases cortas lo que ya está apuntad
 - **Compras y ventas**: cada decisión aprobada o reducida (abrir largo, abrir corto, cerrar, salida parcial, stop del
   motor) y cada stop que saltó en el broker. Una compra es abrir largo o recomprar un corto; una venta es cerrar un
   largo o abrir un corto (venta en corto).
-- **No entró**: decisiones bloqueadas por ``risk/`` (por qué no se hizo una operación que el director quería).
+- **No entró**: decisiones bloqueadas por ``risk/`` (por qué no se hizo una operación que el director quería) y
+  órdenes aprobadas que el broker no ejecutó (rechazadas o canceladas).
 - **Mantener (holdeo)**: cada posición abierta ahora, por qué entró, cómo va y por qué el bot la sigue teniendo.
   El director no apunta en el diario cuando mantiene (no hay decisión), así que se explica con lo que sí se sabe:
   el stop no se ha tocado, la votación no se ha girado en contra y no se ha cumplido el tiempo de su horizonte.
@@ -57,6 +58,11 @@ STRATEGY_PLAIN: dict[str, str] = {
 _VERSION = re.compile(r"_v\d+$")
 _PRICE = re.compile(r"@ ~([0-9.eE+-]+)")
 _STOP_NOTE = re.compile(r"^stop (\w+) ejecutado en el broker: ([+-]?[0-9.eE]+) a ([0-9.eE+-]+)")
+# Avisos del motor (``engine/runner.py``) que dicen que una orden aprobada no llegó a hacerse.
+_NOT_DONE = re.compile(
+    r"^(orden no enviada|entrada (long|short) (cancelada o rechazada|pendiente anulada)"
+    r"|salida parcial cancelada o rechazada|cierre \(FLAT\) cancelado o rechazado)"
+)
 _CURRENCY = {"USD": "$", "EUR": "€", "GBP": "£", "CHF": "CHF"}
 _HORIZON = {"short": "corto (horas o días)", "medium": "medio (días o semanas)", "long": "largo (semanas)"}
 
@@ -196,7 +202,7 @@ def _entry_event(record: DecisionRecord) -> dict[str, Any]:
         points.append("Venta en corto: vende acciones prestadas para recomprarlas más baratas. Gana si el precio baja.")
     if favor:
         points.append(
-            f"{len(favor)} estrategia{'s' if len(favor) != 1 else ''} votaron {_side_word(p.direction)} "
+            f"{len(favor)} {'estrategias votaron' if len(favor) != 1 else 'estrategia votó'} {_side_word(p.direction)} "
             f"y {len(against) or 'ninguna'} en contra."
         )
     parsed = parse_reason(p.reason)
@@ -260,6 +266,13 @@ def _exit_event(record: DecisionRecord, decisions: Sequence[DecisionRecord], fil
         )
         points.append(
             "Al resto le sube el stop (como poco, a la entrada): esa parte ya no puede acabar en pérdida grande."
+        )
+    elif reason.startswith("stop:") and "(trailing" in reason:
+        action = "stop"
+        title = "Saltó el stop que acompaña al precio"
+        points.append(
+            "Este stop se mueve con el precio cuando la operación va a favor y nunca retrocede: corta la pérdida y, si "
+            "ya iba ganando, asegura parte de la ganancia."
         )
     elif reason.startswith("stop:"):
         action = "stop"
@@ -329,6 +342,48 @@ def _blocked_event(record: DecisionRecord) -> dict[str, Any]:
         "que": what,
         "titular": title,
         "puntos": points,
+        "a_favor": favor,
+        "en_contra": against,
+        "probabilidad": p.probability if p.direction is not Direction.FLAT else None,
+        "detalle_tecnico": p.reason,
+    }
+
+
+def _not_done(decisions: Sequence[DecisionRecord], notes: Sequence[Note]) -> dict[int, str]:
+    """Decisiones aprobadas cuya orden no se ejecutó (por ``id``), con el aviso del motor que lo dice. Sin esto, una
+    entrada rechazada por IBKR salía como «Compró 10 acciones…»."""
+    approved: dict[Instrument, list[DecisionRecord]] = {}
+    for d in decisions:
+        if d.verdict.decision is not RiskDecision.BLOCK and d.verdict.approved_quantity > 0:
+            approved.setdefault(d.verdict.proposal.instrument, []).append(d)
+    out: dict[int, str] = {}
+    for note in notes:
+        if note.instrument is None or not _NOT_DONE.match(note.message):
+            continue
+        last = next((d for d in reversed(approved.get(note.instrument, [])) if d.decided_at <= note.at), None)
+        if last is not None:
+            out.setdefault(id(last), note.message)  # el primero: «orden no enviada» trae el motivo del broker
+    return out
+
+
+def _not_done_event(record: DecisionRecord, message: str) -> dict[str, Any]:
+    p = record.verdict.proposal
+    favor: list[dict[str, str]] = []
+    against: list[dict[str, str]] = []
+    if p.direction is Direction.FLAT:
+        verb = "cerró una parte de" if p.reason.startswith("salida parcial") else "cerró"
+    else:
+        verb = "compró" if p.direction is Direction.LONG else "vendió en corto"
+        favor, against = _vote_lines(p.contributing_signals, p.direction)
+    return {
+        "tipo": "no_entra",
+        "accion": "orden sin ejecutar",
+        "que": f"No {verb} {p.instrument.symbol}: el bot mandó la orden, pero no se ejecutó.",
+        "titular": "El bot quería hacerlo, pero la orden no llegó a hacerse",
+        "puntos": [
+            f"Lo que apuntó el motor: {message}.",
+            "Una orden que no se ejecuta no cuesta nada ni cuenta como operación.",
+        ],
         "a_favor": favor,
         "en_contra": against,
         "probabilidad": p.probability if p.direction is not Direction.FLAT else None,
@@ -466,13 +521,13 @@ def _holds(
             horizon = parsed["monte_carlo"]["horizonte"] if parsed else None
             since = f"Abierta hace {_duration(entry.decided_at, as_of)}" if as_of else "Abierta"
             why_keep.append(
-                f"{since}; su plazo es {_HORIZON.get(horizon or '', 'el de sus estrategias')}: "
-                "aún no se ha cumplido el tiempo máximo."
+                f"{since}; su plazo es {_HORIZON.get(horizon or '', 'el de sus estrategias')}. "
+                "Al cumplirse, solo la cierra si ya nadie vota a favor."
             )
             favor, _ = _vote_lines(p.contributing_signals, side)
             names = ", ".join(f["estrategia"] for f in favor[:3]) or "sus estrategias"
             points.append(
-                f"Entró el {entry.decided_at:%d-%m} {_side_word(side)} porque {names} "
+                f"Entró el {entry.decided_at:%d-%m} apostando {_side_word(side)}, porque {names} "
                 f"{'lo veían' if len(favor) != 1 else 'lo veía'} {'al alza' if long else 'a la baja'} "
                 f"(probabilidad {es_pct(p.probability, 0)})."
             )
@@ -485,6 +540,7 @@ def _holds(
             if n.instrument is not None
             and n.instrument.symbol == symbol
             and n.message.startswith(("stop subido", "tras la primera salida parcial", "salida parcial"))
+            and (entry is None or n.at >= entry.decided_at)  # las de una operación anterior ya no cuentan
         ][-2:]
         out.append(
             {
@@ -525,12 +581,15 @@ def justifications(journal_path: Path, status_path: Path, kind: str | None = Non
     decisions = sorted(journal.decisions, key=lambda d: d.decided_at)
     fills = sorted(journal.fills, key=lambda f: f.filled_at)
     results = _results(decisions, fills)
+    not_done = _not_done(decisions, journal.notes)
     frame_at = frame_lookup(journal)
     events: list[_Event] = []
     for d in decisions:
         p = d.verdict.proposal
         if d.verdict.decision is RiskDecision.BLOCK:
             data = _blocked_event(d)
+        elif id(d) in not_done:
+            data = _not_done_event(d, not_done[id(d)])
         elif p.direction is Direction.FLAT:
             if d.verdict.approved_quantity <= 0:
                 continue
