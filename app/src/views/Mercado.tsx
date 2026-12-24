@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
-import { ago, money, num, pct, strategyName } from "../lib/format";
+import { VERDICT, ago, money, num, pct, strategyName } from "../lib/format";
 import type { FilaMercado, Mercado as MercadoData } from "../lib/typesPantallas";
 
 // S30 · Mercado en vivo: precio de cada activo, el voto de cada estrategia, la decisión y su motivo.
 
 const DIR: Record<string, string> = { long: "Compra", short: "Venta (corto)", flat: "Fuera" };
-const VERDICT: Record<string, string> = { approved: "Aprobada", reduced: "Reducida", blocked: "Bloqueada" };
 
 export function Mercado() {
   const res = useResource<MercadoData>("/mercado", 15_000);

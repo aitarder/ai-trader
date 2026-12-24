@@ -118,8 +118,8 @@ export function DecisionExtra({ e }: { e: DecisionEntry }) {
                 <tr><th>Cuándo</th><th className="num">Cantidad</th><th className="num">Precio</th><th className="num">Costes</th></tr>
               </thead>
               <tbody>
-                {d.ejecucion.ejecuciones.map((f) => (
-                  <tr key={f.at}>
+                {d.ejecucion.ejecuciones.map((f, i) => (
+                  <tr key={i}>
                     <td>{dateTime(f.at)}</td>
                     <td className="num">{f.cantidad > 0 ? "Compra" : "Venta"} {num(Math.abs(f.cantidad), 6)}</td>
                     <td className="num">{money(f.precio)}</td>

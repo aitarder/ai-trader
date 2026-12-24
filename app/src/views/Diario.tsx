@@ -6,6 +6,7 @@ import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource } from "../lib/api";
 import { DIRECTION, HORIZON, VERDICT, dateTime, money, num, pct, strategyName } from "../lib/format";
+import { uniqueKeys } from "../lib/keys";
 import type { DecisionEntry, Journal, JournalEntry, Strategy } from "../lib/types";
 import { DecisionExtra } from "./DecisionExtra";
 
@@ -59,6 +60,14 @@ export function entrySummary(e: JournalEntry): { kind: string; tone: string; tit
   }
 }
 
+/** Qué entrada es, para que siga abierta la misma cuando llegan otras más nuevas. */
+function entryId(e: JournalEntry): string {
+  const what = e.tipo === "fill" ? `${e.quantity}@${e.price}` : e.tipo === "note" ? e.mensaje : "";
+  return [e.tipo, e.at, e.simbolo, what].join("|");
+}
+
+const MAX_ENTRIES = 1000; // lo más que manda el servidor de una vez
+
 export function Diario() {
   const [filter, setFilter] = useState<Filter>("todo");
   const [symbolInput, setSymbolInput] = useState("");
@@ -98,6 +107,7 @@ export function Diario() {
   const filtered = Object.keys(extra).length > 0;
   const journal = useResource<Journal>(`/diario?${params.toString()}`, 15_000);
   const entries = journal.data?.entradas ?? [];
+  const keys = uniqueKeys(entries, entryId);
   const total = journal.data?.total ?? 0;
 
   return (
@@ -170,7 +180,7 @@ export function Diario() {
           ) : (
             <div className="list">
               {entries.map((e, i) => {
-                const key = `${e.tipo}-${e.at}-${i}`;
+                const key = keys[i]!;
                 const s = entrySummary(e);
                 const expandable = e.tipo === "decision";
                 const isOpen = open === key;
@@ -182,7 +192,8 @@ export function Diario() {
                       onKeyDown={
                         expandable
                           ? (ev) => {
-                              if (ev.key === "Enter" || ev.key === " ") {
+                              // Solo con la fila enfocada: dentro hay botones que también se pulsan con el teclado.
+                              if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) {
                                 ev.preventDefault();
                                 setOpen(isOpen ? null : key);
                               }
@@ -226,12 +237,16 @@ export function Diario() {
           )}
         </div>
       </Card>
-      {journal.data && total > limit ? (
+      {journal.data && total > limit && limit < MAX_ENTRIES ? (
         <div style={{ textAlign: "center" }}>
           <button className="btn" onClick={() => setLimit(limit + 100)}>
             Cargar más
           </button>
         </div>
+      ) : journal.data && total > limit ? (
+        <p className="muted" style={{ textAlign: "center", fontSize: 12.5 }}>
+          Aquí caben las {num(MAX_ENTRIES, 0)} más recientes. Para ver las anteriores, acota las fechas de arriba o expórtalas.
+        </p>
       ) : null}
     </>
   );

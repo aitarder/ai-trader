@@ -18,7 +18,7 @@ export function demoPantallasRequest(path: string, now: number): unknown {
           decidido: iso(5 + i * 7),
           direccion: dir,
           probabilidad: 0.48 + i * 0.03,
-          veredicto: dir === "flat" ? "approved" : i === 2 ? "reduced" : "approved",
+          veredicto: i === 2 ? "reduce" : "approve",
           motivo: dir === "flat" ? "los votos no llegan al umbral" : `mayoría ${dir === "long" ? "al alza" : "a la baja"} con Monte Carlo a favor`,
           motivos_riesgo: i === 2 ? ["tamaño recortado por volatilidad objetivo"] : [],
           votos: STRATS.map((e, j) => ({
