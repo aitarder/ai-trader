@@ -9,7 +9,7 @@ El motor en vivo (``engine.live``, S19/S24) ya decide al cierre de cada vela de 
    Cboe One + IEX). Cripto y divisas no gastan línea de IBKR (sus precios vienen de fuentes públicas, decisión #34).
    Un activo con posición abierta NUNCA sale del universo aunque el escáner lo quite: el motor tiene que poder
    decidir su salida. Qué entró, qué se quedó fuera y por qué se guarda en ``realtime_universe.json`` (lo lee la app).
-2. **Velas sin trampas**: ``engine.market_calendar`` da festivos y cierres anticipados reales; con el motor en
+2. **Velas sin trampas**: ``core.market_calendar`` da festivos y cierres anticipados reales; con el motor en
    tiempo real encendido el bucle no da pasos en festivos y la vela de un cierre anticipado se espera a las 13:00.
    Las velas a medias nunca entran en el almacén (``data/cleaning`` solo acepta velas cerradas y asentadas), así que
    cada decisión se toma con la vela completa.
@@ -29,7 +29,7 @@ from typing import Any, Protocol
 
 from core.contracts import AssetClass, Instrument
 from core.files import write_text
-from engine.market_calendar import UsMarketCalendar
+from core.market_calendar import UsMarketCalendar
 from engine.timeframes import parse_timeframes, scanner_source_for
 
 # Activos que no ocupan línea de datos de IBKR (precio de fuentes públicas o 24/7).

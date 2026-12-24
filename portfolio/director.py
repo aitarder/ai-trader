@@ -459,7 +459,12 @@ class VotingDirector:
         # El marco, por la separación habitual: con las dos últimas velas, la primera de un lunes (la anterior es del
         # viernes) parecía diaria y se entraba en plena apertura.
         intraday = timedelta(0) < usual_spacing(bars) < timedelta(hours=20)
-        if p.avoid_open.enabled and intraday and p.avoid_open.fills_in_open_window(instrument, bars[-1].timestamp):
+        # También con la hora de ahora: tras un corte, la vela de las 15:30 podía decidirse con la bolsa ya cerrada.
+        if (
+            p.avoid_open.enabled
+            and intraday
+            and any(p.avoid_open.fills_in_open_window(instrument, at) for at in (bars[-1].timestamp, now))
+        ):
             self.last_skip_reason = (
                 f"sin entrada: la orden se ejecutaría en la apertura (primeros {p.avoid_open.minutes} min de la "
                 f"sesión o subasta de apertura); se espera a una vela posterior"

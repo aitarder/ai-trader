@@ -166,7 +166,7 @@ pullback_trend_v1:       # PROVISIONAL (21-12): retroceso a favor de la tendenci
   allow_short: 1         # 1 = también vende rebotes en tendencia bajista
 opening_range_v1:        # PROVISIONAL (21-12): ruptura del rango de apertura; solo velas intradía de EE. UU.
   range_minutes: 30      # rango = velas que cierran en los primeros 30 min (al menos la primera)
-  flat_after_minutes: 330  # desde las 15:00 de Nueva York vota FLAT (operación del día)
+  flat_after_minutes: 330  # desde las 15:00 de Nueva York vota FLAT (12:00 si cierra a las 13:00): operación del día
   volume_days: 10        # sesiones previas para comparar el volumen del rango
   min_rel_volume: 1.2    # volumen del rango >= 1,2 x el de los rangos previos
   min_range_pct: 0.003   # rango de al menos el 0,3 % del precio

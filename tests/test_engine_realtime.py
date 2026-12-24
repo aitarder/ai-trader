@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from core.contracts import AssetClass, Direction, Instrument, StopKind
+from core.market_calendar import UsMarketCalendar, us_early_closes, us_holidays
 from data.config import load_data_config
 from engine.live import LiveAsset, LiveConfig, market_open
-from engine.market_calendar import UsMarketCalendar, us_early_closes, us_holidays
 from engine.realtime import RealtimeConfig, RealtimeUniverse, plan_lines
 from engine.runner import EngineConfig
 from execution.ibkr_client import ContractSpec, OrderAction, SecType

@@ -39,8 +39,8 @@ from zoneinfo import ZoneInfo
 
 from core.config import load_config
 from core.files import utf8_output, write_text
+from core.market_calendar import UsMarketCalendar
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
-from engine.market_calendar import UsMarketCalendar
 from engine.narrator import explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
 

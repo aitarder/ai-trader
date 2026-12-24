@@ -1,12 +1,14 @@
-"""Calendario de la bolsa de EE. UU. (NYSE/Nasdaq) para el motor en tiempo real (bloque S29).
+"""Calendario de la bolsa de EE. UU. (NYSE/Nasdaq), del bloque S29. Lo usan ``portfolio/``, ``engine/``, los informes
+y la salud de la app: por eso vive en ``core/`` y no depende de ningún módulo.
 
 ``data/sessions.py`` da la sesión normal (09:30-16:00 de Nueva York, con el horario de verano de ``zoneinfo``) pero
 trata los festivos como sesión y los cierres anticipados (13:00) como cierre normal: es el lado seguro para fechar
-velas (nunca antes de tiempo), pero el motor en tiempo real necesita saber además:
+velas (nunca antes de tiempo), pero para operar en directo hace falta saber además:
 
 - qué días NO hay sesión (para no esperar velas que no llegarán ni contar un festivo como día de stop);
 - a qué hora cierra de verdad la sesión (13:00 antes de Independencia, tras Acción de Gracias y en Nochebuena),
-  para que la última vela del día se decida al cierre real y no tres horas después.
+  para que la última vela del día se decida al cierre real y no tres horas después, y para no mandar una entrada
+  con la bolsa ya cerrada (se quedaría en cola hasta la siguiente apertura).
 
 Las reglas son las publicadas por NYSE y se calculan para cualquier año (no hace falta actualizar listas):
 Año Nuevo, Martin Luther King (3.er lunes de enero), Presidentes (3.er lunes de febrero), Viernes Santo, Memorial

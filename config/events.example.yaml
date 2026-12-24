@@ -156,5 +156,5 @@ live_v1:
     model_id: claude-haiku-5-5
     max_tokens: 600
     open_report_minutes_before_open: 30   # informe de apertura: 30 min antes de las 09:30 de Nueva York
-    close_report_minutes_after_close: 15  # informe de cierre: 15 min después de las 16:00 de Nueva York
+    close_report_minutes_after_close: 15  # informe de cierre: 15 min después de las 16:00 de Nueva York (o de las 13:00)
     max_news: 8                  # noticias importantes incluidas en cada informe

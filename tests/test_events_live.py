@@ -390,6 +390,21 @@ def test_due_report_apertura_cierre_y_fin_de_semana() -> None:
     assert due_report(ny(9, 0, day=13), {}, s) is None  # domingo
 
 
+def test_due_report_festivos_y_cierre_a_las_13() -> None:
+    """En Navidad salían los dos informes, con la bolsa cerrada, y en Nochebuena el de cierre, tres horas tarde."""
+    s = SETTINGS.briefing
+
+    def ny(day: int, h: int, m: int = 0) -> datetime:
+        return datetime(2026, 12, day, h + 5, m, tzinfo=UTC)
+
+    assert due_report(ny(24, 9), {}, s) == OPEN
+    assert due_report(ny(24, 13, 5), {}, s) is None  # aún no toca: close_report_minutes_after_close
+    assert due_report(ny(24, 13, 20), {}, s) == CLOSE
+    assert due_report(ny(24, 16, 20), {CLOSE: ny(24, 13, 20)}, s) is None  # uno por día
+    assert due_report(ny(25, 9), {}, s) is None and due_report(ny(25, 16, 20), {}, s) is None
+    assert due_report(ny(28, 9), {CLOSE: ny(24, 13, 20)}, s) == OPEN
+
+
 # --- configuración ----------------------------------------------------------------------------------------------
 
 

@@ -114,6 +114,19 @@ def test_opening_range_ruptura_fallida_poco_volumen_y_velas_diarias() -> None:
     assert "intradía" in _vote(OpeningRangeStrategy(), AAPL, daily).reason
 
 
+def test_opening_range_se_cierra_antes_los_dias_que_la_bolsa_cierra_a_las_13() -> None:
+    """Es una operación del día: en Nochebuena no llegaba la hora de votar FLAT y se quedaba abierta hasta el 28."""
+    history = _flat_days(10, first=date(2026, 12, 10))
+    assert history[-1].timestamp.date() == date(2026, 12, 23)
+    climb = [(100, 100.4), (100.4, 100.2)] + [(101 + 0.1 * i, 101.1 + 0.1 * i) for i in range(12)]
+    volumes = [3_000.0] * 2 + [2_000.0] * 12
+    for day, at_noon in ((date(2026, 12, 24), Direction.FLAT), (date(2026, 12, 28), Direction.LONG)):
+        bars = history + _session(day, climb, volumes)
+        by_time = {b.timestamp.strftime("%H:%M"): i for i, b in enumerate(bars) if b.timestamp.date() == day}
+        assert _vote(OpeningRangeStrategy(), AAPL, bars[: by_time["17:00"] + 1]).direction is Direction.LONG  # 12:00
+        assert _vote(OpeningRangeStrategy(), AAPL, bars[: by_time["17:15"] + 1]).direction is at_noon  # 12:15
+
+
 def test_opening_range_solo_eeuu() -> None:
     sap = Instrument("SAP", AssetClass.STOCK, currency="EUR", exchange="XETRA")
     bars = make_bars(sap, geometric(100, 0.01, 30))

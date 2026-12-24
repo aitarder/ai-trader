@@ -20,6 +20,7 @@ from engine.live_analysis import (
     LiveAnalysis,
     LiveAnalysisConfig,
 )
+from engine.realtime import RealtimeConfig
 from engine.runner import EngineConfig
 from execution.ibkr_client import ContractSpec
 from execution.live_quotes import IbkrQuoteFeed, LiveQuote, RawTick, streamable
@@ -255,6 +256,23 @@ def test_kill_switch_bloquea_la_decision_extra(tmp_path: Path) -> None:
     session.analyze(now + timedelta(minutes=3))
     assert len(client.placed) == placed
     assert any("nada que hacer" in n.message for n in journal.notes)
+
+
+def test_con_la_bolsa_cerrada_no_se_piden_precios(tmp_path: Path) -> None:
+    """Nochebuena cierra a las 13:00 y Navidad no abre: el análisis seguía pidiendo precios y decisiones extra."""
+    asked: list[datetime] = []
+
+    class Feed(FakeFeed):
+        def quotes(self, now: datetime) -> Mapping[Instrument, LiveQuote]:
+            asked.append(now)
+            return {}
+
+    session, _, _ = make_session(tmp_path, Feed(), MemoryJournal())
+    session.config = replace(session.config, realtime=RealtimeConfig(enabled=True))
+    trading = datetime(2026, 12, 24, 17, 0, tzinfo=UTC)
+    for now in (trading, trading.replace(hour=19, minute=5), trading.replace(day=25)):
+        assert session.analyze(now) == []
+    assert asked == [trading]
 
 
 def test_tras_una_reconexion_se_vuelven_a_abrir_las_lineas() -> None:

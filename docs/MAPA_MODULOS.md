@@ -18,7 +18,8 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | `LookAheadError` | `engine/clock.py` (`GuardedReader`) | `data/store.py`, quien leyó (estrategia / director) |
 | Splits, dividendos, precio ajustado mal | `data/corporate_actions.py` | `AdjustedReader` (mismo archivo), `engine/runner.py`, `backtest_and_sim/sim_broker.py` |
 | Valor deslistado, universo | `data/universe.py`, `data/delisting.py` | `engine/delisting.py`, `data/listing_free.py` |
-| Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | — |
+| Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | `core/market_calendar.py` |
+| Festivos y cierres a las 13:00 de EE. UU.: entra con la bolsa cerrada, informe en festivo | `core/market_calendar.py` | `portfolio/trade_plan.py` (`AvoidOpenConfig`), `engine/live.py` (`market_open`), `events/live/briefing.py` |
 | Una estrategia no vota o vota raro | `strategies/<nombre>.py` | `strategies/params.py` + `config/strategies.example.yaml`, `strategies/indicators.py`, `strategies/base_strategy.py` |
 | El director decide raro, pesos, probabilidad | `portfolio/director.py`, `portfolio/voting.py` | `portfolio/ml_weights.py`, `portfolio/params.py` + `config/portfolio.example.yaml` |
 | Una estrategia no vota / «banquillo» / mala racha | `portfolio/strategy_bench.py` (`engine_state/strategy_bench.json`) | `engine/strategy_bench_job.py`, `config/strategy_bench.example.yaml`; ver estado: `python -m engine.strategy_bench_job` |
@@ -40,7 +41,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Stops en IBKR (`TRAIL`, `STP LMT`): falta, sobra o tarda un paso | `execution/ibkr_broker.py` (`_manage_protective`; `_settle` espera las cancelaciones) | `execution/ledger.py` (`OrderRecord`: `executed`, `stop`), `tools/probar_stops_ibkr.py`, `tests/test_execution_ibkr_stops.py`, `tests/test_execution_ibkr_revision.py`; mezclas al azar de cortes, rechazos y apagones: `tests/test_execution_ibkr_caos.py` |
 | «¿orden manual?», pausa tras stop que no salta, órdenes en varias ejecuciones | `engine/runner.py` (`_collect_fills`, `_reconcile_pending`) | `engine/state.py` (`PendingOrder.takes`), `tests/test_engine_fills_reinicios.py`, `tests/test_engine_caos.py` (motor entero con IBKR portándose mal) |
 | Precios en directo / decisión extra entre velas | `engine/live_analysis.py`, `execution/live_quotes.py` | `events/live/important.py` |
-| El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log` |
+| El bucle en vivo no da pasos, se cuelga, se reinicia | `engine/live.py`, `engine/watchdog.py` | `engine/state.py`, `engine_state/live.lock`, `engine_state/motor.log`; ensayar un día entero sin IBKR ni red: `tests/helpers_dia_completo.py` |
 | «Ya hay un motor en marcha» y no lo hay (código 3) | `engine/live.py` (`process_lock`, `_abandoned_lock`) | `engine_state/live.lock`, `tests/test_engine_live_reinicios.py` |
 | La app no relanza el motor o IB Gateway, lanza dos, o no avisa | `product_api/bot_local.py` (`Supervisor`), `product_api/gateway_local.py` | `product_api/notificaciones.py` (`health_messages`), `tests/test_product_api_bot_local_reinicios.py` |
 | Archivo de estado vacío o a medias tras un corte de luz, «Acceso denegado» al guardar (Windows) | `core/files.py` (lo usan todos los que guardan estado) | `data/store.py` (velas dañadas → `*.parquet.roto`), `tests/test_core_files.py` |
@@ -55,7 +56,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Las velas (15 min, 30 min, 1 h) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío; la app va más lenta cuanto más crece | `engine/journal.py` (`JournalReader`), `product_api/diario.py` (un solo lector para toda la app) | `engine_state/journal.jsonl`, `tests/test_engine_journal_reader.py` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
-| El ML no reentrena | `engine/ml_train.py` | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
+| El ML no reentrena o no aprende de un activo | `engine/ml_train.py`, `engine/live.py` (`journal_reader`: velas de lo que ya salió de la lista) | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |

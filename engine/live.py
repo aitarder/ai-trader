@@ -46,6 +46,7 @@ from core.config import load_config
 from core.contracts import AssetClass, Bar, Instrument
 from core.files import remove_file
 from core.interfaces import BarReader, CostEstimator, EventSource
+from core.market_calendar import UsMarketCalendar
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import (
     CSV_COLUMNS,
@@ -67,7 +68,6 @@ from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
-from engine.market_calendar import UsMarketCalendar
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
@@ -140,6 +140,11 @@ class LiveConfig:
     @property
     def universe(self) -> tuple[Instrument, ...]:
         return tuple(a.instrument for a in self.assets)
+
+    @property
+    def us_calendar(self) -> UsMarketCalendar | None:
+        """Con el motor en tiempo real (S29), los festivos y los cierres a las 13:00 de Nueva York; si no, ``None``."""
+        return UsMarketCalendar() if self.realtime.enabled else None
 
     def source_of(self, instrument: Instrument) -> str:
         """Fuente de velas de un activo: la del universo fijo o, si no está, la que le toca con el escáner (#47)."""
@@ -674,7 +679,9 @@ class LiveSession:
         Nunca lanza: un fallo se apunta en el diario y el motor sigue. Sin ``analysis`` o fuera de sesión no hace nada.
         """
         require_utc("now", now)
-        if self.analysis is None or not market_open(now, self.config.universe, self.data_config, grace=timedelta(0)):
+        if self.analysis is None or not market_open(
+            now, self.config.universe, self.data_config, grace=timedelta(0), calendar=self.config.us_calendar
+        ):
             return []
         try:
             triggers = self.analysis.poll(now)
@@ -1342,10 +1349,9 @@ def main(
         if settings.ignore_symbols:
             print(f"Posiciones ajenas al sistema (no se tocan): {', '.join(sorted(settings.ignore_symbols))}")
         client = client_factory()
-        calendar: UsMarketCalendar | None = None
+        calendar = config.us_calendar
         realtime: RealtimeUniverse | None = None
         if config.realtime.enabled:  # S29: universo del día = posiciones + fijos + escáner, sin pasar de las líneas
-            calendar = UsMarketCalendar()
             scanner = (scanner_factory or _load_scanner)(client)
             realtime = RealtimeUniverse(
                 config.realtime,

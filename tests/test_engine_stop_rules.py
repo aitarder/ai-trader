@@ -180,6 +180,15 @@ def test_business_days_and_near_release() -> None:
     assert near_release([date(2026, 12, 22)], now, 1) == date(2026, 12, 22)
 
 
+def test_the_session_after_the_release_skips_the_holidays() -> None:
+    """Resultados el 24 tras el cierre: el 25 no hay bolsa, así que el primer día que los recoge es el lunes 28."""
+    assert business_days_between(date(2026, 12, 24), date(2026, 12, 28)) == 1
+    assert business_days_between(date(2027, 1, 19), date(2027, 1, 15)) == -1  # los bancos, y el lunes es Luther King
+    monday = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)
+    assert near_release([date(2026, 12, 24)], monday, 1) == date(2026, 12, 24)
+    assert near_release([date(2026, 12, 24)], monday + timedelta(days=1), 1) is None
+
+
 def test_cached_dates_once_per_day_and_failures_are_neutral() -> None:
     calls: list[str] = []
 

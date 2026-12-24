@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from core.contracts import AssetClass, Bar, Direction, Instrument, PortfolioState, Position, TradeProposal
-from engine.market_calendar import UsMarketCalendar
+from core.market_calendar import UsMarketCalendar
 from risk.limits import RiskLimits
 
 NOW = datetime(2026, 3, 2, 15, 0, tzinfo=UTC)

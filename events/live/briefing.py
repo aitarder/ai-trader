@@ -1,7 +1,7 @@
 """Informe antes de la apertura y al cierre. SOLO EXPLICA: nunca decide ni da órdenes (principio 6).
 
-- ``due_report(now, last_sent)`` dice si toca informe de apertura o de cierre (sesión de EE. UU., L-V, hora de Nueva
-  York; no conoce festivos: en un festivo el informe sale igual y lo dirá el contenido vacío).
+- ``due_report(now, last_sent)`` dice si toca informe de apertura o de cierre, con el calendario de la bolsa de EE. UU.:
+  en fin de semana y festivos ninguno, y con cierre a las 13:00 el de cierre sale entonces y no tres horas después.
 - ``build_briefing`` junta datos YA conocidos (noticias importantes, eventos próximos, riesgo del día)
   sin mirar al futuro.
 - ``render_plain`` escribe el informe en texto plano (sin clave de Claude, o si Claude falla).
@@ -14,15 +14,16 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 
+from core.market_calendar import UsMarketCalendar
 from events.live.calendar import NY, ScheduledEvent
 from events.live.important import ImportantNews
 from events.live.settings import BriefingSettings
 from events.news.classifier import ClassificationUnavailableError, LLMClient
 
 OPEN, CLOSE = "apertura", "cierre"
-MARKET_OPEN, MARKET_CLOSE = time(9, 30), time(16, 0)
+CLOSE_REPORT_WINDOW = timedelta(hours=3)  # si a su hora no se pudo (motor parado, sin red), hasta cuándo se intenta
 
 SYSTEM_PROMPT = (
     "Eres un analista que EXPLICA el contexto del mercado a un principiante, en español, en pocas líneas. "
@@ -50,19 +51,19 @@ class BriefingData:
 
 def due_report(now: datetime, last_sent: dict[str, datetime], settings: BriefingSettings) -> str | None:
     """``OPEN``/``CLOSE`` si toca enviarlo ahora (una vez por día y tipo), o ``None``."""
-    local = now.astimezone(NY)
-    if local.weekday() >= 5:
+    day = now.astimezone(NY).date()
+    session = UsMarketCalendar().session(day)
+    if session is None:
         return None
-    day = local.date()
-    open_at = datetime.combine(day, MARKET_OPEN, tzinfo=NY) - settings.open_report_before_open
-    close_at = datetime.combine(day, MARKET_CLOSE, tzinfo=NY) + settings.close_report_after_close
+    opens, closes = session
+    close_at = closes + settings.close_report_after_close
     plan = (
-        (OPEN, open_at, datetime.combine(day, MARKET_OPEN, tzinfo=NY)),
-        (CLOSE, close_at, close_at + timedelta(hours=3)),
+        (OPEN, opens - settings.open_report_before_open, opens),
+        (CLOSE, close_at, close_at + CLOSE_REPORT_WINDOW),
     )
     for kind, start, end in plan:
         sent = last_sent.get(kind)
-        if start <= now.astimezone(NY) < end and (sent is None or sent.astimezone(NY).date() != day):
+        if start <= now < end and (sent is None or sent.astimezone(NY).date() != day):
             return kind
     return None
 

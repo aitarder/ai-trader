@@ -29,6 +29,8 @@ from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from core.market_calendar import UsMarketCalendar
+
 log = logging.getLogger(__name__)
 
 _NY = ZoneInfo("America/New_York")
@@ -128,14 +130,18 @@ class CachedEarningsDates:
 
 
 def business_days_between(a: date, b: date) -> int:
-    """Días laborables (lunes a viernes) de ``a`` a ``b`` sin contar ``a``; negativo si ``b`` es anterior."""
+    """Días de bolsa de EE. UU. de ``a`` a ``b`` sin contar ``a``; negativo si ``b`` es anterior.
+
+    Los festivos no cuentan: con resultados el 24 de diciembre tras el cierre, la primera sesión que los recoge es la
+    del 28 (a un día de bolsa), y contando de lunes a viernes ese día ya se podía entrar."""
     if a == b:
         return 0
+    calendar = UsMarketCalendar()
     step = 1 if b > a else -1
     count, day = 0, a
     while day != b:
         day = date.fromordinal(day.toordinal() + step)
-        if day.weekday() < 5:
+        if calendar.is_trading_day(day):
             count += step
     return count
 

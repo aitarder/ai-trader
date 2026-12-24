@@ -29,8 +29,8 @@ import yaml
 
 from core.config import load_config
 from core.contracts import AssetClass, Bar, Instrument
+from core.market_calendar import UsMarketCalendar
 from core.paths import project_root
-from engine.market_calendar import UsMarketCalendar
 from execution.ibkr_client import BrokerPosition, ContractSpec, SecType
 from tests.helpers_execution import ACCOUNT
 from tests.helpers_yahoo import Table, Tables
