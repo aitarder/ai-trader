@@ -30,7 +30,7 @@ Latido (la Surface apagada no puede avisar de que está apagada): cada :data:`HE
 ntfy un aviso PROGRAMADO para dentro de :data:`SILENT_ALERT_MINUTES` minutos que sustituye al anterior (mismo
 identificador de secuencia). Mientras el ordenador funciona nunca sale; si se apaga, hiberna o pierde internet, nadie
 lo sustituye y ntfy lo entrega solo. Gasta 48 avisos al día del cupo. Si caería en horas de silencio, se programa
-para cuando acaban.
+para cuando acaban. Solo late el ordenador que lleva el bot («este ordenador es el bot»).
 
 El tema se relee en cada vuelta (``config_source``): si se pone desde la app, empieza a avisar sin reiniciar.
 """
@@ -504,6 +504,8 @@ class Notifier:
         try:
             if self.allowed is not None and TAG_CATEGORY["rotating_light"] not in self.allowed():
                 return False  # S40: no quiere avisos de errores
+            if self.health is None or not self.health():
+                return False  # no es el ordenador del bot: con el mismo tema, taparía que el otro se ha apagado
             self.send(self.config, heartbeat_message(self.config, now))
         except Exception as exc:
             self.last_error = f"latido: {type(exc).__name__}: {exc}"

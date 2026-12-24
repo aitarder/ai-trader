@@ -460,10 +460,12 @@ def test_si_falla_el_resumen_de_bloqueos_no_se_pierden(tmp_path: Path) -> None:
 
 # --- latido: avisa ntfy si el ordenador se apaga ------------------------------------------------------------------
 
+BOT: dict[str, Any] = {"motor": {"estado": "en_marcha"}}  # «este ordenador es el bot»
+
 
 def test_latido_se_renueva_cada_media_hora_con_el_mismo_identificador(tmp_path: Path) -> None:
     now = [datetime(2026, 12, 24, 16, 0, tzinfo=UTC)]
-    n, sent = _notifier(tmp_path, {}, now)
+    n, sent = _notifier(tmp_path, BOT, now)
     assert n.beat() and not n.beat()  # no gasta cupo en cada vuelta de 30 s
     now[0] += timedelta(minutes=30)
     assert n.beat() and len(sent) == 2
@@ -482,14 +484,17 @@ def test_latido_no_cae_en_horas_de_silencio(tmp_path: Path) -> None:
 
 def test_latido_apagado_sin_tema_y_un_fallo_se_reintenta(tmp_path: Path) -> None:
     now = [datetime(2026, 12, 24, 16, 0, tzinfo=UTC)]
-    off, sent = _notifier(tmp_path, {}, now, nt.NtfyConfig())
+    off, sent = _notifier(tmp_path, BOT, now, nt.NtfyConfig())
     assert not off.beat() and sent == []
 
-    muted, sent = _notifier(tmp_path, {}, now)
+    other, sent = _notifier(tmp_path, {}, now)
+    assert not other.beat() and sent == []  # otro ordenador con el mismo tema taparía que el del bot se apagó
+
+    muted, sent = _notifier(tmp_path, BOT, now)
     muted.allowed = lambda: ["operaciones"]  # sin avisos de errores no hay latido
     assert not muted.beat() and sent == []
 
-    n, sent = _notifier(tmp_path, {}, now)
+    n, sent = _notifier(tmp_path, BOT, now)
     good = n.send
 
     def full(_c: nt.NtfyConfig, _m: nt.Message) -> None:

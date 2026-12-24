@@ -69,7 +69,6 @@ jobs:
       matrix:
         estrategia: ${{ fromJSON(needs.preparar.outputs.lista) }}
     env:
-      PYTHONUNBUFFERED: "1"
       # Pocas variantes y solo cuatro años: unos minutos en vez de media hora.
       RAPIDO: ${{ (github.event_name == 'pull_request' || inputs.rapido) && '--rapido --desde 2019-01-01' || '' }}
       ESTRATEGIA: ${{ matrix.estrategia }}
@@ -86,7 +85,7 @@ jobs:
       - run: |
           python -m tools.validar_todo --universo config/validation_universe_acciones.example.yaml --store almacen \
             --estrategias "$ESTRATEGIA" --salida informe $RAPIDO
-          cat informe/*.md >> "$GITHUB_STEP_SUMMARY"
+          cat informe/*.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
