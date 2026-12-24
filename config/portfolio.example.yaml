@@ -17,7 +17,8 @@ exit_threshold: 0.2      # con posición abierta: puntuación en contra más all
 # n / (1 + (n − 1)·rho). Una estrategia que no está en ningún grupo forma un grupo de 1 (peso 1).
 # trend_v1 y momentum_v1 siguen tendencias parecidas; rho PROVISIONAL hasta medirlo con datos.
 # Grupos de I4 (ρ = hipótesis hasta medirlos con votos históricos). Las estrategias que aún no existen no estorban:
-# un grupo del que no llega ninguna señal no pesa. seasonality_v1, earnings_v1 y pairs_v1 van solas.
+# un grupo del que no llega ninguna señal no pesa. seasonality_v1, earnings_v1 y pairs_v1 van solas. Las versiones de una
+# misma estrategia (trend_v1, trend_v2) van siempre en el mismo grupo: basta con nombrar una.
 correlation_groups:
   - strategies: [trend_v1, momentum_v1, tsmom_v1, breakout_v1, squeeze_v1]   # tendencia / ruptura
     rho: 0.5

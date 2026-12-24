@@ -30,6 +30,7 @@ from events.live import (
     render_plain,
     run_polling,
 )
+from events.live.calendar import NY
 from events.news import (
     ClassificationUnavailableError,
     FinnhubNewsClient,
@@ -249,6 +250,22 @@ def test_dia_del_evento_baja_el_riesgo_y_otro_dia_no() -> None:
     assert cal.risk_multiplier(AAPL, CPI + timedelta(hours=5)) == SETTINGS.calendar.risk_multiplier_event_day
     assert cal.risk_multiplier(AAPL, CPI - timedelta(days=2)) == 1.0
     assert cal.risk_multiplier(AAPL, CPI + timedelta(days=1, hours=1)) == 1.0
+
+
+def test_las_fechas_macro_de_2027_estan_todas_y_a_su_hora() -> None:
+    """Faltaban el empleo de marzo y junio, el IPC de junio y todo desde agosto: esos días el bot operaba como si nada.
+    Fuentes: bls.gov/schedule/2027/home.htm y federalreserve.gov (calendario revisado del 12-11-2026)."""
+    moments: dict[str, list[datetime]] = {"Empleo": [], "IPC": [], "Reserva": []}
+    for event in SETTINGS.calendar.macro_events:
+        assert event.importance >= SETTINGS.calendar.min_importance
+        moments[event.name.split()[0]].append(event.at.astimezone(NY))
+    for kind in ("Empleo", "IPC"):
+        dates = moments[kind]
+        assert [d.month for d in dates if d.year == 2027] == list(range(1, 13)), kind
+        assert {d.strftime("%H:%M") for d in dates} == {"08:30"} and all(d.weekday() < 5 for d in dates)
+    fomc = [d for d in moments["Reserva"] if d.year == 2027]
+    assert [f"{d:%d-%m}" for d in fomc] == ["27-01", "17-03", "28-04", "09-06", "28-07", "15-09", "17-11"]
+    assert {d.strftime("%H:%M") for d in fomc} == {"14:00"}
 
 
 def test_macro_no_aplica_a_cripto_por_defecto() -> None:
