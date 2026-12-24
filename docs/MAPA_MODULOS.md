@@ -48,6 +48,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | «El ordenador del bot no da señal» (latido), avisos al móvil | `product_api/notificaciones.py` (`beat`) | `tests/test_product_api_red_notificaciones.py`, `engine_state/notificaciones.json` |
 | Validar estrategias en GitHub, sin la Surface | `.github/workflows/validar.yml` | `config/validation_universe_acciones.example.yaml`, `tools/validar_todo.py` |
+| Compras de directivos (SEC): si anticipan subidas | `tools/estudio_directivos.py` | `.github/workflows/estudio_directivos.yml` (se lanza en GitHub) |
 | Las velas (15 min, 30 min, 1 h) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío | `engine/journal.py` | `engine_state/journal.jsonl` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |

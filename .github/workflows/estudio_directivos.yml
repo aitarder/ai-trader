@@ -1,0 +1,43 @@
+# ¿Anticipan algo las compras de los directivos? (tools/estudio_directivos.py) Va en GitHub porque es gratis, no carga
+# la Surface y desde aquí responden la SEC y Yahoo.
+#
+# A mano: Actions → «Estudio de directivos» → Run workflow. El informe sale en el resumen de la ejecución.
+name: Estudio de directivos
+on:
+  workflow_dispatch:
+    inputs:
+      final:
+        description: "Abrir el tramo precintado, una sola vez y solo para lo que haya pasado (p. ej. compra:20)"
+        default: ""
+  pull_request:
+    paths:
+      - ".github/workflows/estudio_directivos.yml"
+      - "tools/estudio_directivos.py"
+permissions:
+  contents: read
+concurrency:
+  group: estudio-directivos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  medir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+      FINAL: ${{ inputs.final }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[data,sources]"
+      # Lo ya bajado no cambia: se guarda para no pedírselo otra vez a la SEC ni a Yahoo.
+      - uses: actions/cache@v4
+        with:
+          path: datos
+          key: directivos-${{ hashFiles('tools/estudio_directivos.py') }}-${{ github.run_id }}
+          restore-keys: directivos-${{ hashFiles('tools/estudio_directivos.py') }}-
+      - run: python -m tools.estudio_directivos --datos datos --bajar
+      - run: |
+          python -m tools.estudio_directivos --datos datos --salida informe.md ${FINAL:+--final "$FINAL"}
+          cat informe.md >> "$GITHUB_STEP_SUMMARY"
