@@ -222,6 +222,7 @@ class FakeIbkrClient:
             time=at or T0 + timedelta(minutes=1),
             commission=commission,
             commission_currency=commission_currency if commission is not None else "",
+            cumulative=order.filled + qty,
         )
         self.execs.append(report)
         order.filled += qty

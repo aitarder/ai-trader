@@ -46,6 +46,8 @@ una cuenta paper dedicada al sistema (cualquier posición que no venga de nuestr
 - **Ejecuciones de otro día**: IB Gateway solo repite las de hoy. Si el descuadre es justo lo que le faltaba a una orden
   nuestra (un stop que saltó ayer con el ordenador apagado), se da por ejecutada a un precio estimado (el nivel del
   stop), se dice en el diario y se sigue (`_settle_past_executions`).
+- **Stop que IBKR no acepta**: se vuelve a intentar (como mucho una vez por minuto), se dice una vez en el diario (y al
+  móvil) y otra cuando vuelve a estar puesto. Mientras tanto la posición la vigila el motor en cada vela.
 - **Sin duplicados**: cada orden lleva `orderRef` único (`prefijo-<id del libro>-<n>`) guardado ANTES de enviarla;
   solo cuentan las ejecuciones de órdenes de ESTE libro (las de otro libro con el mismo prefijo se ignoran y, si
   dejan posición, las detecta la reconciliación); cada ejecución se cuenta una vez por `execId`; no se envía una

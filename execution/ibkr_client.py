@@ -148,6 +148,7 @@ class ExecutionReport:
     time: datetime
     commission: float | None = None
     commission_currency: str = ""
+    cumulative: float = 0.0  # lo que llevaba ejecutado la orden, contando esta
 
 
 @dataclass(frozen=True, slots=True)

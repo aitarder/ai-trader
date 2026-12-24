@@ -72,8 +72,9 @@ class OrderRecord:
     # Ya estaba terminada la última vez que las posiciones cuadraron con IBKR: lo que no conste que ejecutó, no lo
     # ejecutó, y no puede ser la causa de un descuadre posterior.
     settled: bool = False
-    # Lo que ejecutó antes de este instante ya está contado, a un precio estimado: si IBKR da luego el detalle, sobra.
-    inferred_at: datetime | None = None
+    # Lo que ejecutó hasta llevar esta cantidad ya está contado, a un precio estimado: si IBKR da luego el detalle,
+    # sobra.
+    inferred: float = 0.0
 
     @property
     def remaining(self) -> float:
@@ -263,7 +264,7 @@ class Ledger:
                     "stop": None if o.stop is None else _stop_out(o.stop),
                     "ended_at": _dt_out(o.ended_at),
                     "settled": o.settled,
-                    "inferred_at": _dt_out(o.inferred_at),
+                    "inferred": o.inferred,
                 }
                 for ref, o in self.orders.items()
             },
@@ -339,7 +340,7 @@ class Ledger:
                 stop=_stop_in(o["stop"]) if o.get("stop") is not None else None,
                 ended_at=_dt_in_opt(o.get("ended_at")),
                 settled=bool(o.get("settled", False)),
-                inferred_at=_dt_in_opt(o.get("inferred_at")),
+                inferred=float(o.get("inferred", 0.0)),
             )
         ledger.seen_exec_ids = set(data.get("seen_exec_ids", []))
         for e, p in data.get("awaiting_commission", {}).items():

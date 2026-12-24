@@ -172,6 +172,47 @@ def test_una_salida_parcial_y_el_stop_de_lo_demas_se_cuentan_los_dos(tmp_path: P
     assert quantities(broker) == {}
 
 
+def test_entre_dos_que_lo_explican_cuenta_la_que_ibkr_dice_que_ejecuto(tmp_path: Path) -> None:
+    """La parcial vendió 5 y el stop de las otras 5 nunca llegó a IBKR: se daba por saltado el stop, y a la parcial le
+    faltaría su ejecución para siempre."""
+    client = surface_account()
+    broker = start(tmp_path, client)
+    enter(broker, client)
+    broker.submit_partial(verdict(SPY, Direction.FLAT, 5), T1)
+    partial, stop = (r.order_ref for r in client.placed[-2:])
+    client.execute(partial, price=103.0)
+    client.execs.clear()  # llega el aviso de que está ejecutada y se corta antes de que llegue el detalle
+    broker.fills(T1)
+    broker.disconnect()
+    del client.orders[stop]
+    client.midnight()
+
+    broker = start(tmp_path, client)
+    broker.connect(NEXT_DAY)
+    ((_, note),) = broker.take_notes()
+    assert note.startswith("la orden se ejecutó") and "-5" in note
+    assert quantities(broker) == {"SPY": 5} and [o.quantity for o in broker.protective_orders()] == [5]
+    assert all(o.filled <= o.executed for o in broker._ledger.orders.values())
+
+
+def test_apagarse_entre_el_aviso_de_que_salto_el_stop_y_su_ejecucion_no_lo_deja_parado(tmp_path: Path) -> None:
+    """IBKR ya lo daba por ejecutado y aún no había movido la posición: como todo cuadraba, el stop quedaba descartado
+    como causa y al día siguiente hacía falta una persona."""
+    client = surface_account()
+    broker = start(tmp_path, client)
+    stop = enter(broker, client)
+    before = dict(client.broker_positions)
+    client.execute(stop, price=94.9)
+    client.execs.clear()
+    after, client.broker_positions = client.broker_positions, before
+    broker.state(T1 + timedelta(minutes=5))
+    broker.disconnect()
+    client.broker_positions = after
+    client.midnight()
+    (fill,) = start(tmp_path, client).fills(NEXT_DAY)
+    assert (fill.instrument, fill.quantity) == (SPY, -10)
+
+
 def test_solo_se_cierra_la_que_se_vendio(tmp_path: Path) -> None:
     client = FakeIbkrClient()
     broker = start(tmp_path, client)
@@ -264,6 +305,28 @@ def test_si_la_de_verdad_llega_mas_tarde_no_se_cuenta_dos_veces(tmp_path: Path) 
     broker.ack_fills()
     client.execs = [*client.past]
     assert broker.fills(NEXT_DAY + timedelta(minutes=5)) == []
+    assert quantities(broker) == {} and broker.halted_reason is None
+
+
+def test_lo_que_viene_de_camino_al_deducirlo_no_se_cuenta_dos_veces(tmp_path: Path) -> None:
+    """Un cierre a trozos: 5 ayer (IBKR ya no las cuenta) y 5 ahora mismo, con su detalle a punto de llegar. Faltan 10
+    y se dan las 10 por ejecutadas; el detalle de las últimas llega un momento después."""
+    client = surface_account()
+    broker = start(tmp_path, client)
+    enter(broker, client)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T1)
+    close = client.last_ref()
+    broker.disconnect()
+    client.execute(close, quantity=5, price=101.0)
+    client.midnight()
+    client.execute(close, quantity=3, price=102.0, at=NEXT_DAY + timedelta(seconds=1))
+    on_the_way, client.execs = client.execs, []
+    broker = start(tmp_path, client)
+    assert [f.quantity for f in broker.fills(NEXT_DAY)] == [-8]
+    broker.ack_fills()
+    client.execs = on_the_way
+    client.execute(close, price=103.0, at=NEXT_DAY + timedelta(seconds=9))  # las 2 últimas sí son nuevas
+    assert [(f.quantity, f.price) for f in broker.fills(NEXT_DAY + timedelta(minutes=5))] == [(-2, 103.0)]
     assert quantities(broker) == {} and broker.halted_reason is None
 
 

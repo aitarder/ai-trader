@@ -195,6 +195,8 @@ def test_a_rejected_stop_is_retried_on_the_next_sync(caplog: pytest.LogCaptureFi
     with caplog.at_level(logging.ERROR):
         broker.fills(T1)
     assert "stop de STK:SPY:USD no enviado" in caplog.text and broker.protective_orders() == []
+    ((instrument, note),) = broker.take_notes()  # también al diario: hasta que lo haya, IBKR no protege nada
+    assert instrument == SPY and note.startswith("no se pudo dejar puesto el stop") and "fuera de rango" in note
     broker.fills(T2)
     assert len(live_stops(broker)) == 1 and client.placed[-1].order_type == "STP"
 

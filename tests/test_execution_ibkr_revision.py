@@ -24,7 +24,17 @@ from execution.ibkr_client import (
 )
 from execution.ledger import Ledger, OrderRecord, StopSpec
 from execution.order_style import OrderStyle
-from tests.helpers_execution import AAPL, SPY, T0, FakeCosts, FakeIbkrClient, make_broker, make_settings, verdict
+from tests.helpers_execution import (
+    AAPL,
+    ACCOUNT,
+    SPY,
+    T0,
+    FakeCosts,
+    FakeIbkrClient,
+    make_broker,
+    make_settings,
+    verdict,
+)
 
 T1 = T0 + timedelta(minutes=5)
 T2 = T0 + timedelta(minutes=10)
@@ -198,6 +208,26 @@ def test_la_espera_a_una_ejecucion_que_no_llega_tiene_limite() -> None:
     assert (client.placed[-1].order_type, client.placed[-1].quantity) == ("MKT", 10)
 
 
+def test_una_ejecucion_que_no_llego_nunca_no_quita_la_espera_a_las_siguientes() -> None:
+    """El plazo era del activo: agotado una vez, un stop que saltaba durante un cierre volvía a vender dos veces."""
+    broker, client = world()
+    enter(broker, client)
+    broker.submit_partial(verdict(SPY, Direction.FLAT, 2), T1)
+    partial = client.placed[-2]
+    status_first(client, partial.order_ref, 101.0, T1)
+    client.manual_trade(partial.contract, 2, 101.0)  # alguien las recompra a mano: el libro vuelve a cuadrar
+    for now in (T2, T3):
+        broker.state(now)
+    assert [left for _, left in alive_stops(broker)] == [10]
+    stop, later = client.last_ref(), T3 + timedelta(minutes=5)
+    arrive = status_first(client, stop, 95.0, later)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), later)
+    assert client.last_ref() == stop and SPY in broker.pending_instruments()
+    arrive()
+    broker.fills(later)
+    assert client.last_ref() == stop and client.broker_positions == {}
+
+
 def test_una_entrada_ejecutada_cuya_ejecucion_llega_tarde_tambien_lleva_stop() -> None:
     """Antes, al ver la entrada terminada y ninguna posición, se borraba el stop que debía llevar."""
     broker, client = world()
@@ -285,14 +315,17 @@ def test_un_stop_perdido_que_reaparece_sin_posicion_se_cancela() -> None:
     assert client.cancel_requests == [lost]
 
 
-def test_un_stop_rechazado_no_se_reenvia_en_bucle() -> None:
-    class RejectsStops(FakeIbkrClient):
-        def place_order(self, request: OrderRequest) -> int:
-            order_id = super().place_order(request)
-            if request.order_type == "STP":
-                self.finish(request.order_ref, OrderStatus.REJECTED, "precio fuera de rango")
-            return order_id
+class RejectsStops(FakeIbkrClient):
+    refuse = True
 
+    def place_order(self, request: OrderRequest) -> int:
+        order_id = super().place_order(request)
+        if self.refuse and request.order_type == "STP":
+            self.finish(request.order_ref, OrderStatus.REJECTED, f"precio fuera de rango ({ACCOUNT})")
+        return order_id
+
+
+def test_un_stop_rechazado_no_se_reenvia_en_bucle() -> None:
     broker, client = world(RejectsStops())
     broker.submit(verdict(SPY, Direction.LONG, 10), T0)
     client.execute(client.last_ref(), price=100.0)
@@ -302,6 +335,56 @@ def test_un_stop_rechazado_no_se_reenvia_en_bucle() -> None:
     assert [r.order_type for r in client.placed] == ["MKT", "STP"]
     broker.fills(T2)  # en el paso siguiente se vuelve a intentar
     assert [r.order_type for r in client.placed] == ["MKT", "STP", "STP"]
+
+
+def test_una_posicion_sin_stop_en_ibkr_se_cuenta_una_vez_y_tambien_cuando_vuelve_a_tenerlo() -> None:
+    """Solo salía en el log: con la Surface apagada, nadie vigilaba esa posición y sebas no lo sabía."""
+    client = RejectsStops()
+    broker, _ = world(client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    for at in (T1, T1, T2):
+        broker.fills(at)
+    ((instrument, note),) = broker.take_notes()
+    assert instrument == SPY and note.startswith("no se pudo dejar puesto el stop en IBKR (precio fuera de rango)")
+    client.refuse = False
+    broker.fills(T3)
+    broker.state(T3)  # recién enviado: aún puede rechazarlo
+    assert broker.take_notes() == [] and len(alive_stops(broker)) == 1
+    for minutes in (20, 25):
+        broker.fills(T0 + timedelta(minutes=minutes))
+    assert broker.take_notes() == [(SPY, "el stop vuelve a estar puesto en IBKR")]
+
+
+def test_el_stop_rechazado_de_una_posicion_anterior_no_cuenta_para_la_nueva() -> None:
+    client = RejectsStops()
+    broker, _ = world(client)
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    client.execute(client.last_ref(), price=100.0)
+    broker.fills(T1)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T1)
+    client.execute(client.last_ref(), price=99.0, at=T1)
+    broker.fills(T1)
+    broker.take_notes()
+    client.refuse = False
+    broker.submit(verdict(SPY, Direction.LONG, 5), T1)
+    client.execute(client.last_ref(), price=100.0, at=T1)
+    broker.fills(T1)  # aún no ha pasado el minuto de espera del rechazo anterior
+    assert [left for _, left in alive_stops(broker)] == [5]
+    broker.fills(T2)
+    assert broker.take_notes() == []
+
+
+def test_una_orden_rechazada_conserva_su_motivo_al_reconectar() -> None:
+    broker, client = world()
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    ref = client.last_ref()
+    client.finish(ref, OrderStatus.REJECTED, "sin permiso para operarlo")
+    broker.fills(T1)
+    client.finish(ref, OrderStatus.CANCELLED)  # como la da IBKR en las órdenes terminadas
+    broker.fills(T2)
+    record = broker._ledger.orders[ref]
+    assert (record.status, record.message) == (OrderStatus.REJECTED, "sin permiso para operarlo")
 
 
 # --- Cancelaciones y órdenes perdidas con la conexión ----------------------------------------------------------------

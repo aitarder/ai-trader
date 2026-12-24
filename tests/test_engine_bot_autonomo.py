@@ -143,6 +143,8 @@ def test_avisos_en_lenguaje_llano(tmp_path: Path) -> None:
         ("sistema detenido, no abre posiciones (sí las cierra) hasta que lo mire una persona: descuadre", None),
         ("el stop saltó en IBKR sin el bot conectado: -10", "SPY"),
         ("la orden se ejecutó en IBKR sin el bot conectado: +10", "SPY"),
+        ("no se pudo dejar puesto el stop en IBKR (Error 201): se vuelve a intentar", "SPY"),
+        ("el stop vuelve a estar puesto en IBKR", "SPY"),
     ],
 )
 def test_lo_que_cuenta_el_broker_sale_en_el_resumen_del_dia(message: str, symbol: str | None) -> None:

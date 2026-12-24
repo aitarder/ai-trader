@@ -45,6 +45,8 @@ _IMPORTANT_NOTES = (
     "sistema detenido",
     "el stop saltó",
     "la orden se ejecutó",
+    "no se pudo dejar puesto el stop",
+    "el stop vuelve",
 )
 
 

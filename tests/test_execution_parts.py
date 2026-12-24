@@ -558,6 +558,7 @@ def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -
         acctNumber="DU1",
         side="BOT",
         shares=Decimal("5"),
+        cumQty=Decimal("9"),
         price=Decimal("400.5"),
         time=datetime(2026, 12, 7, 15, 0, tzinfo=UTC),
     )
@@ -568,9 +569,10 @@ def test_cliente_traduce_ejecuciones(ib_client: tuple[IbAsyncClient, _FakeIB]) -
         SimpleNamespace(contract=opt, execution=ex, commissionReport=with_comm),  # opciones: no son nuestras
     ]
     (rep,) = client.executions()
-    assert (rep.side, rep.shares, rep.price, rep.commission, rep.contract.key) == (
+    assert (rep.side, rep.shares, rep.cumulative, rep.price, rep.commission, rep.contract.key) == (
         OrderAction.BUY,
         5.0,
+        9.0,
         400.5,
         None,
         "STK:SPY:USD",
@@ -596,6 +598,42 @@ def test_cliente_traduce_estados_y_posiciones(ib_client: tuple[IbAsyncClient, _F
     ib._positions = [SimpleNamespace(account="DU1", contract=stk, position=Decimal("-3"), avgCost=Decimal("401"))]
     (pos,) = client.positions("DU1")
     assert (pos.contract.key, pos.quantity, pos.avg_cost) == ("STK:SPY:USD", -3, 401)
+
+
+def _entry(status: str, message: str = "", code: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(status=status, message=message, errorCode=code)
+
+
+@pytest.mark.parametrize(
+    ("log", "status"),
+    [
+        ([_entry("Cancelled", "Error 201, reqId 43: Order rejected - reason:No permission", 201)], "rejected"),
+        ([_entry("Cancelled", "Error 202, reqId 43: Order Canceled - reason:Size too small", 202)], "rejected"),
+        # Alguien la cancela desde TWS: IBKR no da ningún motivo.
+        ([_entry("Cancelled", "Error 202, reqId 43: Order Canceled - reason:, contract: Stock(1)", 202)], "cancelled"),
+        # La cancela el bot: aunque IBKR ponga un motivo, es lo que se le pidió.
+        (
+            [_entry("PendingCancel"), _entry("Cancelled", "Error 202: Order Canceled - reason:by API", 202)],
+            "cancelled",
+        ),
+        # Un aviso de antes (la orden esperaba a la apertura) no es un rechazo.
+        ([_entry("ValidationError", "Warning 399: held until 09:30", 399), _entry("Cancelled")], "cancelled"),
+    ],
+)
+def test_una_orden_que_ibkr_no_acepta_no_es_una_cancelada(
+    ib_client: tuple[IbAsyncClient, _FakeIB], log: list[SimpleNamespace], status: str
+) -> None:
+    """ib_async deja las dos en «Cancelled»: un stop rechazado parecía cancelado y se mandaba otro sin esperar."""
+    client, ib = ib_client
+    ib._trades = [
+        SimpleNamespace(
+            order=SimpleNamespace(orderRef="aitrader-2", orderId=43),
+            orderStatus=SimpleNamespace(status="Cancelled", filled=Decimal("0"), remaining=Decimal("5")),
+            log=log,
+        )
+    ]
+    (update,) = client.order_updates()
+    assert update.status == OrderStatus(status) and "contract" not in update.message
 
 
 def test_sin_datos_en_vivo_usa_el_ultimo_cierre_del_historico(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:

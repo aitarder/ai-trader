@@ -44,12 +44,31 @@ _NEWS_TIMEOUT_S = 10.0  # noticias (solo lectura): tampoco deben bloquear el pas
 # IB Gateway ha recuperado su conexión con IBKR: «data lost» (olvida lo que se le había pedido) y «data maintained».
 _DATA_LOST, _DATA_MAINTAINED = 1101, 1102
 _PAST_EXECUTIONS_TIMEOUT_S = 10.0  # ejecuciones de otros días: puede que esta versión de IB Gateway no conteste
+_ORDER_CANCELLED = 202  # «Order Canceled - reason:», con el motivo solo si no la ha cancelado una persona
 
 # Fuente del último precio de cada contrato (se apunta en el diario). ``Ticker.marketDataType`` de IBKR:
 # 1 en vivo, 2 congelado (último en vivo con el mercado cerrado), 3 diferido, 4 diferido congelado.
 SOURCE_PORTFOLIO = "ibkr_cartera"
 SOURCE_HISTORY = "ibkr_ultimo_cierre"
 _IB_DATA_TYPES = {1: "ibkr_vivo", 2: "ibkr_congelado", 3: "ibkr_diferido", 4: "ibkr_diferido_congelado"}
+
+
+def _error_text(entry: Any) -> str:
+    """Mensaje de IBKR sin la ficha del contrato que ib_async le añade detrás."""
+    return str(entry.message).split(", contract: ", 1)[0]
+
+
+def _refused(log: Sequence[Any]) -> bool:
+    """¿Acabó la orden porque IBKR no la quiso? ib_async deja en «Cancelled» tanto la que alguien cancela como la que
+    IBKR no acepta (201 y demás errores) o retira por su cuenta (202 con un motivo)."""
+    if any(entry.status == "PendingCancel" for entry in log):
+        return False  # se pidió cancelarla
+    return any(
+        entry.status == "Cancelled"
+        and entry.errorCode
+        and (entry.errorCode != _ORDER_CANCELLED or _error_text(entry).partition("reason:")[2].strip() != "")
+        for entry in log
+    )
 
 
 def _num(value: object) -> float | None:
@@ -185,9 +204,11 @@ class IbAsyncClient:
             if not ref:
                 continue
             status = normalize_ib_status(str(trade.orderStatus.status))
+            if status is OrderStatus.CANCELLED and _refused(trade.log):
+                status = OrderStatus.REJECTED
             message = ""
             if status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
-                errors = [str(e.message) for e in trade.log if getattr(e, "errorCode", 0) or e.message]
+                errors = [_error_text(e) for e in trade.log if getattr(e, "errorCode", 0) or e.message]
                 message = errors[-1] if errors else ""
             out.append(
                 OrderUpdate(
@@ -228,6 +249,7 @@ class IbAsyncClient:
                     time=_utc(ex.time),
                     commission=commission,
                     commission_currency=str(getattr(report, "currency", "") or ""),
+                    cumulative=_num(ex.cumQty) or 0.0,
                 )
             )
         return out
