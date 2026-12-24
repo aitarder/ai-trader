@@ -123,6 +123,18 @@ def test_dotenv_con_comentarios(tmp_path: Path) -> None:
     assert read_dotenv(tmp_path / "c.env")["IBKR_PORT"] == "4002"
 
 
+def test_un_ajuste_vacio_con_su_comentario_al_lado_sigue_vacio(tmp_path: Path) -> None:
+    """Así es ``.env.example``, que la app copia tal cual a ``.env`` al instalarse. Con el comentario por valor, el
+    servidor no arrancaba («NTFY_SERVIDOR debe empezar por https://») y el motor buscaba una cuenta que no existe."""
+    lines = "IBKR_ACCOUNT=           # cuenta paper (DU...)\nNTFY_TEMA=\t# nombre largo\nCLAVE=#1\nVACIA=\n"
+    (tmp_path / ".env").write_text(lines, encoding="utf-8")
+    assert read_dotenv(tmp_path / ".env") == {"IBKR_ACCOUNT": "", "NTFY_TEMA": "", "CLAVE": "#1", "VACIA": ""}
+
+    factory = read_dotenv(Path(__file__).resolve().parents[1] / ".env.example")
+    assert factory["IBKR_PORT"] == "7497" and factory["IBKR_ACCOUNT"] == factory["NTFY_SERVIDOR"] == ""
+    assert [name for name, value in factory.items() if "#" in value] == []
+
+
 def test_carga_entorno_y_config(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("IBKR_PORT=4002\nIBKR_ACCOUNT=DU5\n")
     s = IbkrSettings.load(

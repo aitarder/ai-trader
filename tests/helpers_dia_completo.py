@@ -274,7 +274,11 @@ def write_settings(home: Path) -> None:
     )
     change("portfolio", {"market_type": {"enabled": True}})
     change("strategy_selection", {"enabled": True})
-    (home / ".env").write_text(f"IBKR_PORT=4002\nIBKR_ACCOUNT={ACCOUNT}\nIBKR_IGNORAR={FOREIGN}\n", encoding="utf-8")
+    # El .env es el que copia la app al instalarse, con sus comentarios al lado de cada ajuste vacío, y tres cambios.
+    mine = {"IBKR_PORT": "4002", "IBKR_ACCOUNT": ACCOUNT, "IBKR_IGNORAR": FOREIGN}
+    factory = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
+    lines = [f"{name}={mine[name]}" if (name := line.split("=")[0]) in mine else line for line in factory]
+    (home / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:

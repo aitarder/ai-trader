@@ -34,11 +34,14 @@ def dotenv_text(path: Path) -> str:
 
 
 def _dotenv_value(raw: str) -> str:
-    """Valor de una línea: lo que va entre comillas, tal cual; si no, sin el comentario del final."""
+    """Valor de una línea: lo que va entre comillas, tal cual; si no, sin el comentario del final.
+
+    El comentario se busca en la línea sin recortar: en «CLAVE=      # para qué sirve» el valor está vacío.
+    """
     value = raw.strip()
     if value[:1] in ('"', "'") and (end := value.find(value[0], 1)) > 0:
         return value[1:end]
-    return value.split(" #", 1)[0].split("\t#", 1)[0].strip().strip('"').strip("'")
+    return raw.split(" #", 1)[0].split("\t#", 1)[0].strip().strip('"').strip("'")
 
 
 def dotenv_line(name: str, value: str) -> str:

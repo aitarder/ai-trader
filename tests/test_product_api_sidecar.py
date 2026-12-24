@@ -1,7 +1,8 @@
-"""Tests del servidor de la app instalada (S22, ``product_api/sidecar.py``). Sin red ni procesos reales."""
+"""Tests del servidor de la app instalada (S22, ``product_api/sidecar.py``). Sin red."""
 
 from __future__ import annotations
 
+import http.client
 import io
 import os
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 
 from core.paths import HOME_ENV, REPO_DIR, project_root
 from product_api import sidecar
+from tools.probar_servidor_empaquetado import ROUTES
 
 
 def test_project_root_por_defecto_es_el_repo() -> None:
@@ -115,6 +117,46 @@ def test_prepare_home_en_el_repo_no_copia_nada() -> None:
 def test_el_paquete_trae_los_ejemplos() -> None:
     assert (sidecar.bundle_dir() / ".env.example").exists()
     assert list((sidecar.bundle_dir() / "config").glob("*.example.yaml"))
+
+
+def answer(port: int, route: str) -> int | None:
+    """Código HTTP con el que contesta la API (None = no contesta)."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        connection.request("GET", f"/{route}")
+        return connection.getresponse().status
+    except OSError:
+        return None
+    finally:
+        connection.close()
+
+
+def test_recien_instalada_la_app_abre_su_servidor(tmp_path: Path) -> None:
+    """El primer arranque de verdad: carpeta vacía, ajustes de fábrica, lanzado como lo lanza la app y hasta que se va.
+
+    Los demás tests escriben su propio ``.env``: ninguno veía que con el de fábrica el servidor no arrancaba.
+    """
+    pytest.importorskip("uvicorn")
+    port, home, log = sidecar.free_port(0), tmp_path / "AI Trader", tmp_path / "servidor.log"
+    mine = ("AI_TRADER_", "API_", "IBKR_", "NTFY_")  # los ajustes de quien lanza los tests no pintan nada aquí
+    env = {k: v for k, v in os.environ.items() if not k.startswith(mine)} | {"PYTHONPATH": str(REPO_DIR)}
+    args = ["--carpeta", str(home), "--puerto", str(port), "--motor", "no", "--vigilar-entrada"]
+    command = [sys.executable, "-m", "product_api.sidecar", *args]
+    with log.open("wb") as out:
+        server = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=out, env=env, cwd=tmp_path)
+    assert server.stdin is not None
+    try:
+        deadline = time.monotonic() + 60
+        while answer(port, "estado") is None and server.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        codes = {route: answer(port, route) for route in ROUTES}
+    finally:
+        server.stdin.close()
+        exit_code = server.wait(timeout=45)
+    said = log.read_text(encoding="utf-8", errors="replace")
+    assert all(code is not None and code < 500 for code in codes.values()), f"{codes}\n{said}"
+    assert exit_code == 0 and "Traceback" not in said, said
+    assert (home / ".env").read_bytes() == (REPO_DIR / ".env.example").read_bytes()
 
 
 def test_menos_m_ejecuta_un_modulo(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
