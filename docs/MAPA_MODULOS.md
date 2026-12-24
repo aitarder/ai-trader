@@ -75,6 +75,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | La app no abre en el móvil / «Conectar mi móvil» | `product_api/tailscale_app.py` (`TeamListener`), `bot_local_routes.py` (`watch_team_listener`), `app.py` (`find_web_dir`) | `app/src/views/BotLocal.tsx` (`MovilSeccion`), `app/src/components/MobileNav.tsx`, `tests/test_product_api_panel_remoto.py` |
 | Modo equipo, usuarios, notas, Tailscale | `product_api/equipo.py`, `equipo_routes.py` | `app/src/views/Equipo.tsx`, `servidor/GUIA_EQUIPO.md` |
 | App instalada (Tauri) no arranca su servidor, o no lo relanza si se cae | `product_api/sidecar.py`, `app/src-tauri/src/lib.rs` (`servidor_caido`) | `core/paths.py` (`AI_TRADER_HOME`), `.github/workflows/app-instaladores.yml` |
+| El instalador de Windows no puede sustituir `servidor-app.exe` («Error opening file for writing») | `app/src-tauri/windows/hooks.nsh` | `app/src-tauri/src/lib.rs` (`servidor_caido`), `tests/test_product_api_instalador.py` |
 | El disco se llena de carpetas `_MEI*` en la carpeta temporal | `product_api/limpieza.py` | `product_api/sidecar.py`, `tests/test_product_api_limpieza.py` |
 | Config no se carga / clave desconocida | `core/config.py` | `config/<nombre>.example.yaml` y el `params.py`/`settings.py` del módulo |
 | Instalar o arrancar en local | `tools/instalar.py`, `tools/arrancar.py` | `Instalar.*`, `Arrancar.*`, `arrancar.sh` |

@@ -55,8 +55,8 @@ publica `latest.json` en `app-ultima`.
 
 Qué hace la app instalada: al abrirse y cada 30 min mira `latest.json`. Si hay una versión **mayor** que la suya,
 la descarga, avisa con una notificación, cierra el servidor y el motor, la instala y se vuelve a abrir; el servidor
-nuevo arranca IB Gateway y el motor solo. El instalador (también si se instala a mano encima) cierra antes todos
-los `servidor-app.exe` (`app/src-tauri/windows/hooks.nsh`), así ya no sale «Error opening file for writing».
+nuevo arranca IB Gateway y el motor solo. El instalador (también si se instala a mano encima) cierra antes la app y
+todos los `servidor-app.exe` (`app/src-tauri/windows/hooks.nsh`), así ya no sale «Error opening file for writing».
 
 **Regla:** un cambio que deba llegar a la app instalada tiene que subir la versión en `app/package.json`,
 `app/src-tauri/Cargo.toml` y `app/src-tauri/tauri.conf.json`. Sin subirla, la app no ve nada nuevo.
