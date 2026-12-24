@@ -155,6 +155,22 @@ def test_de_un_stop_que_sigue_vivo_se_cuenta_lo_que_ibkr_dice_que_lleva(tmp_path
     assert broker.state(later).positions == () and broker.halted_reason is None
 
 
+def test_un_cierre_a_trozos_en_dos_cortes_se_cuenta_entero(tmp_path: Path) -> None:
+    client = surface_account()
+    broker = start(tmp_path, client)
+    enter(broker, client)
+    broker.submit(verdict(SPY, Direction.FLAT, 10), T1)
+    close = client.last_ref()
+    for part in (6, 4):
+        broker.disconnect()
+        client.execute(close, quantity=part, price=101.0)
+        client.midnight()
+        broker = start(tmp_path, client)
+        assert [f.quantity for f in broker.fills(NEXT_DAY)] == [-part]
+        broker.ack_fills()
+    assert quantities(broker) == {} and broker.halted_reason is None
+
+
 def test_una_salida_parcial_y_el_stop_de_lo_demas_se_cuentan_los_dos(tmp_path: Path) -> None:
     client = surface_account()
     broker = start(tmp_path, client)

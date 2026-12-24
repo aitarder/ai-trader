@@ -1458,9 +1458,11 @@ class IbkrBroker:
         else:
             price = self._last_known_price(order.contract)
         quantity = _signed(order.action, order.unseen)
+        prefix = f"{order.order_ref}-deducida-"
+        nth = 1 + sum(exec_id.startswith(prefix) for exec_id in self._ledger.seen_exec_ids)
         self._ingest(
             ExecutionReport(
-                exec_id=f"{order.order_ref}-deducida-{now.timestamp():.0f}",
+                exec_id=f"{prefix}{nth}",
                 order_id=order.order_id or 0,
                 order_ref=order.order_ref,
                 account=self._account,
