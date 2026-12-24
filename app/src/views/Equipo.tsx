@@ -33,9 +33,13 @@ export function Equipo() {
   if (me.error && !me.data) {
     return (
       <Card>
-        <Empty icon="equipo" title="Este servidor no tiene el modo equipo">
-          Actualiza el motor a la última versión y vuelve a abrir esta pantalla. Los pasos están en servidor/GUIA_EQUIPO.md.
-        </Empty>
+        {me.error.status === 404 ? (
+          <Empty icon="equipo" title="Este servidor no tiene el modo equipo">
+            Actualiza el motor a la última versión y vuelve a abrir esta pantalla. Los pasos están en servidor/GUIA_EQUIPO.md.
+          </Empty>
+        ) : (
+          <ErrorState error={me.error} onRetry={me.refresh} />
+        )}
       </Card>
     );
   }
@@ -96,6 +100,9 @@ export function Equipo() {
   );
 }
 
+/** «Paró IB Gateway» → «paró IB Gateway», para detrás del nombre. */
+const inSentence = (label: string) => label.charAt(0).toLowerCase() + label.slice(1);
+
 function ActivityList({ team }: { team: string[] }) {
   const [user, setUser] = useState("");
   const [action, setAction] = useState("");
@@ -109,7 +116,7 @@ function ActivityList({ team }: { team: string[] }) {
   return (
     <Card
       title="Actividad reciente"
-      subtitle="Quién cambió qué y cuándo (modo, capital, kill-switch, backtests, validaciones, chats y notas)"
+      subtitle="Quién cambió qué y cuándo (ajustes, motor, capital, kill-switch, backtests, validaciones, chats y notas)"
       flush
     >
       <div className="toolbar" style={{ padding: "12px 16px", flexWrap: "wrap" }}>
@@ -146,7 +153,7 @@ function ActivityList({ team }: { team: string[] }) {
             <div key={a.id} style={{ display: "flex", gap: 12, alignItems: "center", padding: "10px 20px", borderTop: "1px solid var(--hairline)" }}>
               <Avatar name={a.usuario} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <strong>{a.usuario}</strong> <span>{(ACTION_LABEL[a.accion] ?? a.accion).toLowerCase()}</span>
+                <strong>{a.usuario}</strong> <span>{inSentence(ACTION_LABEL[a.accion] ?? a.accion)}</span>
                 {activityDetail(a) ? <div className="muted" style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activityDetail(a)}</div> : null}
               </div>
               <span className="muted" style={{ fontSize: 12.5 }}>{dateTime(a.at)}</span>

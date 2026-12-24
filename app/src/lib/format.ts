@@ -78,6 +78,11 @@ export function ago(iso: string, now = Date.now()): string {
   return `hace ${Math.round(h / 24)} días`;
 }
 
+/** Estado de un programa que vigila la app («en_marcha», «necesita_persona»…), en palabras. */
+export function processState(state: string): string {
+  return state === "necesita_persona" ? "necesita que lo mires" : state.replace(/_/g, " ");
+}
+
 export const ASSET_CLASS: Record<string, string> = {
   stock: "Acción",
   etf: "ETF",

@@ -69,19 +69,34 @@ function Probar() {
   const [periodo, setPeriodo] = useState<Periodo>("mes");
   const [job, setJob] = useState<BacktestJob | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const running = job?.estado === "en_marcha";
+  const [busy, setBusy] = useState(false);
+  const running = job?.estado === "en_marcha" ? job.id : null;
 
   useEffect(() => {
-    if (!job || job.estado !== "en_marcha") return;
-    const timer = window.setTimeout(() => {
-      api<BacktestJob>(`/backtests/${encodeURIComponent(job.id)}`)
-        .then(setJob)
-        .catch((e: unknown) => setError(e instanceof ApiError ? e.message : String(e)));
+    if (!running) return;
+    let here = true;
+    const timer = window.setInterval(() => {
+      api<BacktestJob>(`/backtests/${encodeURIComponent(running)}`).then(
+        (j) => {
+          if (!here) return;
+          setJob(j);
+          setError(null);
+        },
+        (e: unknown) => {
+          if (!here) return;
+          setError(e instanceof ApiError ? e.message : String(e)); // un corte no es el final: se vuelve a preguntar
+          if (e instanceof ApiError && e.status === 404) setJob(null); // el servidor se ha reiniciado y ya no lo tiene
+        },
+      );
     }, 2000);
-    return () => window.clearTimeout(timer);
-  }, [api, job]);
+    return () => {
+      here = false;
+      window.clearInterval(timer);
+    };
+  }, [api, running]);
 
   const start = async () => {
+    setBusy(true);
     setError(null);
     const desde = new Date(Date.now() - DAYS[periodo] * 86_400_000).toISOString().slice(0, 10);
     const body: BacktestRequest = { desde, hasta: null, simbolos: null, capital: null };
@@ -89,6 +104,8 @@ function Probar() {
       setJob(await api<BacktestJob>("/backtests", { method: "POST", body }));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -105,7 +122,7 @@ function Probar() {
             { value: "trimestre", label: "Últimos 3 meses" },
           ]}
         />
-        <button type="button" className="btn primary" disabled={running} onClick={() => void start()}>
+        <button type="button" className="btn primary" disabled={busy || running !== null} onClick={() => void start()}>
           <Icon name="play" size={13} /> {running ? "Probando…" : "Probar"}
         </button>
       </div>

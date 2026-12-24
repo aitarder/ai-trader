@@ -70,7 +70,7 @@ export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () =
         : "No se ha podido cargar";
   const text =
     error.kind === "sin_conexion"
-      ? "Arranca la API en el ordenador del motor con «python -m product_api» o revisa la dirección en Ajustes."
+      ? "Comprueba que la app está abierta en el ordenador del bot, o revisa la dirección en Ajustes."
       : error.kind === "token"
         ? "Copia en Ajustes el mismo API_TOKEN que tiene el archivo .env del motor."
         : error.message;

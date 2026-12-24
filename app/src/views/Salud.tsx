@@ -2,7 +2,7 @@ import { Icon } from "../components/Icon";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { useResource } from "../lib/api";
 import { activeAlerts } from "../lib/alerts";
-import { ago, dateTime } from "../lib/format";
+import { ago, dateTime, processState } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { Status } from "../lib/types";
 import type { EngineState, Health } from "../lib/typesFuncional";
@@ -18,22 +18,25 @@ const ENGINE: Record<EngineState, { label: string; tone: string }> = {
   sin_datos: { label: "Sin datos del motor", tone: "warn" },
 };
 
-/** S41: motor e IB Gateway de ESTE ordenador (si el servidor no tiene /bot-local, no se dibuja nada). */
-function BotEsteOrdenador() {
+/**
+ * S41: motor e IB Gateway del ordenador al que está conectada la app, que puede ser otro. Si ese ordenador no es el bot
+ * (o el servidor no tiene /bot-local), no se dibuja nada: «Motor: parado» parecería una avería.
+ */
+function OrdenadorDelBot() {
   const r = useResource<{ activo: boolean; motor: { estado: string; detalle: string }; gateway?: { instalado: boolean; estado: string; puerto_abierto: boolean } }>(
     "/bot-local/estado",
     15_000,
   );
   const d = r.data;
-  if (!d) return null;
+  if (!d || (!d.activo && d.motor.estado === "parado")) return null;
   return (
     <div style={{ gridColumn: "1 / -1" }}>
-      <dt>Este ordenador es el bot</dt>
+      <dt>Ordenador del bot</dt>
       <dd>
-        <span className={`pill ${d.motor.estado === "en_marcha" ? "good" : ""}`}>Motor: {d.motor.estado}</span>{" "}
+        <span className={`pill ${d.motor.estado === "en_marcha" ? "good" : ""}`}>Motor: {processState(d.motor.estado)}</span>{" "}
         {d.gateway ? (
           <span className={`pill ${d.gateway.puerto_abierto ? "good" : d.gateway.instalado ? "warn" : ""}`}>
-            IB Gateway: {d.gateway.instalado ? d.gateway.estado : "no instalado"}
+            IB Gateway: {d.gateway.instalado ? processState(d.gateway.estado) : "no instalado"}
           </span>
         ) : null}
         <span className="muted" style={{ display: "block", fontSize: 12, fontWeight: 400, marginTop: 4 }}>{d.motor.detalle}</span>
@@ -122,7 +125,7 @@ export function Salud({ status }: { status: Status | null }) {
                 )}
               </dd>
             </div>
-            <BotEsteOrdenador />
+            <OrdenadorDelBot />
             <IntegridadAviso />
           </dl>
 

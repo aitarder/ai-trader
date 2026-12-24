@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { LineChart, type Point } from "../components/LineChart";
 import { AnimatedNumber, Card, Delta, Empty, ErrorState, Segmented, VelasPill } from "../components/ui";
 import { useResource, type Resource } from "../lib/api";
-import { compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
+import { clock, compactNumber, dateLong, dateTime, money, pct, signedMoney } from "../lib/format";
 import { useSettings } from "../lib/settings";
 import type { Curve, Journal, Status } from "../lib/types";
 import { entrySummary } from "./Diario";
@@ -24,18 +24,16 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
   const [range, setRange] = useState<Range>("3m");
   const [table, setTable] = useState(false);
 
-  const since = useMemo(() => {
-    const days = RANGES.find((r) => r.value === range)?.days;
-    if (!days) return null;
-    return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
-  }, [range]);
+  // Se calcula cada vez: con la app abierta varios días, «1S» seguía contando desde el día en que se abrió.
+  const days = RANGES.find((r) => r.value === range)?.days;
+  const since = days ? new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10) : null;
   const curve = useResource<Curve>(`/curva?puntos=600${since ? `&desde=${since}` : ""}`, 30_000);
   const recent = useResource<Journal>("/diario?tipo=decision,fill,note&limite=7", 15_000);
 
   const motor = status.data?.motor ?? null;
   if (status.error && !status.data) {
     return status.error.kind === "sin_conexion" ? (
-      <Welcome onDemo={() => update({ demo: true })} onSettings={() => goTo("ajustes")} />
+      <Welcome url={settings.apiUrl} onDemo={() => update({ demo: true })} onSettings={() => goTo("ajustes")} />
     ) : (
       <Card>
         <ErrorState error={status.error} onRetry={status.refresh} />
@@ -48,8 +46,11 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
       <>
         <Card>
           <Empty icon="play" title="El motor aún no ha dado ningún paso">
-            La API está conectada, pero no hay foto del motor. Arráncalo con «python -m engine.live --bucle» en el
-            ordenador del motor; en cuanto dé su primer paso aparecerá aquí la cuenta.
+            Arráncalo en Ajustes, en «Este ordenador es el bot». En cuanto dé su primer paso aparecerá aquí la cuenta.
+            <br />
+            <button className="btn small" style={{ marginTop: 12 }} onClick={() => goTo("ajustes")}>
+              Ir a Ajustes
+            </button>
           </Empty>
         </Card>
         <Salud status={null} />
@@ -124,6 +125,8 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
             <div className={curve.loading && curve.data ? "loading" : ""}>
               {curve.error && !curve.data ? (
                 <ErrorState error={curve.error} onRetry={curve.refresh} />
+              ) : !curve.data ? (
+                <Empty title="Cargando…" />
               ) : pts.length < 2 ? (
                 <Empty icon="chart" title={range === "todo" ? "Aún no hay curva" : "Sin datos en este periodo"}>
                   {range === "todo" ? (
@@ -135,7 +138,7 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
                   )}
                 </Empty>
               ) : table ? (
-                <CurveTable points={curve.data?.puntos ?? []} />
+                <CurveTable points={curve.data.puntos} />
               ) : (
                 <LineChart
                   points={pts}
@@ -173,7 +176,11 @@ export function Panel({ status, goTo }: { status: Resource<Status>; goTo: (s: "d
           }
           flush
         >
-          {activity.length === 0 ? (
+          {recent.error && !recent.data ? (
+            <ErrorState error={recent.error} onRetry={recent.refresh} />
+          ) : !recent.data ? (
+            <Empty title="Cargando…" />
+          ) : activity.length === 0 ? (
             <Empty icon="diario" title="Sin actividad todavía" />
           ) : (
             <div className="list">
@@ -235,7 +242,7 @@ function CurveTable({ points }: { points: Curve["puntos"] }) {
         <tbody>
           {rows.map((p) => (
             <tr key={p.at}>
-              <td>{dateLong(p.at)}</td>
+              <td>{dateLong(p.at)}, {clock(p.at)}</td>
               <td className="num">{money(p.equity)}</td>
               <td className="num">{money(p.cash)}</td>
               <td className="num">{pct(p.drawdown === 0 ? 0 : -p.drawdown, 2)}</td>
@@ -248,22 +255,23 @@ function CurveTable({ points }: { points: Curve["puntos"] }) {
 }
 
 /** Primera vez (o motor apagado): qué hacer, en dos pasos. */
-function Welcome({ onDemo, onSettings }: { onDemo: () => void; onSettings: () => void }) {
+function Welcome({ url, onDemo, onSettings }: { url: string; onDemo: () => void; onSettings: () => void }) {
   return (
     <Card>
       <div style={{ maxWidth: 560, margin: "24px auto", display: "flex", flexDirection: "column", gap: 18 }}>
         <div>
           <h2 style={{ fontSize: 20, fontWeight: 600, letterSpacing: "-0.015em" }}>Te damos la bienvenida a AI Trader</h2>
           <p className="muted" style={{ marginTop: 6 }}>
-            Esta app es el panel de control del motor. No encuentra el motor en este ordenador; tienes dos opciones:
+            Esta app es el panel de control del bot. No lo encuentra en <span className="mono">{url}</span>; tienes dos opciones:
           </p>
         </div>
         <div className="kv" style={{ gridTemplateColumns: "1fr", gap: 14 }}>
           <div>
-            <dt>Opción 1 · Conectar con el motor</dt>
+            <dt>Opción 1 · Conectar con el bot</dt>
             <dd style={{ fontWeight: 400, marginTop: 6 }}>
-              En el ordenador del motor, abre una terminal en la carpeta del proyecto y ejecuta{" "}
-              <span className="mono">python -m product_api</span>. La app se conecta sola en unos segundos.
+              Si el bot está en este ordenador, espera unos segundos: se conecta sola. Si no, ciérrala con «Salir» en su
+              icono junto al reloj y vuelve a abrirla. Si el bot está en otro, abre la app allí y pon su dirección en
+              «Ajustes de conexión».
             </dd>
           </div>
           <div>

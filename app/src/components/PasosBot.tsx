@@ -27,6 +27,8 @@ export function InstalarBoton({
   const [inst, setInst] = useState<Instalacion | null>(null);
   const [fallo, setFallo] = useState<string | null>(null);
   const avisado = useRef(false);
+  const alAcabar = useRef(onListo); // la de ahora: mientras se instala se ha podido guardar el usuario de IBKR
+  alAcabar.current = onListo;
   const ocupado = inst?.fase === "descargando" || inst?.fase === "instalando";
   const ruta = `/bot-local/${programa}/instalar`;
 
@@ -34,7 +36,7 @@ export function InstalarBoton({
     setInst(d);
     if (d.fase === "listo" && !avisado.current) {
       avisado.current = true;
-      onListo?.();
+      alAcabar.current?.();
     }
   };
   useEffect(() => {
@@ -83,6 +85,7 @@ interface Estado {
 }
 interface Gw {
   instalado: boolean;
+  puerto_abierto: boolean;
   ibc_listo: boolean;
   configurado: boolean;
   usuario_guardado: boolean;
@@ -230,8 +233,13 @@ export function PasosBot() {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn primary" onClick={() => void accion(async () => {
               await api("/bot-local/config", { method: "PUT", body: { activo: true } });
-              await api("/bot-local/gateway/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }).catch(() => undefined);
+              // El motor arranca aunque falle el Gateway (espera a IBKR), pero hay que decir por qué no se ha abierto.
+              const fallo = await api("/bot-local/gateway/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS }).then(
+                () => null,
+                (e: unknown) => e,
+              );
               await api("/bot-local/motor/arrancar", { method: "POST", timeoutMs: SLOW_TIMEOUT_MS });
+              if (fallo && !g?.puerto_abierto) throw fallo;
             }, "Arrancando. Si IBKR usa verificación en dos pasos, aprueba el inicio de sesión en tu móvil (IBKR Mobile).")}>
               Arrancar el bot
             </button>

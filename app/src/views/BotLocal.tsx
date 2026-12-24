@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { InstalarBoton, PasosBot } from "../components/PasosBot";
-import { Card, Switch } from "../components/ui";
+import { Card, ErrorState, Switch } from "../components/ui";
 import { ApiError, SLOW_TIMEOUT_MS, apiRequest, useApiClient, useResource } from "../lib/api";
-import { useSettings } from "../lib/settings";
+import { processState } from "../lib/format";
+import { isLocalApi, useSettings } from "../lib/settings";
 import { showCode, type Invite, type TeamJoined, type TeamState } from "../lib/typesEquipo";
 import { abrirEnlace, autoarranqueActivo, enApp, ponerAutoarranque } from "../lib/tauri";
 
@@ -13,6 +14,7 @@ interface Estado {
   activo: boolean;
   config: { activo: boolean; mantener_despierto: boolean };
   motor: { estado: string; detalle: string; pid: number | null; mantener_despierto: { activo: boolean; metodo: string | null } };
+  equipo?: { problema: string | null };
 }
 interface Hallazgo {
   ruta: string;
@@ -47,6 +49,7 @@ interface Tailscale {
 
 export function BotLocal() {
   const api = useApiClient();
+  const { settings } = useSettings();
   const est = useResource<Estado>("/bot-local/estado", 5000);
   const log = useResource<{ lineas: string[] }>("/bot-local/motor/log?lineas=40", 10000);
   const found = useResource<{ encontrados: Hallazgo[] }>("/bot-local/importar");
@@ -72,10 +75,13 @@ export function BotLocal() {
     void autoarranqueActivo().then(setAuto);
   }, []);
 
+  const title = isLocalApi(settings.apiUrl) ? "Este ordenador es el bot" : "El ordenador del bot";
+  if (est.error && !est.data) return <Card title={title}><ErrorState error={est.error} onRetry={est.refresh} /></Card>;
+
   return (
-    <Card title="Este ordenador es el bot" subtitle="El motor corre dentro de la app: se vigila y se relanza solo, y el equipo no se duerme mientras opera">
+    <Card title={title} subtitle="El motor corre dentro de la app: se vigila y se relanza solo, y el equipo no se duerme mientras opera">
       <p>
-        Estado: <strong>{m ? m.estado : "…"}</strong> <span className="muted">{m?.detalle}</span>
+        Estado: <strong>{m ? processState(m.estado) : "…"}</strong> <span className="muted">{m?.detalle}</span>
       </p>
       <p className="muted">
         Evitar suspensión: {m?.mantener_despierto.activo ? `sí (${m.mantener_despierto.metodo})` : "no"}
@@ -86,6 +92,7 @@ export function BotLocal() {
         <button className="btn" onClick={() => void motor("reiniciar")}>Reiniciar</button>
         <button
           className="btn"
+          disabled={!est.data}
           onClick={() => void run(() => api("/bot-local/config", { method: "PUT", body: { activo: !est.data?.activo } }), "Guardado.")}
         >
           {est.data?.activo ? "Desactivar el modo bot" : "Activar el modo bot (arranca al abrir la app)"}
@@ -113,7 +120,7 @@ export function BotLocal() {
       </section>
       <GatewaySeccion gw={gw.data} run={run} refresh={gw.refresh} />
       <TailscaleSeccion ts={ts.data} refresh={ts.refresh} />
-      <MovilSeccion ts={ts.data} refresh={ts.refresh} />
+      <MovilSeccion ts={ts.data} problema={est.data?.equipo?.problema ?? null} refresh={ts.refresh} />
       {log.data && log.data.lineas.length > 0 ? (
         <pre className="mono" style={{ maxHeight: 220, overflow: "auto", fontSize: 12, marginTop: 12 }}>{log.data.lineas.join("\n")}</pre>
       ) : null}
@@ -147,7 +154,7 @@ function GatewaySeccion({ gw, run, refresh }: { gw: Gateway | null; run: Run; re
     <section style={{ marginTop: 16 }}>
       <h4 style={{ margin: "0 0 6px" }}>IB Gateway (paper)</h4>
       <p>
-        Estado: <strong>{gw.instalado ? gw.estado : "no instalado"}</strong>{" "}
+        Estado: <strong>{gw.instalado ? processState(gw.estado) : "no instalado"}</strong>{" "}
         <span className="muted">
           {gw.version ? `versión ${gw.version} · ` : ""}puerto {gw.puerto} {gw.puerto_abierto ? "abierto" : "cerrado"} · IBC {gw.ibc_listo ? "listo" : "sin descargar"}
           {gw.configurado ? " · configurado" : ""}
@@ -256,7 +263,7 @@ const CODIGO_KEY = "ai-trader.codigo-movil";
  * «En tu móvil»: un botón deja lista la app para el iPhone (crea el acceso si no lo había, abre el panel solo a la red
  * de Tailscale y da un código de un solo uso) y enseña los pasos con la dirección ya puesta.
  */
-function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => void }) {
+function MovilSeccion({ ts, problema, refresh }: { ts: Tailscale | null; problema: string | null; refresh: () => void }) {
   const { settings, update } = useSettings();
   const [codigo, setCodigo] = useState<string | null>(() => sessionStorage.getItem(CODIGO_KEY));
   const [error, setError] = useState<string | null>(null);
@@ -311,7 +318,7 @@ function MovilSeccion({ ts, refresh }: { ts: Tailscale | null; refresh: () => vo
         {ts.escuchando_equipo ? (
           <><strong>Activado.</strong> <span className="muted">Se abre solo desde tus aparatos de Tailscale, estés donde estés.</span></>
         ) : ts.panel_equipo ? (
-          <><strong>Activándose…</strong> <span className="muted">Se reintenta solo cada 30 segundos.</span></>
+          <><strong>Activándose…</strong> <span className="muted">{problema} Se reintenta solo cada 30 segundos.</span></>
         ) : (
           <span className="muted">Usa AI Trader desde el iPhone, también fuera de casa. Nada queda abierto a internet.</span>
         )}

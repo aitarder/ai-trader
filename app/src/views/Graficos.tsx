@@ -223,8 +223,7 @@ export function Graficos() {
       <Card flush>
         {list.length === 0 && assets.data ? (
           <Empty icon="chart" title="No hay velas guardadas">
-            El motor guarda las velas de sus activos al actualizar los datos («python -m engine.live --una-vez» o el
-            bucle). En cuanto haya, aparecen aquí.
+            El motor guarda las velas de sus activos cada vez que actualiza los datos. En cuanto haya, aparecen aquí.
           </Empty>
         ) : data.error && !data.data ? (
           <ErrorState error={data.error} onRetry={data.refresh} />

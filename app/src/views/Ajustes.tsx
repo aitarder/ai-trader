@@ -85,7 +85,7 @@ function Connection({ status }: { status: Resource<Status> }) {
   };
 
   return (
-    <Card title="Conexión con el motor" subtitle="Dónde escucha la API local (python -m product_api)">
+    <Card title="Conexión con el motor" subtitle="Dirección del ordenador del bot. Si es este mismo, déjala como está">
       <form
         style={{ display: "flex", flexDirection: "column", gap: 14 }}
         onSubmit={async (e) => {

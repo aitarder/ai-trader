@@ -62,7 +62,11 @@ export function httpError(status: number, body: unknown): ApiError {
 
 export async function apiRequest<T>(settings: Settings, path: string, init: ApiInit = {}): Promise<T> {
   const method = init.method ?? "GET";
-  if (settings.demo) return demoRequest<T>(method, path, init.body);
+  if (settings.demo) {
+    return demoRequest<T>(method, path, init.body).catch((e: unknown) => {
+      throw new ApiError("peticion", e instanceof Error ? e.message : String(e));
+    });
+  }
 
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";

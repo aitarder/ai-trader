@@ -8,7 +8,7 @@ class NoResize {
   disconnect() {}
 }
 vi.stubGlobal("ResizeObserver", NoResize);
-Element.prototype.scrollIntoView = () => {};
+Element.prototype.scrollIntoView = () => Promise.resolve(); // como en los navegadores de ahora
 window.matchMedia = (media: string) => Object.assign(new EventTarget(), { matches: false, media }) as MediaQueryList;
 // El de verdad cuenta con el reloj real: así un plazo también corre con el reloj simulado de los tests.
 AbortSignal.timeout = (ms: number): AbortSignal => {

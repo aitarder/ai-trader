@@ -36,6 +36,8 @@ export function Backtests() {
           actions={current ? <span className={`pill ${STATE[current.estado].tone}`}>{STATE[current.estado].label}</span> : null}>
           {jobs.error && !jobs.data ? (
             <ErrorState error={jobs.error} onRetry={jobs.refresh} />
+          ) : !jobs.data ? (
+            <Empty title="Cargando…" />
           ) : !current ? (
             <Empty icon="backtests" title="Aún no has lanzado ninguno">
               Elige un periodo a la izquierda. El backtest usa el mismo motor que en real, con costes y sin mirar el
@@ -113,6 +115,8 @@ function SavedRuns() {
     >
       {runs.error && !runs.data ? (
         <ErrorState error={runs.error} onRetry={runs.refresh} />
+      ) : !runs.data ? (
+        <Empty title="Cargando…" />
       ) : !list.length ? (
         <Empty icon="backtests" title="No hay backtests guardados">
           Cada backtest que lances (aquí o con «python -m engine.backtest») se guarda en la carpeta runs/ y aparece aquí.
@@ -143,10 +147,13 @@ function SavedRuns() {
               </div>
             </div>
           ) : null}
+          {stats.error && !stats.data ? <ErrorState error={stats.error} onRetry={stats.refresh} /> : null}
           {pts.length > 1 ? (
             <LineChart points={pts} label="Equity" color="var(--series-1)" formatValue={(v) => money(v)} formatTick={(v) => compactNumber(v)} />
           ) : curve.data ? (
             <Empty title="Este backtest no tiene curva guardada" />
+          ) : curve.error && !stats.error ? (
+            <ErrorState error={curve.error} onRetry={curve.refresh} />
           ) : null}
         </>
       )}
@@ -179,14 +186,16 @@ function Reports() {
     >
       {list.error && !list.data ? (
         <ErrorState error={list.error} onRetry={list.refresh} />
-      ) : !items.length ? (
+      ) : list.data && !items.length ? (
         <Empty icon="table" title="Aún no hay informes">
-          Los genera la validación («python -m tools.validar_todo») en la carpeta reports/.
+          Los genera «Validar desde la app», aquí arriba.
         </Empty>
       ) : report.data ? (
         <div className="report">
           <Markdown text={report.data.texto} />
         </div>
+      ) : report.error ? (
+        <ErrorState error={report.error} onRetry={report.refresh} />
       ) : (
         <Empty title="Cargando…" />
       )}
