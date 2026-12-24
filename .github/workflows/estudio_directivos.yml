@@ -1,5 +1,5 @@
-# ¿Anticipan algo las compras de los directivos? (tools/estudio_directivos.py) Va en GitHub porque es gratis, no carga
-# la Surface y desde aquí responden la SEC y Yahoo.
+# ¿Anticipan algo las compras de los directivos? (tools/estudio_directivos.py) Va en GitHub porque es gratis y no carga
+# la Surface.
 #
 # A mano: Actions → «Estudio de directivos» → Run workflow. El informe sale en el resumen de la ejecución.
 name: Estudio de directivos
@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e ".[data,sources]"
-      # Lo ya bajado no cambia: se guarda para no pedírselo otra vez a la SEC ni a Yahoo.
+      # Lo ya bajado no cambia: se guarda para no pedírselo otra vez a Yahoo.
       - uses: actions/cache@v4
         with:
           path: datos

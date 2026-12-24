@@ -1,16 +1,13 @@
-"""Estudio de directivos: qué formularios cuentan, medida sin mirar el futuro y descarga que no se repite."""
+"""Estudio de directivos: qué formularios cuentan y medida sin mirar el futuro."""
 
 from __future__ import annotations
 
-import io
-import json
 import math
-import urllib.error
-import zipfile
-from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from core.contracts import Bar
@@ -18,18 +15,16 @@ from data.store import ParquetBackend
 from tests.helpers_engine import stock
 from tools.estudio_directivos import (
     MIN_VALUE,
+    TRADES_FILE,
     Market,
     Result,
     Trade,
-    download,
     load_market,
     load_trades,
     main,
     passes,
-    quarters,
     read_trades,
     report,
-    save_trades,
     signals,
     without_routine,
 )
@@ -38,30 +33,32 @@ MONDAY = date(2015, 6, 1)
 LATER = MONDAY + timedelta(days=5)
 
 
-def _tsv(columns: str, rows: Sequence[str]) -> str:
-    return "\n".join(line.replace("|", "\t") for line in (columns, *rows)) + "\n"
-
-
-def _zip(submissions: Sequence[str], owners: Sequence[str], trades: Sequence[str]) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "SUBMISSION.tsv",
-            _tsv("ACCESSION_NUMBER|FILING_DATE|PERIOD_OF_REPORT|DOCUMENT_TYPE|ISSUERCIK|ISSUERNAME", submissions),
-        )
-        archive.writestr(
-            "REPORTINGOWNER.tsv",
-            _tsv("ACCESSION_NUMBER|RPTOWNERCIK|RPTOWNERNAME|RPTOWNER_RELATIONSHIP|RPTOWNER_TITLE", owners),
-        )
-        archive.writestr(
-            "NONDERIV_TRANS.tsv",
-            _tsv(
-                "ACCESSION_NUMBER|SECURITY_TITLE|TRANS_DATE|TRANS_CODE|EQUITY_SWAP_INVOLVED|TRANS_SHARES|"
-                "TRANS_PRICEPERSHARE|TRANS_ACQUIRED_DISP_CD",
-                trades,
-            ),
-        )
-    return buffer.getvalue()
+def _filing(accession: str, **changes: object) -> dict[str, object]:
+    """Una fila de la copia pública de los formularios 4: por defecto, un consejero que compra 100 acciones a 10 $."""
+    published = changes.pop("published", datetime(2015, 6, 2, 21, 30, tzinfo=UTC))
+    assert isinstance(published, datetime)
+    row: dict[str, object] = {
+        "accession_number": accession,
+        "form_type": "4",
+        "economic_type": "open_market_purchase",
+        "transaction_code": "P",
+        "acquired_disposed": "A",
+        "is_director": True,
+        "is_officer": False,
+        "price": 10.0,
+        "shares": 100.0,
+        "price_quality": "exact",
+        "is_derivative": False,
+        "security_title": "Common Stock",
+        "issuer_cik": "7",
+        "ticker": "NEW",
+        "filing_date": published.date(),
+        "knowledge_date": published,
+        "transaction_date": date(2015, 6, 1),
+        "insider_cik": accession,
+        "officer_title": None,
+    }
+    return row | changes
 
 
 def _buy(symbol: str = "AAA", filed: date = MONDAY, owner: str = "1", boss: bool = False, value: float = 3e4) -> Trade:
@@ -73,75 +70,41 @@ def _weekdays(count: int, first: date = MONDAY) -> list[date]:
     return [d for d in days if d.weekday() < 5][:count]
 
 
-def test_solo_cuentan_compras_y_ventas_en_bolsa_de_directivos() -> None:
-    def row(accession: str, text: str = "Common Stock|01-JUN-2015|P|0|100|10|A") -> str:
-        return f"{accession}|{text}"
-
-    ok = [f"{a}|02-JUN-2015|01-JUN-2015|4|0000320193|APPLE INC" for a in ("a1", "a2", "a4", "a5", "a6", "a7", "a8")]
-    content = _zip(
-        [
-            *ok,
-            "a3|02-JUN-2015|01-JUN-2015|4/A|320193|APPLE INC",  # corrección de otro ya contado
-            "a9|02-JUL-2015|01-JUN-2015|4|320193|APPLE INC",  # presentado un mes tarde
-            "b1|02-JUN-2015|01-JUN-2015|4|999|OTRA",  # no es una empresa del bot
-        ],
-        [
-            "a1|11|Uno|TenPercentOwner|",
-            "a1|12|Dos|Officer,Director|Chairman & CEO",
-            "a2|13|Tres|TenPercentOwner|",  # solo accionista
-            *(f"{a}|14|Cuatro|Director|" for a in ("a3", "a4", "a5", "a6", "a7", "a8", "a9", "b1")),
-        ],
-        [
-            row("a1"),
-            row("a1", "Common Stock|02-JUN-2015|P|0|50|12|A"),  # mismo formulario: se suma
-            row("a1", "Common Stock|02-JUN-2015|S|false|10|12|D"),
-            row("a2"),
-            row("a3"),
-            row("a4", "Common Stock|01-JUN-2015|M|0|100|10|A"),  # opciones, no es una compra en bolsa
-            row("a5", "Series B Preferred Stock|01-JUN-2015|P|0|100|10|A"),
-            row("a6", "Common Stock|01-JUN-2015|P|1|100|10|A"),  # con un swap
-            row("a7", "Common Stock|01-JUN-2015|P|0|100||A"),  # sin precio
-            row("a8", "Common Stock|31-FEB-2015|P|0|100|10|A"),  # fecha imposible
-            row("a9"),
-            row("b1"),
-            "a1|Common Stock",  # fila cortada
-        ],
-    )
-    trades = read_trades(content, {320193: "AAPL"})
-    day = date(2015, 6, 2)
-    assert trades == [Trade("AAPL", day, day, "12", True, "P", 1600.0), Trade("AAPL", day, day, "12", True, "S", 120.0)]
-
-
-def test_descarga_una_vez_por_trimestre_y_avisa_del_que_falta(tmp_path: Path) -> None:
-    content = _zip(
-        ["a1|02-JUN-2006|01-JUN-2006|4|7|EMPRESA"],
-        ["a1|12|Dos|Officer|CFO"],
-        ["a1|Common Stock|01-JUN-2006|P|0|100|10|A"],
-    )
-    asked: list[str] = []
-
-    def http_get(url: str) -> bytes:
-        asked.append(url)
-        if url.endswith("company_tickers.json"):
-            return json.dumps({"0": {"cik_str": 7, "ticker": "BRK-B"}, "1": {"cik_str": 7, "ticker": "BRK-A"}}).encode()
-        if "2006q1" in url or ("2006q2" in url and "structureddata" in url):
-            raise urllib.error.HTTPError(url, 404, "no está", None, None)  # type: ignore[arg-type]
-        return content
-
-    until = date(2006, 11, 3)
-    assert list(quarters(until)) == [(2006, 1), (2006, 2), (2006, 3)]
-    assert download(tmp_path, ["BRK.B", "BRK.A", "ZZZ"], until, http_get, pause=0) == ["2006q1"]
-    trades = load_trades(tmp_path)
-    assert [(t.symbol, t.filed, t.boss, t.value) for t in trades] == [("BRK.B", date(2006, 6, 2), True, 1000.0)] * 2
-    asked.clear()
-    assert download(tmp_path, ["BRK.B"], until, http_get, pause=0) == ["2006q1"]
-    assert not any("q2" in url or "q3" in url for url in asked)
-
-    def forbidden(url: str) -> bytes:
-        raise urllib.error.HTTPError(url, 403, "prohibido", None, None)  # type: ignore[arg-type]
-
-    with pytest.raises(urllib.error.HTTPError):  # un bloqueo no se confunde con «sin publicar»
-        download(tmp_path / "otra", ["BRK.B"], until, forbidden, pause=0)
+def test_solo_cuentan_compras_y_ventas_en_bolsa_de_directivos(tmp_path: Path) -> None:
+    sale = {"economic_type": "open_market_sale", "transaction_code": "S", "acquired_disposed": "D"}
+    rows = [
+        _filing("a", officer_title="Chairman & CEO", insider_cik="12"),
+        _filing("a", officer_title="Chairman & CEO", insider_cik="12", price=12.0, transaction_date=date(2015, 6, 2)),
+        _filing("a", officer_title="Chairman & CEO", insider_cik="12", shares=5.0, **sale),
+        _filing("b", form_type="4/A"),  # corrección de otro ya contado
+        _filing("c", is_director=False),  # solo accionista
+        _filing("d", economic_type="option_exercise", transaction_code="M"),
+        _filing("e", acquired_disposed="D"),  # código y sentido no cuadran
+        _filing("f", security_title="Series B Preferred Stock"),
+        _filing("g", price=0.0),
+        _filing("h", price_quality="implausible"),
+        _filing("i", transaction_date=date(2015, 5, 1)),  # presentado un mes tarde
+        _filing("j", transaction_date=date(2015, 6, 3)),  # fecha imposible
+        _filing("k", shares=70.0),
+        _filing("l", shares=70.0),  # la misma operación, declarada también por otra persona
+        _filing("m", shares=80.0, published=datetime(2015, 6, 3, 3, tzinfo=UTC), filing_date=date(2015, 6, 2)),
+        _filing("n", ticker="OTRA", issuer_cik="8"),  # no es una empresa del bot
+    ]
+    # La empresa 7 se llamaba OLD y ese símbolo lo usa hoy la 9: cada una se sigue por su número.
+    old = {"published": datetime(2008, 6, 2, 21, tzinfo=UTC), "transaction_date": date(2008, 6, 1)}
+    rows += [_filing("o", ticker="OLD", **old), _filing("p", ticker="OLD", issuer_cik="9")]
+    path = tmp_path / "copia.parquet"
+    pl.DataFrame(rows, infer_schema_length=None).write_parquet(path)
+    read_trades(["NEW", "OLD"], str(path)).write_parquet(tmp_path / TRADES_FILE)
+    day, before = date(2015, 6, 2), date(2015, 6, 1)
+    assert load_trades(tmp_path) == [
+        Trade("NEW", date(2008, 6, 2), date(2008, 6, 1), "o", False, "P", 1000.0),
+        Trade("NEW", day, day, "12", True, "P", 2200.0),  # mismo formulario: se suma
+        Trade("NEW", day, before, "12", True, "S", 50.0),
+        Trade("NEW", day, before, "k", False, "P", 700.0),
+        Trade("NEW", day, before, "m", False, "P", 800.0),  # a las 23:00 de Nueva York sigue siendo ese día
+        Trade("OLD", day, before, "p", False, "P", 1000.0),
+    ]
 
 
 def test_fuera_las_compras_de_rutina() -> None:
@@ -214,7 +177,7 @@ def test_informe_de_principio_a_fin(tmp_path: Path, capsys: pytest.CaptureFixtur
             for at in (datetime.combine(d, datetime.min.time(), UTC).replace(hour=21) for d in _weekdays(40))
         ]
         backend.save(stock(symbol), bars)
-    save_trades(tmp_path / "form4_2015q2.json", [_buy()])
+    pl.DataFrame([asdict(_buy())]).write_parquet(tmp_path / TRADES_FILE)
     out = tmp_path / "informe.md"
     assert main(["--datos", str(tmp_path), "--salida", str(out), "--final", "compra:5"]) == 0
     text = out.read_text(encoding="utf-8")

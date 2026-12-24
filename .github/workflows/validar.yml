@@ -70,7 +70,8 @@ jobs:
         estrategia: ${{ fromJSON(needs.preparar.outputs.lista) }}
     env:
       PYTHONUNBUFFERED: "1"
-      RAPIDO: ${{ (github.event_name == 'pull_request' || inputs.rapido) && '--rapido' || '' }}
+      # Pocas variantes y solo cuatro años: unos minutos en vez de media hora.
+      RAPIDO: ${{ (github.event_name == 'pull_request' || inputs.rapido) && '--rapido --desde 2019-01-01' || '' }}
       ESTRATEGIA: ${{ matrix.estrategia }}
     steps:
       - uses: actions/checkout@v4

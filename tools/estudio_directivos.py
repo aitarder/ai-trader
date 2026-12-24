@@ -1,7 +1,8 @@
 """Estudio de directivos: ¿suben más las acciones del bot después de que sus directivos las compren?
 
 Es información distinta del precio: los formularios 4 de la SEC, donde directivos y consejeros declaran en dos días
-hábiles lo que compran o venden de su propia empresa. Gratis y desde 2006 (sec.gov, «Insider Transactions Data Sets»).
+hábiles lo que compran o venden de su propia empresa. Gratis y desde 2006. Se leen de una copia pública en Hugging Face
+(``DATASET``, licencia Apache-2.0) porque la SEC solo deja bajar sus archivos a quien se identifique con un contacto.
 
 Dos pasos:
 
@@ -12,13 +13,13 @@ Dos pasos:
 Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería buscar el que salga bien):
 
 - Cuentan consejeros y directivos (no quien solo tiene un 10 %), formularios 4 originales presentados como mucho 10
-  días después de operar, y acciones ordinarias. Fuera las operaciones de rutina: quien operó ese mismo mes en los
-  tres años anteriores (Cohen, Malloy y Pomorski, 2012).
+  días después de operar, y acciones ordinarias. La misma operación declarada por dos personas cuenta una vez. Fuera
+  las de rutina: quien operó ese mismo mes en los tres años anteriores (Cohen, Malloy y Pomorski, 2012).
 - Cuatro señales: ``compra`` (≥ 25.000 $ en un día), ``varios`` (≥ 2 directivos distintos en 30 días), ``jefe`` (la
   hace el CEO o el CFO) y ``ventas`` (≥ 3 directivos distintos vendiendo en 30 días; serviría para FRENAR compras).
   Tres plazos: 5, 20 y 60 sesiones. Son 12 pruebas, así que se exige mucho más que un t de 2.
-- Sin mirar el futuro: la SEC solo da el día de presentación, que puede ser tras el cierre. Se entra en la APERTURA de
-  la sesión siguiente y se sale al cierre del plazo. Una señal nueva mientras se está dentro alarga el plazo.
+- Sin mirar el futuro: muchos se presentan tras el cierre, así que se entra en la APERTURA de la sesión siguiente al
+  día en que se publicó y se sale al cierre del plazo. Una señal nueva mientras se está dentro alarga el plazo.
 - Resultado = rendimiento de la acción menos la media de todas en las mismas horas, menos ``--coste`` pb de ida y
   vuelta por operación (55: lo que paga el bot de verdad con sus tamaños, ``estudios/costes.md``).
 - ``t`` sobre la media por acción y día en cartera, agrupando por día y con 10 días de autocorrelación
@@ -30,7 +31,7 @@ Reglas, fijadas ANTES de ver ningún resultado (cambiarlas después sería busca
 
 Límites: las acciones son las grandes de HOY. Las empresas que se hundieron después de que sus directivos compraran no
 están, y eso favorece a las compras: un resultado bueno aquí es necesario, no suficiente. Sin dividendos. Una empresa
-que cambió de número en la SEC (Google → Alphabet) solo cuenta desde el cambio.
+que cambió de número en la SEC hace más de tres años (Google → Alphabet) solo cuenta desde el cambio.
 
 Uso: ``python -m tools.estudio_directivos --datos <carpeta> [--bajar] [--final compra:20] [--salida informe.md]``
 """
@@ -39,22 +40,16 @@ from __future__ import annotations
 
 import argparse
 import bisect
-import csv
-import io
-import json
 import math
 import random
-import re
 import sys
-import time
-import urllib.error
-import urllib.request
-import zipfile
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+
+import polars as pl
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
@@ -62,10 +57,11 @@ from data.config import load_data_config
 from data.store import BarStore, ParquetBackend
 from tools.validar_todo import UniverseItem, UniverseSpec, download_universe
 
-SEC = "https://www.sec.gov/files"
-SEC_FOLDERS = ("structureddata", "datastandardsinnovation")  # los trimestres más recientes están en la segunda
-USER_AGENT = "insider-data-study/1.0"
-FIRST_QUARTER = (2006, 1)
+# Revisión fija: los mismos datos dan siempre el mismo resultado.
+DATASET = (
+    "hf://datasets/ZipLime/insider-trading@56fc3c1d2fc02eda5803ca0c5ce035ebded5e60f/data/transactions/**/*.parquet"
+)
+TRADES_FILE = "operaciones.parquet"
 PRICES_FROM = date(2005, 12, 1)
 
 MIN_VALUE = 25_000.0
@@ -77,27 +73,10 @@ CHECK_END = date(2022, 12, 31)
 LAGS = 10
 MIN_STOCKS = 50  # sesiones con menos acciones no sirven para calcular la media del mercado
 
-_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
-_INSIDER = re.compile(r"director|officer", re.IGNORECASE)
-_BOSS = re.compile(r"chief exec|\bceo\b|chief financ|\bcfo\b", re.IGNORECASE)
-_NOT_COMMON = re.compile(r"\b(preferred|depositary|debentures?|senior notes?|bonds?|warrants?)\b", re.IGNORECASE)
+_BOSS = r"(?i)chief exec|\bceo\b|chief financ|\bcfo\b"
+_NOT_COMMON = r"(?i)\b(preferred|depositary|debentures?|senior notes?|bonds?|warrants?)\b"
 
-# Columnas que se leen de cada tabla del ZIP trimestral.
-_SUBMISSION = ("ACCESSION_NUMBER", "FILING_DATE", "DOCUMENT_TYPE", "ISSUERCIK")
-_OWNER = ("ACCESSION_NUMBER", "RPTOWNERCIK", "RPTOWNER_RELATIONSHIP", "RPTOWNER_TITLE")
-_TRANSACTION = (
-    "ACCESSION_NUMBER",
-    "SECURITY_TITLE",
-    "TRANS_DATE",
-    "TRANS_CODE",
-    "EQUITY_SWAP_INVOLVED",
-    "TRANS_SHARES",
-    "TRANS_PRICEPERSHARE",
-    "TRANS_ACQUIRED_DISP_CD",
-)
-
-HttpGet = Callable[[str], bytes]
-Event = tuple[str, date]  # acción y día de presentación
+Event = tuple[str, date]  # acción y día en que se publicó
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,161 +105,70 @@ class Result:
 # ----------------------------------------------------------------------------------------------------- descarga
 
 
-def _http_get(url: str) -> bytes:  # pragma: no cover - red real
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - URL https fija de la SEC
-        return bytes(response.read())
-
-
-def quarters(until: date) -> Iterator[tuple[int, int]]:
-    """Trimestres completos desde 2006 hasta ``until``."""
-    year, quarter = FIRST_QUARTER
-    while (year, quarter) < (until.year, (until.month - 1) // 3 + 1):
-        yield year, quarter
-        year, quarter = (year, quarter + 1) if quarter < 4 else (year + 1, 1)
-
-
-def fetch_quarter(year: int, quarter: int, http_get: HttpGet) -> bytes | None:
-    """El ZIP de un trimestre, o ``None`` si aún no está publicado."""
-    for folder in SEC_FOLDERS:
-        try:
-            return http_get(f"{SEC}/{folder}/data/insider-transactions-data-sets/{year}q{quarter}_form345.zip")
-        except urllib.error.HTTPError as exc:
-            if exc.code != 404:
-                raise
-    return None
-
-
-def company_ciks(symbols: Sequence[str], http_get: HttpGet) -> dict[int, str]:
-    """Número de la SEC (CIK) de cada empresa → su símbolo. Con el CIK no confunde el cambio de símbolo (FB → META)
-    ni un símbolo reutilizado por otra empresa. Dos clases de acciones de la misma empresa cuentan una vez."""
-    rows = json.loads(http_get(f"{SEC}/company_tickers.json"))
-    by_ticker = {str(r["ticker"]).upper(): int(r["cik_str"]) for r in rows.values()}
-    out: dict[int, str] = {}
-    for symbol in symbols:
-        cik = by_ticker.get(symbol.upper().replace(".", "-"))
-        if cik is not None:
-            out.setdefault(cik, symbol)
-    return out
-
-
-def _table(archive: zipfile.ZipFile, name: str, columns: Sequence[str]) -> Iterator[list[str]]:
-    """Filas de una tabla TSV del ZIP, solo con ``columns`` y en ese orden."""
-    path = next(n for n in archive.namelist() if n.upper().endswith(f"{name}.TSV"))
-    with archive.open(path) as raw:
-        text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="")
-        reader = csv.reader(text, delimiter="\t", quoting=csv.QUOTE_NONE)
-        header = [h.strip().upper() for h in next(reader)]
-        index = [header.index(c) for c in columns]
-        last = max(index)
-        for row in reader:
-            if len(row) > last:  # una fila cortada no se adivina
-                yield [row[i].strip() for i in index]
-
-
-def _sec_date(text: str) -> date | None:
-    """``31-MAR-2024`` → fecha."""
-    parts = text.split("-")
-    try:
-        return date(int(parts[2]), _MONTHS.index(parts[1].upper()) + 1, int(parts[0]))
-    except (IndexError, ValueError):
-        return None
-
-
-def _number(text: str) -> float:
-    try:
-        value = float(text)
-    except ValueError:
-        return 0.0
-    return value if math.isfinite(value) else 0.0
-
-
-def read_trades(content: bytes, ciks: Mapping[int, str]) -> list[Trade]:
-    """Compras y ventas en bolsa de directivos y consejeros en un ZIP trimestral, una por formulario y sentido."""
-    out: list[Trade] = []
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        filings: dict[str, tuple[str, date]] = {}
-        for accession, filed_text, kind, cik in _table(archive, "SUBMISSION", _SUBMISSION):
-            symbol = ciks.get(int(cik)) if cik.isdigit() else None
-            if kind == "4" and symbol is not None and (filed := _sec_date(filed_text)) is not None:
-                filings[accession] = (symbol, filed)
-        owners: dict[str, tuple[str, bool]] = {}  # el primero del formulario que sea directivo o consejero
-        for accession, owner, relationship, title in _table(archive, "REPORTINGOWNER", _OWNER):
-            if accession in filings and accession not in owners and _INSIDER.search(relationship):
-                owners[accession] = (owner, _BOSS.search(title) is not None)
-        values: dict[tuple[str, str], float] = defaultdict(float)
-        traded: dict[tuple[str, str], date] = {}
-        rows = _table(archive, "NONDERIV_TRANS", _TRANSACTION)
-        for accession, security, day_text, code, swap, shares, price, side in rows:
-            if accession not in owners or (code, side) not in {("P", "A"), ("S", "D")}:
-                continue
-            day = _sec_date(day_text)
-            value = _number(shares) * _number(price)
-            if day is None or value <= 0 or swap.lower() in {"1", "true"} or _NOT_COMMON.search(security):
-                continue
-            key = (accession, code)
-            values[key] += value
-            traded[key] = max(day, traded.get(key, day))
-        for (accession, code), value in values.items():
-            symbol, filed = filings[accession]
-            owner, boss = owners[accession]
-            day = traded[(accession, code)]
-            if timedelta(0) <= filed - day <= timedelta(days=MAX_DELAY_DAYS):
-                out.append(Trade(symbol, filed, day, owner, boss, code, value))
-    return out
-
-
-def save_trades(path: Path, trades: Iterable[Trade]) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps([asdict(t) for t in trades], default=str), encoding="utf-8")
-    tmp.replace(path)
+def read_trades(symbols: Sequence[str], source: str = DATASET) -> pl.DataFrame:
+    """Compras y ventas en bolsa de directivos y consejeros de esas empresas, con las columnas de ``Trade``."""
+    rows = (
+        pl.scan_parquet(source)
+        .filter(
+            pl.col("form_type") == "4",  # las correcciones (4/A) repiten lo ya contado
+            pl.col("economic_type").is_in(["open_market_purchase", "open_market_sale"]),
+            pl.concat_str("transaction_code", "acquired_disposed").is_in(["PA", "SD"]),
+            pl.col("is_director") | pl.col("is_officer"),
+            pl.col("price") > 0,
+            pl.col("shares") > 0,
+            pl.col("price_quality") != "implausible",
+            ~pl.col("is_derivative"),
+            ~pl.col("security_title").fill_null("").str.contains(_NOT_COMMON),
+        )
+        .select(
+            "accession_number",
+            "issuer_cik",
+            "ticker",
+            pl.max_horizontal(
+                "filing_date", pl.col("knowledge_date").dt.convert_time_zone("America/New_York").dt.date()
+            ).alias("filed"),
+            pl.col("transaction_date").alias("traded"),
+            pl.col("insider_cik").alias("owner"),
+            pl.col("officer_title").fill_null("").str.contains(_BOSS).alias("boss"),
+            pl.col("transaction_code").alias("code"),
+            (pl.col("price") * pl.col("shares")).alias("value"),
+        )
+        .collect()
+    )
+    # La empresa se sigue por su número (CIK): así no se pierde lo de antes de cambiar de símbolo (FB → META) ni se
+    # mezcla con otra que lo usó años atrás.
+    recent = pl.col("filed") > pl.col("filed").max().dt.offset_by("-3y")
+    companies = (
+        rows.filter(recent)
+        .filter(pl.col("ticker").is_in(list(symbols)))
+        .select("issuer_cik", pl.col("ticker").alias("symbol"))
+        .unique("issuer_cik")
+    )
+    delay = (pl.col("filed") - pl.col("traded")).dt.total_days()
+    return (
+        rows.join(companies, on="issuer_cik")
+        .group_by("accession_number", "symbol", "filed", "owner", "code")
+        .agg(pl.col("traded").max(), pl.col("boss").any(), pl.col("value").sum())
+        .filter(delay.is_between(0, MAX_DELAY_DAYS))
+        .sort("filed", "symbol", "accession_number", "owner", "code")
+        .unique(["symbol", "traded", "code", "value"], keep="first", maintain_order=True)
+        .select("symbol", "filed", "traded", "owner", "boss", "code", "value")
+    )
 
 
 def load_trades(folder: Path) -> list[Trade]:
-    out: list[Trade] = []
-    for path in sorted(folder.glob("form4_*.json")):
-        for row in json.loads(path.read_text(encoding="utf-8")):
-            row["filed"], row["traded"] = date.fromisoformat(row["filed"]), date.fromisoformat(row["traded"])
-            out.append(Trade(**row))
-    return out
-
-
-def download(
-    folder: Path, symbols: Sequence[str], until: date, http_get: HttpGet = _http_get, pause: float = 0.3
-) -> list[str]:
-    """Baja lo que falte de la SEC a ``folder``. Devuelve los trimestres que aún no están publicados."""
-    folder.mkdir(parents=True, exist_ok=True)
-    ciks: dict[int, str] | None = None
-    missing: list[str] = []
-    for year, quarter in quarters(until):
-        path = folder / f"form4_{year}q{quarter}.json"
-        if path.exists():
-            continue
-        if ciks is None:
-            ciks = company_ciks(symbols, http_get)
-        content = fetch_quarter(year, quarter, http_get)
-        if content is None:
-            missing.append(f"{year}q{quarter}")
-            continue
-        trades = read_trades(content, ciks)
-        save_trades(path, trades)
-        print(f"{year}q{quarter}: {len(trades)} operaciones de directivos", flush=True)
-        time.sleep(pause)  # la SEC pide no pasar de 10 peticiones por segundo
-    return missing
+    path = folder / TRADES_FILE
+    return [Trade(*row) for row in pl.read_parquet(path).iter_rows()] if path.exists() else []
 
 
 def download_prices(store: BarStore, symbols: Sequence[str], end: datetime) -> list[str]:
     """Velas diarias de las acciones que falten. Devuelve las que no se pudieron bajar."""
     have = {i.symbol for i in store.instruments()}
-    items = tuple(UniverseItem(_stock(s), "yahoo", PRICES_FROM) for s in symbols if s not in have)
+    items = tuple(UniverseItem(Instrument(s, AssetClass.STOCK), "yahoo", PRICES_FROM) for s in symbols if s not in have)
     if not items:
         return []
     spec = UniverseSpec(PRICES_FROM, items, ())
     return download_universe(spec, store, load_data_config(), end=end, log=lambda _line: None)
-
-
-def _stock(symbol: str) -> Instrument:
-    return Instrument(symbol, AssetClass.STOCK, "USD")
 
 
 # ------------------------------------------------------------------------------------------------------ señales
@@ -420,6 +308,15 @@ class Market:
         return Result(len(held), gross / len(held) * 1e4, math.fsum(total.values()) / len(held) * 1e4, t)
 
 
+def summary(trades: Sequence[Trade]) -> str:
+    """Compras y ventas por año: para ver de un vistazo que no falta ningún tramo."""
+    count: dict[tuple[int, str], int] = defaultdict(int)
+    for t in trades:
+        count[(t.filed.year, t.code)] += 1
+    years = sorted({year for year, _ in count})
+    return "\n".join(f"{y}: {count[(y, 'P')]} compras y {count[(y, 'S')]} ventas de directivos" for y in years)
+
+
 def load_market(store: ParquetBackend) -> Market:
     bars: dict[str, dict[date, tuple[float, float]]] = {}
     for instrument in store.instruments():
@@ -473,7 +370,7 @@ def report(market: Market, chosen: Mapping[str, Sequence[Event]], cost_bp: float
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.estudio_directivos", description=__doc__.splitlines()[0])
     parser.add_argument("--datos", type=Path, required=True, help="carpeta de los datos bajados")
-    parser.add_argument("--bajar", action="store_true", help="baja lo que falte de la SEC y de Yahoo en vez de medir")
+    parser.add_argument("--bajar", action="store_true", help="baja lo que falte en vez de medir")
     parser.add_argument("--coste", type=float, default=55.0, help="pb de ida y vuelta por operación")
     parser.add_argument("--final", nargs="*", default=[], help="señal:plazo que abre el tramo precintado (una vez)")
     parser.add_argument("--salida", type=Path, default=None)
@@ -481,10 +378,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     backend = ParquetBackend(args.datos / "velas", cache_bars=0)
     symbols = [str(s) for s in load_config("scanner")["fallback"]["stocks"]]
     if args.bajar:
-        now = datetime.now(UTC)
-        missing = download(args.datos, symbols, now.date())
-        failures = download_prices(BarStore(backend), symbols, now)
-        print(f"Trimestres sin publicar: {', '.join(missing) or 'ninguno'}")
+        args.datos.mkdir(parents=True, exist_ok=True)
+        path = args.datos / TRADES_FILE
+        if not path.exists():
+            read_trades(symbols).write_parquet(path)
+        failures = download_prices(BarStore(backend), symbols, datetime.now(UTC))
+        print(summary(load_trades(args.datos)))
         print(f"Acciones sin velas: {len(failures)}" + "".join(f"\n- {f[:160]}" for f in failures))
         return 0
     trades = load_trades(args.datos)
