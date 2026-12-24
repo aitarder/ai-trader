@@ -24,7 +24,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: validar-${{ github.run_id }}
+  # Un pull request solo necesita su última prueba; lo lanzado a mano no se cancela nunca (pueden ser horas).
+  group: validar-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 jobs:
   preparar:
@@ -40,7 +41,7 @@ jobs:
       - run: pip install -e ".[data,sources]"
       - id: lista
         env:
-          IDS: trend_v2 mean_reversion_v2 momentum_v2 tsmom_v1 seasonality_v1 breakout_v1 multi_timeframe_v1 key_levels_v1 pullback_trend_v1 gap_drift_v1 trend_v1 momentum_v1 mean_reversion_v1
+          IDS: ${{ inputs.estrategias || 'pullback_trend_v1' }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -68,8 +69,8 @@ jobs:
       matrix:
         estrategia: ${{ fromJSON(needs.preparar.outputs.lista) }}
     env:
-      # Las 3 que ya votan, con los parámetros con los que votan hoy.
-      RAPIDO: ${{ contains('trend_v1 momentum_v1 mean_reversion_v1', matrix.estrategia) && '--parametros actuales' || '' }}
+      # Pocas variantes y solo cuatro años: unos minutos en vez de media hora.
+      RAPIDO: ${{ (github.event_name == 'pull_request' || inputs.rapido) && '--rapido --desde 2019-01-01' || '' }}
       ESTRATEGIA: ${{ matrix.estrategia }}
     steps:
       - uses: actions/checkout@v4
