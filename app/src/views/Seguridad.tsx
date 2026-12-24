@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { PIN_CHANGED_EVENT } from "../components/PinLock";
-import { Card, Empty, useToast } from "../components/ui";
+import { Card, Empty, useConfirm, useToast } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { ago, dateTime } from "../lib/format";
 import type { Integrity, PinStatus, SecurityEvent, TeamKey } from "../lib/typesSeguridad";
@@ -120,6 +120,7 @@ function PinCard({ status, refresh, onLock }: { status: PinStatus | null; refres
 function KeysCard() {
   const api = useApiClient();
   const toast = useToast();
+  const confirm = useConfirm();
   const keys = useResource<{ yo: string; llaves: TeamKey[] }>("/equipo/llaves", 30_000);
   const [fresh, setFresh] = useState<{ usuario: string; token: string } | null>(null);
   if (!keys.data) return null; // sin equipo o servidor antiguo
@@ -131,6 +132,10 @@ function KeysCard() {
       toast(e instanceof Error ? e.message : String(e));
     }
     keys.refresh();
+  };
+  const revoke = async (user: string) => {
+    const yes = await confirm({ title: `¿Revocar la llave de ${user}?`, text: "Dejará de entrar al instante.", yes: "Revocar", danger: true });
+    if (yes) await act(() => api(`/equipo/llaves/${encodeURIComponent(user)}`, { method: "DELETE" }), `Llave de ${user} revocada`);
   };
   return (
     <Card title="Llaves del equipo" subtitle="Cada miembro entra con su propia llave (token). Revocar una la anula al instante; el miembro y su historial se conservan">
@@ -155,7 +160,7 @@ function KeysCard() {
                 {!k.gestionable ? (
                   <span className="muted" style={{ fontSize: 12 }}>Se cambia en el .env</span>
                 ) : k.usuario === keys.data?.yo ? null : k.estado === "activa" ? (
-                  <button className="btn small ghost" onClick={() => window.confirm(`¿Revocar la llave de ${k.usuario}? Dejará de entrar al instante.`) && void act(() => api(`/equipo/llaves/${encodeURIComponent(k.usuario)}`, { method: "DELETE" }), `Llave de ${k.usuario} revocada`)}>Revocar</button>
+                  <button className="btn small ghost" onClick={() => void revoke(k.usuario)}>Revocar</button>
                 ) : (
                   <button className="btn small ghost" onClick={() => void act(async () => setFresh(await api<{ usuario: string; token: string }>(`/equipo/llaves/${encodeURIComponent(k.usuario)}/renovar`, { method: "POST" })), `Llave nueva para ${k.usuario}`)}>Dar llave nueva</button>
                 )}

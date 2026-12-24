@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { NotesPanel } from "../components/Nota";
 import { Avatar } from "../components/Presence";
-import { Card, Empty, ErrorState, Segmented, useToast } from "../components/ui";
+import { Card, Empty, ErrorState, Segmented, useConfirm, useToast } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
 import { useConnected, useTeamMe } from "../lib/equipo";
 import { ago, dateTime } from "../lib/format";
@@ -270,6 +270,7 @@ function Invites({ teamOn, onCreated }: { teamOn: boolean; onCreated: () => void
 /** S23b: quién tiene acceso. Quitar a alguien le corta el acceso al momento (no puedes quitarte a ti mismo). */
 function Members({ teamOn }: { teamOn: boolean }) {
   const api = useApiClient();
+  const confirm = useConfirm();
   const list = useResource<{ nombre_equipo: string | null; yo: string; miembros: Member[] }>(teamOn ? "/equipo/miembros" : null, 30_000);
   const [error, setError] = useState<string | null>(null);
 
@@ -281,7 +282,8 @@ function Members({ teamOn }: { teamOn: boolean }) {
     );
   }
   const remove = async (name: string) => {
-    if (!window.confirm(`¿Quitar el acceso a ${name}? Dejará de poder entrar con su token.`)) return;
+    const yes = await confirm({ title: `¿Quitar el acceso a ${name}?`, text: "Dejará de poder entrar con su token.", yes: "Quitar acceso", danger: true });
+    if (!yes) return;
     setError(null);
     try {
       await api(`/equipo/miembros/${encodeURIComponent(name)}`, { method: "DELETE" });

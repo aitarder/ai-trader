@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { BrandMark, Icon, type IconName } from "./components/Icon";
 import { KillSwitchControl, KillBanner } from "./components/KillSwitch";
 import { activeAlerts, newBlocked } from "./lib/alerts";
@@ -7,7 +8,7 @@ import { ago } from "./lib/format";
 import { useConnected, useHeartbeat, useTeamMe } from "./lib/equipo";
 import { Avatar } from "./components/Presence";
 import { notify } from "./lib/notify";
-import { useSettings, type Settings } from "./lib/settings";
+import { isLocalApi, useSettings, type Settings } from "./lib/settings";
 import type { Status } from "./lib/types";
 import type { Health } from "./lib/typesFuncional";
 import { Acceso } from "./views/Acceso";
@@ -22,7 +23,7 @@ import { Diario } from "./views/Diario";
 import { ConfigBot } from "./views/ConfigBot";
 import { Equipo } from "./views/Equipo";
 import { MobileNav } from "./components/MobileNav";
-import { TrayBridge } from "./components/TrayBridge";
+import { Card, ErrorState } from "./components/ui";
 import { Escaner } from "./views/Escaner";
 import { Estadisticas } from "./views/Estadisticas";
 import { Estrategias } from "./views/Estrategias";
@@ -97,9 +98,30 @@ export function App() {
   const motor = s?.motor ?? null;
   const online = status.data !== null && status.error === null;
   useNotifications(status.data, status.error !== null, settings.notifications);
-  // S7e: alertas configurables (solo si hay notificaciones; el Panel enseña las activas aunque no)
-  const health = useResource<Health>(settings.notifications ? "/salud" : null, 30_000);
+  // S7e: alertas configurables. La salud también dice si el motor está parado o es que la bolsa está cerrada.
+  const health = useResource<Health>("/salud", 30_000);
   useAlertNotifications(status.data, health.data, settings.alerts, settings.notifications);
+
+  const [asistente, setAsistente] = useState(false);
+  // Con el asistente abierto, el menú también tiene que llevar a donde dice.
+  const goTo = useCallback((s: Section) => {
+    setAsistente(false);
+    setSection(s);
+  }, []);
+  // Las demás pantallas y el icono de la bandeja (S41) piden ir a una sección con un evento de la ventana.
+  useEffect(() => {
+    const home = () => goTo("panel");
+    const go = (e: Event) => {
+      const target = SECTIONS.find((x) => x.id === (e as CustomEvent<unknown>).detail);
+      if (target) goTo(target.id);
+    };
+    window.addEventListener("ai-trader-estado", home);
+    window.addEventListener("ai-trader-ir", go);
+    return () => {
+      window.removeEventListener("ai-trader-estado", home);
+      window.removeEventListener("ai-trader-ir", go);
+    };
+  }, [goTo]);
 
   // Atajos: ⌘/Ctrl + 1…9 y 0 cambian de sección.
   useEffect(() => {
@@ -110,29 +132,28 @@ export function App() {
       const target = SECTIONS[i];
       if (target) {
         e.preventDefault();
-        setSection(target.id);
+        goTo(target.id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [goTo]);
 
   // S26: asistente de conexión (se abre solo la primera vez, si falta algo y no se ha omitido; y desde Ajustes)
-  const [asistente, setAsistente] = useState(false);
   const conexiones = useResource<EstadoConexiones>(settings.demo ? null : "/conexiones/estado");
   useEffect(() => {
     // Solo si falta lo imprescindible (dónde va el bot o IBKR). La clave de Claude es opcional: se pone en Ajustes
     // y no debe reabrir el asistente entero tras cada actualización.
     const faltaBase = conexiones.data?.faltan.some((f) => f !== "ia") ?? false;
     // Desde el móvil o el ordenador de un compañero no se abre solo: es la configuración del ordenador del bot.
-    const aquiMismo = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(settings.apiUrl);
-    if (aquiMismo && conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
+    if (isLocalApi(settings.apiUrl) && conexiones.data && faltaBase && localStorage.getItem(ASISTENTE_OMITIDO_KEY) === null) {
       setAsistente(true);
     }
   }, [conexiones.data, settings.apiUrl]);
 
   // S27: bloqueo con PIN (solo si el servidor tiene un PIN guardado; sin él, la app va como siempre)
-  const pin = useResource<PinStatus>("/seguridad/pin", 60_000);
+  const [pinKnown, setPinKnown] = useState(false); // ¿ha dicho ya el servidor si hay PIN?
+  const pin = useResource<PinStatus>("/seguridad/pin", pinKnown ? 60_000 : 5_000, PING_TIMEOUT_MS);
   const [locked, setLocked] = useState(false);
   const pinChecked = useRef(false);
   const pinOn = pin.data?.activo === true;
@@ -141,7 +162,14 @@ export function App() {
       pinChecked.current = true;
       if (pin.data.activo) setLocked(true); // al abrir la app
     }
-  }, [pin.data]);
+    // Un servidor antiguo, o que pide otro token, contesta con un error: tampoco hay PIN que esperar.
+    if (pin.data || (pin.error && pin.error.kind !== "sin_conexion")) setPinKnown(true);
+  }, [pin.data, pin.error]);
+  // El servidor acaba de contestar por otro lado: preguntar ya por el PIN, sin esperar a la siguiente vuelta.
+  const answered = status.data !== null;
+  useEffect(() => {
+    if (answered && !pinKnown) pin.refresh();
+  }, [answered, pinKnown]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const on = () => pin.refresh();
     window.addEventListener(PIN_CHANGED_EVENT, on);
@@ -162,9 +190,15 @@ export function App() {
     return <Acceso onDone={status.refresh} />;
   }
 
-  // S27: hasta saber si hay PIN no se enseña nada (evita ver la app un instante); un servidor sin PIN responde y sigue
-  if (pin.data === null && pin.error === null) return null;
+  // S27: hasta saber si hay PIN no se enseña nada (evita ver la app un instante); un servidor sin PIN responde y sigue.
+  // Solo al abrir: cambiar de servidor o de token desde dentro no puede quitar la pantalla en la que se está.
+  if (!pinKnown && (pin.error === null || answered)) return null;
   if (locked && pinOn) return <PinScreen status={pin.data} onUnlock={() => setLocked(false)} />;
+
+  const connection = (
+    <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null} hasMotor={motor !== null}
+      errorKind={status.error?.kind ?? null} engine={health.data?.motor.estado ?? null} />
+  );
 
   return (
     <div className="shell">
@@ -177,28 +211,23 @@ export function App() {
           {SECTIONS.map((x, i) => (
             <div key={x.id} style={{ display: "contents" }}>
               {i > 0 && SECTIONS[i - 1]!.group !== x.group ? <div className="nav-label">{x.group}</div> : null}
-              <NavItem item={x} active={section === x.id} onSelect={setSection}
+              <NavItem item={x} active={section === x.id} onSelect={goTo}
                 badge={x.id === "posiciones" && openPositions > 0 ? openPositions : undefined} />
             </div>
           ))}
         </nav>
         <div className="sidebar-foot">
-          <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
-            hasMotor={motor !== null} errorKind={status.error?.kind ?? null} />
+          {connection}
         </div>
       </aside>
 
       <MobileNav
         items={SECTIONS}
         current={section}
-        onSelect={(id) => setSection(id as Section)}
+        onSelect={(id) => goTo(id as Section)}
         openPositions={openPositions}
-        status={
-          <ConnectionStatus online={online} demo={settings.demo} asOf={motor?.as_of ?? null}
-            hasMotor={motor !== null} errorKind={status.error?.kind ?? null} />
-        }
+        status={connection}
       />
-      <TrayBridge goTo={(s) => setSection(s as Section)} />
       <main className="main">
         <header className="topbar">
           <div className="topbar-title" key={section}>
@@ -209,7 +238,7 @@ export function App() {
             {teamOn && teamMe.data ? (
               <button
                 className="btn small ghost team-faces"
-                onClick={() => setSection("equipo")}
+                onClick={() => goTo("equipo")}
                 title="Quién está conectado: abrir Equipo"
                 aria-label={`Conectado como ${teamMe.data.usuario}. Abrir Equipo`}
               >
@@ -236,7 +265,7 @@ export function App() {
               <strong>Modo demostración.</strong> Todos los datos son ficticios; nada llega al motor ni al broker.
             </span>
             <span className="spacer" />
-            <button className="btn small ghost" onClick={() => setSection("ajustes")}>Cambiar en Ajustes</button>
+            <button className="btn small ghost" onClick={() => goTo("ajustes")}>Cambiar en Ajustes</button>
           </div>
         ) : null}
         {motor?.kill_switch.active ? <KillBanner status={s!} onChanged={status.refresh} /> : null}
@@ -248,17 +277,21 @@ export function App() {
               {status.error.kind === "token" ? "El token no coincide." : "Se reintenta solo cada 5 segundos."}
             </span>
             <span className="spacer" />
-            <button className="btn small ghost" onClick={() => setSection("ajustes")}>Revisar conexión</button>
+            <button className="btn small ghost" onClick={() => goTo("ajustes")}>Revisar conexión</button>
           </div>
         ) : null}
 
         <div className="content">
           <div className="content-inner" key={asistente ? "asistente" : section}>
+            <ErrorBoundary>
             {asistente ? (
               <Asistente onClose={() => { setAsistente(false); conexiones.refresh(); status.refresh(); }} />
+            ) : !pinKnown && section !== "ajustes" && section !== "panel" && pin.error ? (
+              // Sin motor aún no se sabe si hay PIN: nada de lo guardado en este ordenador (el chat, por ejemplo).
+              <Card><ErrorState error={pin.error} onRetry={() => { pin.refresh(); status.refresh(); }} /></Card>
             ) : (
               <>
-            {section === "panel" && <Panel status={status} goTo={setSection} />}
+            {section === "panel" && <Panel status={status} goTo={goTo} />}
             {section === "posiciones" && <Posiciones status={status} />}
             {section === "riesgo" && <Riesgo />}
             {section === "paperreal" && <PaperReal />}
@@ -283,6 +316,7 @@ export function App() {
             {section === "equipo" && <Equipo />}
               </>
             )}
+            </ErrorBoundary>
           </div>
         </div>
       </main>
@@ -330,12 +364,15 @@ function ConnectionStatus({
   asOf,
   hasMotor,
   errorKind,
+  engine,
 }: {
   online: boolean;
   demo: boolean;
   asOf: string | null;
   hasMotor: boolean;
   errorKind: string | null;
+  /** Lo que dice la Salud, que conoce el horario de la bolsa y sus festivos; ``null`` si aún no se sabe. */
+  engine: Health["motor"]["estado"] | null;
 }) {
   const [, force] = useState(0);
   useEffect(() => {
@@ -354,10 +391,9 @@ function ConnectionStatus({
     title = "API conectada";
     sub = "El motor aún no ha dado ningún paso";
   } else if (online && asOf) {
-    // El motor solo da pasos con el mercado abierto: más de un día sin pasos merece mirarlo.
-    const stale = Date.now() - new Date(asOf).getTime() > 86_400_000;
-    dot = stale ? "warn" : "ok";
-    title = "Motor conectado";
+    // Solo da pasos con la bolsa abierta: en fin de semana o festivo, días sin ninguno es lo normal.
+    dot = engine === "parado" ? "warn" : "ok";
+    title = engine === "parado" ? "Motor parado" : "Motor conectado";
     sub = `Último paso ${ago(asOf)}`;
   } else if (!online && errorKind === null) {
     dot = "";
@@ -375,25 +411,34 @@ function ConnectionStatus({
   );
 }
 
+/** Un tropiezo suelto no es perder la conexión. */
+const LOST_AFTER_MS = 30_000;
+
 /** Avisos nativos: kill-switch, operaciones nuevas y pérdida de conexión (solo cambios, nunca al arrancar). */
 function useNotifications(status: Status | null, failing: boolean, enabled: boolean) {
-  const prev = useRef<{ kill: boolean; positions: string; failing: boolean; asOf: string } | null>(null);
+  const connected = status !== null; // al abrir la app, o al cambiar de servidor, aún no la ha tenido
   useEffect(() => {
+    if (!enabled || !connected || !failing) return;
+    const timer = window.setTimeout(
+      () => void notify("AI Trader · sin conexión", "La app ha perdido la conexión con el motor."),
+      LOST_AFTER_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [enabled, connected, failing]);
+
+  const prev = useRef<{ kill: boolean; positions: string; asOf: string } | null>(null);
+  useEffect(() => {
+    if (!status) prev.current = null; // nada con lo que comparar: lo que ya estaba así no es nuevo
     const motor = status?.motor;
+    if (!motor) return;
     const snap = {
-      kill: motor?.kill_switch.active ?? false,
-      positions: (motor?.positions ?? []).map((p) => `${p.symbol}:${p.quantity}`).sort().join("|"),
-      failing,
-      asOf: motor?.as_of ?? "",
+      kill: motor.kill_switch.active,
+      positions: motor.positions.map((p) => `${p.symbol}:${p.quantity}`).sort().join("|"),
+      asOf: motor.as_of,
     };
     const before = prev.current;
-    prev.current = failing && before ? { ...before, failing } : snap;
+    prev.current = snap;
     if (!enabled || !before) return;
-    if (failing && !before.failing) {
-      void notify("AI Trader · sin conexión", "La app ha perdido la conexión con el motor.");
-      return;
-    }
-    if (failing || !motor) return;
     if (snap.kill && !before.kill) {
       void notify("Kill-switch activado", motor.kill_switch.reason ?? "El motor ha parado las entradas.");
     } else if (!snap.kill && before.kill) {
@@ -402,7 +447,7 @@ function useNotifications(status: Status | null, failing: boolean, enabled: bool
     if (snap.asOf !== before.asOf && snap.positions !== before.positions && motor.last_step.fills > 0) {
       void notify("Operación ejecutada", `${motor.last_step.fills} ejecución(es) en el último paso. Detalle en el Diario.`);
     }
-  }, [status, failing, enabled]);
+  }, [status, enabled]);
 }
 
 /** Alertas configurables (S7e): una notificación al cumplirse la condición; vuelve a avisar cuando deja de cumplirse
@@ -414,8 +459,14 @@ function useAlertNotifications(
   enabled: boolean,
 ) {
   const fired = useRef<Set<string>>(new Set());
-  const seenBlocked = useRef<Set<string>>(new Set());
+  const seenBlocked = useRef<Set<string> | null>(null);
   useEffect(() => {
+    if (!health) seenBlocked.current = null;
+    else if (!seenBlocked.current) {
+      // La que ya estaba al abrir la app no es nueva: se avisaba otra vez en cada arranque.
+      const old = newBlocked({ ...cfg, blocked: { on: true } }, health, new Set());
+      seenBlocked.current = new Set(old ? [old.key] : []);
+    }
     if (!enabled || (!status && !health)) return;
     const active = activeAlerts(cfg, status, health);
     const keys = new Set(active.map((a) => a.key));
@@ -425,9 +476,9 @@ function useAlertNotifications(
       fired.current.add(a.key);
       void notify(`AI Trader · ${a.title}`, a.body);
     }
-    const blocked = newBlocked(cfg, health, seenBlocked.current);
+    const blocked = seenBlocked.current && newBlocked(cfg, health, seenBlocked.current);
     if (blocked) {
-      seenBlocked.current.add(blocked.key);
+      seenBlocked.current?.add(blocked.key);
       void notify(`AI Trader · ${blocked.title}`, blocked.body);
     }
   }, [status, health, cfg, enabled]);

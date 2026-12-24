@@ -29,6 +29,11 @@ function defaultApiUrl(): string {
 
 export const DEFAULT_API_URL = defaultApiUrl();
 
+/** ¿Es la API de este mismo ordenador? (si no, la app mira el bot de otro: el del equipo). */
+export function isLocalApi(url: string): boolean {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(url.trim());
+}
+
 const DEFAULTS: Settings = {
   apiUrl: DEFAULT_API_URL,
   token: "",
@@ -67,7 +72,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const update = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
-      localStorage.setItem(KEY, JSON.stringify(next));
+      try {
+        localStorage.setItem(KEY, JSON.stringify(next));
+      } catch {
+        /* sin sitio o sin permiso para guardar (Safari en privado): vale mientras la app siga abierta */
+      }
       return next;
     });
   }, []);

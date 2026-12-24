@@ -19,6 +19,8 @@ AbortSignal.timeout = (ms: number): AbortSignal => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.stubGlobal("ResizeObserver", NoResize);
   localStorage.clear();
   sessionStorage.clear();
 });

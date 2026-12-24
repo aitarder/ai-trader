@@ -1,7 +1,7 @@
 import { act, render, type RenderResult } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { vi } from "vitest";
-import { ToastProvider } from "../src/components/ui";
+import { ConfirmProvider, ToastProvider } from "../src/components/ui";
 import { demoRequest } from "../src/lib/demo";
 import { SettingsProvider, type Settings } from "../src/lib/settings";
 
@@ -97,18 +97,55 @@ export function saveSettings(patch: Partial<Settings>): void {
   localStorage.setItem("ai-trader.ajustes.v1", JSON.stringify({ apiUrl: "http://127.0.0.1:8765", ...patch }));
 }
 
-/** Pinta una pantalla con lo mismo que la rodea en la app (main.tsx). */
+/** Pinta una pantalla con lo mismo que la rodea en la app (Root.tsx). */
 export function renderWithApp(ui: ReactElement): RenderResult {
   return render(
     <SettingsProvider>
-      <ToastProvider>{ui}</ToastProvider>
+      <ToastProvider>
+        <ConfirmProvider>{ui}</ConfirmProvider>
+      </ToastProvider>
     </SettingsProvider>,
   );
 }
 
-/** Deja correr ``ms`` del reloj simulado (``vi.useFakeTimers()``) y las respuestas que lleguen entre medias. */
-export async function advance(ms: number): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+/** Avisos del sistema que manda la app, en orden: «título: texto». */
+export function fakeNotifications(): string[] {
+  const sent: string[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "granted";
+      constructor(title: string, init: { body: string }) {
+        sent.push(`${title}: ${init.body}`);
+      }
+    },
+  );
+  return sent;
+}
+
+/** Como dentro de la app de escritorio: devuelve las órdenes que recibe Rust («salir»…). */
+export function fakeDesktop(): string[] {
+  const commands: string[] = [];
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke: (cmd: string) => {
+      commands.push(cmd);
+      return Promise.resolve(null);
+    },
   });
+  return commands;
+}
+
+const STEP_MS = 250;
+
+/**
+ * Deja correr ``ms`` del reloj simulado (``vi.useFakeTimers()``) y las respuestas que lleguen entre medias. A trozos:
+ * dentro de un mismo ``act`` React no repinta, y un minuto de golpe sería un minuto con la pantalla congelada.
+ */
+export async function advance(ms: number): Promise<void> {
+  for (let left = ms; left >= 0; left -= STEP_MS) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(STEP_MS, left));
+    });
+    if (left === 0) break;
+  }
 }
