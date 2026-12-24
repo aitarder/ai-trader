@@ -4,6 +4,7 @@ import { ListoParaReal } from "./ListoParaReal";
 import { useEffect, useState } from "react";
 import { version } from "../../package.json";
 import { Icon } from "../components/Icon";
+import { NumberInput } from "../components/NumberInput";
 import { Card, Segmented, Switch, useToast } from "../components/ui";
 import { ApiError, PING_TIMEOUT_MS, apiRequest, useApiClient, useResource, type Resource } from "../lib/api";
 import { money } from "../lib/format";
@@ -133,16 +134,10 @@ function Capital({ status }: { status: Resource<Status> }) {
   const api = useApiClient();
   const toast = useToast();
   const current = status.data?.motor?.allocated_capital ?? null;
-  const [value, setValue] = useState("");
+  const [edit, setEdit] = useState<number | null>(null); // lo escrito, si vale; si no, sigue el del motor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (current !== null && value === "") setValue(String(current));
-  }, [current, value]);
-
-  const n = Number(value);
-  const valid = value.trim() !== "" && Number.isFinite(n) && n > 0;
+  const changed = edit !== null && edit !== current;
 
   return (
     <Card title="Capital asignado" subtitle="Todos los tamaños se calculan sobre esta cifra, nunca sobre el saldo total de la cuenta">
@@ -150,12 +145,12 @@ function Capital({ status }: { status: Resource<Status> }) {
         className="form-row"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!valid) return;
+          if (!changed) return;
           setBusy(true);
           setError(null);
           try {
-            await api("/capital", { method: "PUT", body: { valor: n } });
-            toast(`Capital de ${money(n, "USD", 0)} enviado: el motor lo aplica en segundos`);
+            await api("/capital", { method: "PUT", body: { valor: edit } });
+            toast(`Capital de ${money(edit, "USD", 0)} enviado: el motor lo aplica en segundos`);
             status.refresh();
           } catch (err) {
             setError(err instanceof ApiError ? err.message : String(err));
@@ -166,11 +161,13 @@ function Capital({ status }: { status: Resource<Status> }) {
       >
         <div className="field" style={{ width: 220 }}>
           <label htmlFor="capital">USD</label>
-          <input id="capital" className="input" type="number" min={1} step="any" value={value} onChange={(e) => setValue(e.target.value)} disabled={current === null} />
+          <NumberInput id="capital" className="input" thousands min={1} value={edit ?? current} onChange={setEdit} disabled={current === null} />
         </div>
-        <button type="submit" className="btn primary" disabled={!valid || busy || n === current}>Aplicar</button>
+        <button type="submit" className="btn primary" disabled={!changed || busy}>Aplicar</button>
         <span className="muted" style={{ fontSize: 12.5, alignSelf: "center" }}>
-          {current === null ? "Disponible cuando el motor esté conectado." : `Ahora: ${money(current, "USD", 0)}`}
+          {current === null
+            ? "Disponible cuando el motor esté conectado."
+            : `Ahora: ${money(current, "USD", 0)}${changed ? ` · Pasará a: ${money(edit, "USD", 0)}` : ""}`}
         </span>
       </form>
       {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5, marginTop: 8 }}>{error}</div> : null}

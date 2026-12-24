@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { NoteButton } from "../components/Nota";
+import { NumberInput } from "../components/NumberInput";
 import { useNoteCounts } from "../lib/equipo";
 import { Card, Empty, ErrorState } from "../components/ui";
 import { ApiError, useApiClient, useResource } from "../lib/api";
@@ -198,7 +199,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
   const [desde, setDesde] = useState("2018-01-01");
   const [hasta, setHasta] = useState("");
   const [simbolos, setSimbolos] = useState("");
-  const [capital, setCapital] = useState("");
+  const [capital, setCapital] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -209,7 +210,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
       desde,
       hasta: hasta || null,
       simbolos: simbolos.trim() ? simbolos.split(/[\s,;]+/).filter(Boolean).map((s) => s.toUpperCase()) : null,
-      capital: capital ? Number(capital) : null,
+      capital,
     };
     try {
       const job = await api<BacktestJob>("/backtests", { method: "POST", body });
@@ -247,7 +248,7 @@ function NewBacktest({ disabled, onStarted }: { disabled: boolean; onStarted: (i
         </div>
         <div className="field">
           <label htmlFor="bt-capital">Capital (USD)</label>
-          <input id="bt-capital" type="number" min={1} step="any" className="input" value={capital} onChange={(e) => setCapital(e.target.value)} placeholder="El de la configuración" />
+          <NumberInput id="bt-capital" thousands min={1} className="input" value={capital} onChange={setCapital} placeholder="El de la configuración" />
         </div>
         {error ? <div style={{ color: "var(--bad-ink)", fontSize: 12.5 }}>{error}</div> : null}
         <button type="submit" className="btn primary" disabled={busy || disabled || !desde}>

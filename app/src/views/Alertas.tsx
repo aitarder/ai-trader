@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { NumberInput } from "../components/NumberInput";
 import { Card, Switch } from "../components/ui";
 import { DEFAULT_ALERTS, type AlertSettings } from "../lib/alerts";
 import { useSettings } from "../lib/settings";
@@ -34,19 +35,15 @@ function Row({
 function NumberBox({ value, onChange, unit, min, max, step = 1, label }: { value: number; onChange: (v: number) => void; unit: string; min: number; max: number; step?: number; label: string }) {
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <input
+      <NumberInput
         className="input"
-        type="number"
         aria-label={label}
         style={{ width: 80, height: 30 }}
         min={min}
         max={max}
         step={step}
         value={value}
-        onChange={(e) => {
-          const n = Number(e.target.value);
-          if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n)));
-        }}
+        onChange={(n) => n !== null && onChange(n)}
       />
       <span className="muted">{unit}</span>
     </span>
