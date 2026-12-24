@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import io
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +99,59 @@ def test_tamano_minimo(tmp_path: Path) -> None:
     st = ins.estado()
     assert st["fase"] == "error" and "no es el instalador" in st["error"]
     assert not list((tmp_path / "d").glob("a.exe*"))
+
+
+def test_una_descarga_cortada_no_se_abre(tmp_path: Path) -> None:
+    """Si el servidor cierra a mitad, Python no da error: se lanzaba un instalador roto."""
+    launched: list[Any] = []
+    res = FakeRes(b"x" * 100)
+    res.headers["Content-Length"] = "250"
+    ins = installer(tmp_path, res, [False], launched)
+    ins.start()
+    ins.wait()
+    assert ins.estado()["fase"] == "error" and "cortado" in ins.estado()["error"]
+    assert launched == [] and not list((tmp_path / "d").glob("a.exe*"))
+
+
+def test_un_fallo_de_http_se_ve_y_no_deja_la_descarga_colgada(tmp_path: Path) -> None:
+    class Cut(FakeRes):
+        def read(self, n: int) -> bytes:
+            raise http.client.IncompleteRead(b"x")
+
+    ins = installer(tmp_path, Cut(b"x" * 100), [False], [])
+    ins.start()
+    ins.wait()
+    assert ins.estado()["fase"] == "error" and not list((tmp_path / "d").glob("a.exe*"))
+
+
+def test_dos_pulsaciones_son_una_sola_descarga(tmp_path: Path) -> None:
+    opened: list[str] = []
+    gate, both = threading.Event(), threading.Barrier(2)
+
+    def opener(url: str, _hosts: frozenset[str]) -> FakeRes:
+        opened.append(url)
+        gate.wait(5)
+        return FakeRes(b"x" * 100)
+
+    def detect() -> bool:
+        time.sleep(0.02)  # comprobar si ya está instalado lleva un rato: ahí entraba la segunda
+        return bool(launched)
+
+    launched: list[Any] = []
+    ins = Installer(spec(), folder=tmp_path / "d", detect=detect, opener=opener, launch=launched.append, poll=0.01)
+
+    def press() -> None:
+        both.wait(5)
+        ins.start()
+
+    clicks = [threading.Thread(target=press) for _ in range(2)]
+    for t in clicks:
+        t.start()
+    for t in clicks:
+        t.join()
+    gate.set()
+    ins.wait()
+    assert len(opened) == 1 and ins.estado()["fase"] == "listo"
 
 
 def test_redireccion_a_otro_dominio(tmp_path: Path) -> None:

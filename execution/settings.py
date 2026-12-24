@@ -20,19 +20,47 @@ REAL_MONEY_PORTS: frozenset[int] = frozenset({7496, 4001})  # TWS y Gateway en r
 PAPER_ACCOUNT_PREFIXES: frozenset[str] = frozenset({"DU", "DF"})  # cuentas paper de IBKR
 
 
+def dotenv_text(path: Path) -> str:
+    """Texto de un ``.env``. El Bloc de notas puede dejarlo con una marca invisible al principio o en la codificación
+    antigua de Windows, y PowerShell en UTF-16: leído solo como UTF-8 se perdía la primera clave, o no se podía guardar
+    otra desde la app."""
+    data = path.read_bytes()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def _dotenv_value(raw: str) -> str:
+    """Valor de una línea: lo que va entre comillas, tal cual; si no, sin el comentario del final."""
+    value = raw.strip()
+    if value[:1] in ('"', "'") and (end := value.find(value[0], 1)) > 0:
+        return value[1:end]
+    return value.split(" #", 1)[0].split("\t#", 1)[0].strip().strip('"').strip("'")
+
+
+def dotenv_line(name: str, value: str) -> str:
+    """``NOMBRE=valor`` que :func:`read_dotenv` devuelve idéntico (entre comillas si hace falta). ``ValueError`` si no
+    hay manera."""
+    for text in (value, f'"{value}"', f"'{value}'"):
+        if _dotenv_value(text) == value:
+            return f"{name}={text}"
+    raise ValueError(f"{name}: el valor no se puede guardar en un .env")
+
+
 def read_dotenv(path: Path) -> dict[str, str]:
     """Lee ``KEY=valor`` de un ``.env`` (ignora líneas vacías, comentarios y comentarios al final de línea)."""
     values: dict[str, str] = {}
     if not path.exists():
         return values
-    # -sig: el Bloc de notas y PowerShell pueden dejar una marca invisible al principio, y se perdía la primera clave.
-    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+    for raw in dotenv_text(path).splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        value = value.split(" #", 1)[0].split("\t#", 1)[0].strip().strip('"').strip("'")
-        values[key.strip()] = value
+        values[key.strip()] = _dotenv_value(value)
     return values
 
 

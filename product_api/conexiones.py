@@ -14,6 +14,7 @@ Todo es NUEVO y aditivo: el ``.env`` y Ajustes de siempre siguen funcionando igu
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import socket
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from core.files import read_text, write_text
-from execution.settings import PAPER_ACCOUNT_PREFIXES, REAL_MONEY_PORTS, read_dotenv
+from execution.settings import PAPER_ACCOUNT_PREFIXES, REAL_MONEY_PORTS, dotenv_line, dotenv_text, read_dotenv
 
 KEYRING_SERVICE = "AI Trader"
 SECRET_NAMES: tuple[str, ...] = (
@@ -144,6 +145,8 @@ class ConexionesService:
         data.update(ibkr_host=host, ibkr_puerto=port, ibkr_cuenta=account, ollama_url=url.rstrip("/"))
         write_text(self.path, json.dumps(data, ensure_ascii=False, indent=2))
         self._apply_ibkr_env(data)
+        if not account and patch.get("ibkr_cuenta") is not None:  # la ha borrado: que el motor no siga con la de antes
+            self.env.pop("IBKR_ACCOUNT", None)
         return data
 
     def _apply_ibkr_env(self, data: Mapping[str, Any]) -> None:
@@ -197,14 +200,15 @@ class ConexionesService:
         }
 
     def _write_env(self, name: str, value: str) -> None:
-        lines = self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.exists() else []
-        new = f"{name}={value}"
-        for i, line in enumerate(lines):
-            if line.split("=", 1)[0].strip() == name and not line.lstrip().startswith("#"):
-                lines[i] = new
-                break
-        else:
-            lines.append(new)
+        try:
+            new = dotenv_line(name, value)
+        except ValueError as exc:
+            raise ConexionError("El valor no es válido.") from exc
+        old = dotenv_text(self.env_path).splitlines() if self.env_path.exists() else []
+        own = [i for i, line in enumerate(old) if line.split("=", 1)[0].strip() == name]
+        # Si está repetida vale la última: se quitan todas y queda una, en el sitio de la primera.
+        lines = [line for i, line in enumerate(old) if i not in own]
+        lines.insert(own[0] if own else len(lines), new)
         write_text(self.env_path, "\n".join(lines) + "\n")
         with contextlib.suppress(OSError):
             os.chmod(self.env_path, 0o600)
@@ -272,7 +276,7 @@ class ConexionesService:
             raise ConexionError(f"No sé probar «{que}». Opciones: {', '.join(PROBES)}.")
         try:
             ok, msg = getattr(self, f"_probe_{que}")()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             ok, msg = False, f"No se pudo conectar: {exc}"
         return {"ok": ok, "mensaje": msg}
 
@@ -323,7 +327,7 @@ class ConexionesService:
             return False, f"Ollama respondió con error {status}."
         try:
             n = len(json.loads(text).get("models", []))
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             n = 0
         if n == 0:
             return True, "Ollama responde, pero no tiene ningún modelo descargado (ollama pull llama3.1)."
