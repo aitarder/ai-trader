@@ -36,7 +36,8 @@ def home(tmp_path: Path) -> Path:
 
 
 def make(home: Path, **kw: Any) -> ConfigBotService:
-    return ConfigBotService(home, **({"now": lambda: T0} | kw))
+    kw.setdefault("now", lambda: T0)
+    return ConfigBotService(home, **kw)
 
 
 def test_lista_blanca_sin_secretos() -> None:

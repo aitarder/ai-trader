@@ -75,7 +75,8 @@ def test_riesgo_dice_lo_que_de_verdad_pasa_al_llegar_a_cada_limite() -> None:
 
     def limit(name: str, **changes: Any) -> dict[str, Any]:
         view = pantallas.risk_view(status(), replace(LIMITS, **changes), [])
-        return next(x for x in view["limites"] if x["nombre"] == name)
+        found: dict[str, Any] = next(x for x in view["limites"] if x["nombre"] == name)
+        return found
 
     assert "NO se para solo" in limit("Caída máxima total", kill_switch_auto=False)["explicacion"]
     assert "salta el kill-switch" in limit("Caída máxima total", kill_switch_auto=True)["explicacion"]
