@@ -24,6 +24,7 @@ include = ["tools*", "core*", "engine*", "data*", "risk*", "strategies*", "portf
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 300  # si un test se cuelga, a los 5 minutos dice dónde
 
 [tool.ruff]
 line-length = 120

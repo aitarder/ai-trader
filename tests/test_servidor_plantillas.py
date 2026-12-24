@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,9 @@ from execution.settings import REAL_MONEY_PORTS, IbkrSettings, read_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVIDOR = ROOT / "servidor"
+# En Windows también suele haber un «sh» (el de Git), pero no entiende el PATH de estos tests: en vez del «sleep» falso
+# usaba el de verdad, con «infinity», y el test no acababa nunca.
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="estos scripts corren en el servidor, que es Linux")
 
 
 def _compose() -> dict[str, Any]:
@@ -91,6 +95,7 @@ def _run_entrypoint(tmp_path: Path, env: dict[str, str]) -> subprocess.Completed
     )
 
 
+@linux_only
 def test_arranque_monta_las_opciones(tmp_path: Path) -> None:
     result = _run_entrypoint(tmp_path, {"IBKR_ACCOUNT": "DUR933797", "IB_IGNORAR": "NVDA", "BOT_OPCIONES": "--x 1"})
     assert result.returncode == 0, result.stderr
@@ -98,6 +103,7 @@ def test_arranque_monta_las_opciones(tmp_path: Path) -> None:
     assert "--adoptar-posiciones" not in result.stdout
 
 
+@linux_only
 def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     script = (SERVIDOR / "arrancar_motor.sh").read_text(encoding="utf-8")
     assert "exec sleep infinity" in script  # no se relanza en bucle: espera a una persona
@@ -110,6 +116,7 @@ def test_arranque_rechaza_cuenta_real(tmp_path: Path) -> None:
     assert "ARGS:" not in result.stdout
 
 
+@linux_only
 def test_reiniciar_aplica_lo_cambiado_en_el_env(tmp_path: Path) -> None:
     """``bot reiniciar`` es lo que piden la guía y los avisos tras cambiar servidor/.env (IB_IGNORAR, la cuenta...).
 

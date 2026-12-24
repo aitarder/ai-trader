@@ -6,26 +6,26 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev,data,api]"
-      - run: python -m ruff check .
-      - run: python -m mypy
-      - run: python -m pytest -q
-  windows: # donde corre el bot (la Surface): archivos, candados y procesos no se portan como en Linux
-    runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev,data,api]" pytest-xdist
-      # Repartidos test a test y en el disco rápido (D:); si uno se cuelga, a los 5 minutos dice dónde.
-      - run: python -m pytest -q -n 4 --dist worksteal --basetemp "$env:RUNNER_TEMP\pytest" --durations=10 -o faulthandler_timeout=300
+      - run: python -m ruff check .
+      - run: python -m mypy
+      - run: python -m pytest -q -n 4 --dist worksteal
+  windows: # donde corre el bot (la Surface): archivos, candados y procesos no se portan como en Linux
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,data,api]" pytest-xdist
+      - run: python -m pytest -q -n 4 --dist worksteal --basetemp "$env:RUNNER_TEMP\pytest" --durations=10 # en D:, el rápido
   app:
     runs-on: ubuntu-latest
     defaults:
