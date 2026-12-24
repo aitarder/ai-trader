@@ -234,6 +234,7 @@ def test_utf8_output_no_se_cae_con_una_flecha_en_windows(monkeypatch: pytest.Mon
     [
         "engine.backtest",
         "engine.daily_report",
+        "engine.ml_train",
         "engine.narrator",
         "engine.weekly_report",
         "engine_ai.lab",

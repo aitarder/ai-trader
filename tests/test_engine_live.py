@@ -223,6 +223,30 @@ def test_fallo_de_datos_se_apunta_y_no_para(tmp_path: Path) -> None:
     assert len(notes) == 1 and "no se pudo actualizar SPY" in notes[0]
 
 
+@pytest.mark.parametrize("spec", ["ibkr:1h", "yahoo:1h"])
+def test_a_source_that_cannot_be_opened_does_not_leave_the_others_without_candles(spec: str) -> None:
+    """Con IBKR cerrado el fallo llega al crear la fuente, antes de descargar nada."""
+    qqq, source = Instrument("QQQ", AssetClass.ETF), FakeSource()
+
+    def build(wanted: str, cfg: DataConfig) -> FakeSource:
+        if wanted == spec:
+            raise ConnectionError("no contesta")
+        return source
+
+    store = BarStore(MemoryBackend())
+    notes = refresh_bars(
+        [LiveAsset(SPY, spec), LiveAsset(qqq, "falsa")],
+        store,
+        load_data_config(),
+        day(5),
+        refresh_days=10,
+        history_start=START,
+        source_factory=build,
+    )
+    assert notes == ["datos: no se pudo actualizar SPY: ConnectionError: no contesta"]
+    assert store.instruments() == [qqq] and store.last_timestamp(qqq) is not None
+
+
 def test_paso_completo_en_paper_actualiza_datos_decide_y_envia_a_ibkr(tmp_path: Path) -> None:
     source = FakeSource()
     s, client, journal, store = session(tmp_path, source)

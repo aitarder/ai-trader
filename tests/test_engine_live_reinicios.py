@@ -16,7 +16,7 @@ import pytest
 import engine.live as live
 from data.config import load_data_config
 from data.store import BarStore
-from engine.live import LockedError, process_lock, process_started
+from engine.live import LockedError, pid_alive, process_lock, process_started
 from engine.runner import EngineConfig
 from execution.settings import IbkrSettings
 from tests.helpers_execution import FakeIbkrClient, make_settings
@@ -88,6 +88,49 @@ def test_a_lock_whose_number_now_belongs_to_another_program_is_recovered(tmp_pat
         other.kill()
         other.wait()
     assert process_started(999_999_999) is None or sys.platform == "win32"
+
+
+def test_an_orphan_lock_taken_first_by_another_engine_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dos motores arrancan a la vez y los dos ven el candado de uno muerto: el que llega tarde no se lo quita."""
+    lock = tmp_path / "live.lock"
+    lock.write_text("pid 999999999 desde 2026-12-23T20:00:00+00:00", encoding="utf-8")
+    winner = f"pid {os.getppid()} desde 2026-12-24T15:00:00+00:00"
+    monkeypatch.setattr(live, "remove_file", lambda path: path.write_text(winner, encoding="utf-8"))
+    with pytest.raises(LockedError, match="recién arrancado"), process_lock(lock, NOW):
+        pass
+    assert lock.read_text(encoding="utf-8") == winner
+
+
+def test_a_lock_released_while_looking_at_it_waits_for_the_next_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = tmp_path / "live.lock"
+    lock.write_text(f"pid {os.getppid()} desde 2026-12-24T15:00:00+00:00", encoding="utf-8")
+    real = os.open
+
+    def released(path: Path, flags: int) -> int:
+        try:
+            return real(path, flags)
+        except FileExistsError:
+            lock.unlink()
+            raise
+
+    monkeypatch.setattr(os, "open", released)
+    with pytest.raises(LockedError, match="sin datos"), process_lock(lock, NOW):
+        pass
+    with process_lock(lock, NOW):
+        assert lock.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="en Windows se pregunta de otra forma")
+def test_an_engine_of_another_user_counts_as_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    def denied(pid: int, signal: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "kill", denied)
+    assert pid_alive(4_321) and not pid_alive(0)
 
 
 def test_a_lock_that_cannot_be_deleted_does_not_spoil_the_step(

@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from core.files import utf8_output
 from engine.journal import read_journal
 from engine.runner import EngineConfig
 from portfolio.ml_weights import MLConfig, ModelStore, TradeSample, retrain, shadow_samples
@@ -37,6 +38,7 @@ def _shadows(decisions: Sequence[Any], fills: Sequence[Any], cfg: MLConfig, now:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m engine.ml_train", description=__doc__.splitlines()[0])
     parser.add_argument("--diario", type=Path, default=None, help="diario JSONL (por defecto, el de config/engine)")
     parser.add_argument("--forzar", action="store_true", help="reentrenar aunque no haya pasado el ciclo")
