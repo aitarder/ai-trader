@@ -45,6 +45,28 @@ def test_lo_que_escribe_un_modulo_llega_linea_a_linea(tmp_path: Path) -> None:
     assert seen == ["Validando trend_v1...\n"] and running
 
 
+def like_packaged_windows(code: str, folder: Path) -> subprocess.CompletedProcess[bytes]:
+    """Lanza ``code`` con la salida en cp1252, como el servidor empaquetado en Windows (no atiende a PYTHONUTF8)."""
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": os.pathsep.join([str(folder), str(REPO_DIR)])}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env, timeout=60, check=False)
+
+
+def test_un_backtest_lanzado_desde_la_app_en_windows_no_acaba_en_error(tmp_path: Path) -> None:
+    """Su resumen lleva «→»: el programa terminaba el cálculo, se caía al imprimirlo y la app decía «error»."""
+    (tmp_path / "resumen.py").write_text("print('Backtest 2024 → 2025: caída máxima 3 %')\n", encoding="utf-8")
+    code = "from product_api.sidecar import run_module; raise SystemExit(run_module(['-m', 'resumen']))"
+    done = like_packaged_windows(code, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("utf-8").strip() == "Backtest 2024 → 2025: caída máxima 3 %"
+
+
+def test_el_servidor_arranca_con_un_usuario_de_windows_con_cualquier_letra(tmp_path: Path) -> None:
+    code = "from product_api.sidecar import _ensure_streams; _ensure_streams(); print('C:/Users/Łukasz/AI Trader')"
+    done = like_packaged_windows(code, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode("utf-8").strip() == "C:/Users/Łukasz/AI Trader"
+
+
 def test_carpeta_de_usuario_por_sistema() -> None:
     win = sidecar.user_data_dir({"APPDATA": r"C:\Users\ana\AppData\Roaming"}, "win32")
     assert str(win).endswith("AI Trader") and "Roaming" in str(win)

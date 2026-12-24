@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
+import io
 import json
 import os
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -213,3 +216,43 @@ def test_append_retries_if_the_file_is_busy(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(Path, "open", busy)
     append_lines(path, ["parar todo"], sleep=waits.append)
     assert path.read_bytes() == b"parar todo\n" and waits == [0.2]
+
+
+def test_utf8_output_no_se_cae_con_una_flecha_en_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hacia un archivo o hacia la app, Windows escribe en cp1252: «→» daba error y las tildes llegaban rotas."""
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    with pytest.raises(UnicodeEncodeError):
+        print("2024-01-01 → 2025-01-01")
+    files.utf8_output()
+    print("2024-01-01 → 2025-01-01, caída máxima ≥ 3 %")
+    assert raw.getvalue().decode("utf-8").splitlines() == ["2024-01-01 → 2025-01-01, caída máxima ≥ 3 %"]
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "engine.backtest",
+        "engine.daily_report",
+        "engine.narrator",
+        "engine.weekly_report",
+        "engine_ai.lab",
+        "tools.estudio_costes",
+        "tools.estudio_noticias",
+        "tools.estudio_regimen",
+        "tools.estudio_salidas",
+        "tools.listo_para_real",
+        "tools.validar_todo",
+    ],
+)
+def test_los_programas_que_imprimen_informes_lo_piden_al_empezar(module: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Asked(Exception):  # noqa: N818
+        pass
+
+    def ask() -> None:
+        raise Asked
+
+    program = importlib.import_module(module)
+    monkeypatch.setattr(program, "utf8_output", ask)
+    with pytest.raises(Asked):
+        program.main(["--help"])

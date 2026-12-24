@@ -52,6 +52,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import AssetClass, Instrument
+from core.files import utf8_output
 from core.interfaces import BarReader, CostEstimator
 from core.paths import project_root
 from data.config import DataConfig, load_data_config
@@ -938,6 +939,7 @@ _SAFE_ID = re.compile(r"^[a-z0-9_]+$")
 
 def main(argv: Sequence[str] | None = None, *, backend: StorageBackend | None = None) -> int:
     """Punto de entrada. ``backend`` permite a los tests usar un almacén en memoria (sin pyarrow)."""
+    utf8_output()
     parser = argparse.ArgumentParser(
         prog="python -m tools.validar_todo", description="Descarga datos gratis y valida todas las estrategias"
     )

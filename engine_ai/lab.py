@@ -25,7 +25,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import DecisionRecord, Fill
-from core.files import append_lines
+from core.files import append_lines, utf8_output
 from engine_ai.client import (
     BudgetedClient,
     ClaudeClient,
@@ -211,6 +211,7 @@ def explain(client: ClaudeClient, config: LabConfig, record: DecisionRecord) -> 
 
 
 def main(argv: Sequence[str] | None = None, *, client: ClaudeClient | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m engine_ai.lab", description="Laboratorio con Claude (S21)")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--revisar", action="store_true", help="revisar el diario y proponer variantes")

@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import io
+import sys
+
+import pytest
+
+from tools.equipo import canal
 from tools.equipo.canal import MSG_MARK, _clean
 
 
@@ -12,3 +18,11 @@ def test_clean_removes_marker_and_footer() -> None:
 
 def test_clean_without_footer() -> None:
     assert _clean("<!-- m -->\nTexto") == "Texto"
+
+
+def test_un_emoji_no_tumba_el_canal_en_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", write_through=True))
+    monkeypatch.setattr(canal, "status_line", lambda: "🟢 Carlos → conectado")
+    assert canal.main(["estado"]) == 0
+    assert raw.getvalue().decode("utf-8").strip() == "🟢 Carlos → conectado"

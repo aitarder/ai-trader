@@ -34,6 +34,7 @@ from typing import Any
 
 from core.config import load_config
 from core.contracts import AssetClass, Fill, Instrument
+from core.files import utf8_output
 from core.interfaces import BarReader
 from data.config import load_data_config
 from data.sessions import SessionCalendar
@@ -217,6 +218,7 @@ def run_frame(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(prog="python -m tools.estudio_costes", description=__doc__.splitlines()[0])
     parser.add_argument("--store", type=Path, default=None, help="almacén de 1 h (con marco_30m y marco_15m dentro)")
     parser.add_argument("--desde", required=True, type=_parse_day)

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import load_config
-from core.files import append_lines, write_text
+from core.files import append_lines, utf8_output, write_text
 
 NOTICES_NAME = "avisos.jsonl"
 CURSOR_NAME = "avisos_estado.json"
@@ -195,6 +195,7 @@ def daily_summary(entries: Sequence[Mapping[str, Any]], day: date) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Avisos en lenguaje llano y resumen diario del bot")
     parser.add_argument("--diario", type=Path, default=None, help="journal.jsonl (por defecto, el de config/engine)")
     parser.add_argument("--resumen", help="día (AAAA-MM-DD, UTC) del que hacer el resumen; por defecto, hoy")

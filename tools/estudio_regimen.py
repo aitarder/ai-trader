@@ -34,6 +34,7 @@ from pathlib import Path
 from statistics import fmean
 
 from core.contracts import AssetClass, Bar, Direction, Instrument, Signal
+from core.files import utf8_output
 from core.interfaces import BarReader, CostEstimator
 from data.store import BarStore, ParquetBackend, PointInTimeReader
 from engine.backtest import PreloadedReader
@@ -261,6 +262,7 @@ def build_strategies(reader: BarReader, universe: Sequence[Instrument], wanted: 
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Qué estrategias funcionan en cada tipo de mercado (C30 + S36).")
     parser.add_argument("--store", type=Path, required=True, help="almacén Parquet con velas DIARIAS, SPY y ^VIX")
     parser.add_argument("--entreno-hasta", required=True, help="AAAA-MM-DD: fin del periodo de entrenamiento")

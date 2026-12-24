@@ -38,7 +38,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.config import load_config
-from core.files import write_text
+from core.files import utf8_output, write_text
 from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
 from engine.market_calendar import UsMarketCalendar
 from engine.narrator import explain, read_entries, short_why
@@ -467,6 +467,7 @@ class DailyReportRunner:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Informe diario del bot (resultado, operaciones y filtros)")
     parser.add_argument("--diario", type=Path, default=None, help="journal.jsonl (por defecto, el de config/engine)")
     parser.add_argument("--dia", help="día de bolsa (AAAA-MM-DD, Nueva York); por defecto, el último cerrado")

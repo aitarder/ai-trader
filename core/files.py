@@ -11,13 +11,16 @@
 - :func:`read_lines`: líneas de un JSON Lines cortando solo por el salto de línea. ``str.splitlines`` corta también por
   U+2028, U+2029 o U+0085, que ``json.dumps(..., ensure_ascii=False)`` deja tal cual dentro de un texto (un titular, un
   mensaje de error): partía la línea en dos y dejaba el archivo ilegible.
+- :func:`utf8_output`: que lo que imprime un programa salga en UTF-8 aunque Windows proponga otra codificación.
 """
 
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -116,3 +119,16 @@ def read_lines(path: Path) -> list[str]:
     if lines and not lines[-1]:
         lines.pop()
     return lines
+
+
+def utf8_output() -> None:
+    """La salida del programa, en UTF-8 y línea a línea.
+
+    Hacia un archivo o hacia la app, Windows escribe en cp1252: un «→» o un «≥» tumba el programa al imprimir el
+    resultado, y las tildes llegan rotas a quien lo lee como UTF-8. Además se retiene lo escrito hasta juntar 8 KB: una
+    validación de horas no enseñaba ningún progreso. Empaquetado, PyInstaller no atiende a ``PYTHONUTF8`` ni a
+    ``PYTHONUNBUFFERED``, así que hay que pedirlo desde dentro.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from core.contracts import Direction, Instrument
-from core.files import write_text
+from core.files import utf8_output, write_text
 from engine.journal import MemoryJournal, read_journal
 from engine.trade_ledger import TradeLedger
 from execution.order_style import parse_execution_note, summarize
@@ -165,6 +165,7 @@ def weekly_report(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    utf8_output()
     parser = argparse.ArgumentParser(description="Informe semanal: presente frente a backtest (S32)")
     parser.add_argument("--fuente", action="append", default=[], help="nombre=ruta/del/journal.jsonl")
     parser.add_argument("--backtest", type=Path, help="journal.jsonl de un backtest de referencia")
