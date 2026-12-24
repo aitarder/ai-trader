@@ -71,7 +71,9 @@ class DailyContextReader:
             try:
                 bars = self._backend.load(instrument)
                 start = bars[-1].timestamp - timedelta(days=5) if bars else now - timedelta(days=HISTORY_DAYS)
-                ingest(source, instrument, start, now, self.store, self._config, retrieved_at=now)
+                report = ingest(source, instrument, start, now, self.store, self._config, retrieved_at=now)
+                if report.cleaning.received == 0:  # yfinance traga los cortes de red y devuelve una tabla vacía
+                    raise RuntimeError("la fuente no devolvió ninguna vela")
             except Exception as exc:  # un fallo de descarga no para el motor
                 failed = True
                 print(

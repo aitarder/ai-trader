@@ -16,7 +16,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -78,7 +78,8 @@ def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | No
     except ImportError as exc:
         raise ClassificationUnavailableError("falta el paquete 'anthropic'") from exc
 
-    client = anthropic.Anthropic(api_key=key)
+    # El plazo de fábrica es de 10 min y 2 reintentos: una conexión colgada tendría parado el bucle del motor.
+    client = anthropic.Anthropic(api_key=key, timeout=30.0, max_retries=1)
 
     class _Anthropic:
         def complete(self, *, model_id: str, system: str, user: str, max_tokens: int) -> str:
@@ -93,9 +94,14 @@ def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | No
     return _Anthropic()
 
 
-def _anonymize(text: str, symbols: tuple[str, ...]) -> str:
-    for index, symbol in enumerate(symbols):
-        text = re.sub(rf"\b{re.escape(symbol)}\b", f"EMPRESA_{chr(ord('A') + index % 26)}", text)
+def _aliases(symbols: tuple[str, ...]) -> dict[str, str]:
+    """Nombre en clave de cada símbolo: EMPRESA_A, EMPRESA_B... (a partir del 27, con su número)."""
+    return {s: f"EMPRESA_{chr(ord('A') + i) if i < 26 else i + 1}" for i, s in enumerate(dict.fromkeys(symbols))}
+
+
+def _anonymize(text: str, aliases: Mapping[str, str]) -> str:
+    for symbol, alias in aliases.items():
+        text = re.sub(rf"\b{re.escape(symbol)}\b", alias, text)
     return text
 
 
@@ -149,9 +155,8 @@ class HaikuClassifier:
         self.prompt_version = prompt_version(system_prompt, anonymize)
 
     def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
-        text = f"Titular: {item.headline}\nResumen: {item.summary}"
-        if self._anonymize:
-            text = _anonymize(text, item.symbols)
+        aliases = _aliases(item.symbols) if self._anonymize else {}
+        text = _anonymize(f"Titular: {item.headline}\nResumen: {item.summary}", aliases)
         raw = self._llm.complete(model_id=self.model_id, system=self._system, user=text, max_tokens=self._max_tokens)
         data = parse_response(raw)
         base = {
@@ -165,10 +170,12 @@ class HaikuClassifier:
         }
         if data is None:
             return NewsClassification(**base, valid=False)  # type: ignore[arg-type]
+        # Claude contesta con el nombre en clave que ha leído: sin deshacerlo, la noticia no era de ningún activo.
+        real = {alias: symbol for symbol, alias in aliases.items()}
         return NewsClassification(
             **base,  # type: ignore[arg-type]
             valid=True,
-            tickers=tuple(data["tickers"]),
+            tickers=tuple(dict.fromkeys(real.get(t, t) for t in data["tickers"])),
             category=data["category"],
             severity=float(data["severity"]),
             direction=data["direction"],
@@ -179,11 +186,19 @@ class HaikuClassifier:
 
 
 def classify_pending(
-    store: NewsStore, classifier: NewsClassifier, *, clock: Callable[[], datetime], limit: int | None = None
+    store: NewsStore,
+    classifier: NewsClassifier,
+    *,
+    clock: Callable[[], datetime],
+    limit: int | None = None,
+    since: datetime | None = None,
 ) -> int:
-    """Clasifica las noticias sin clasificar (una vez cada una). Devuelve cuántas guardó."""
+    """Clasifica las noticias sin clasificar (una vez cada una). Devuelve cuántas guardó.
+
+    ``since`` y ``limit`` (en vivo): solo las llegadas desde entonces y como mucho ``limit``, la más reciente primero.
+    """
     done = 0
-    for item in store.unclassified(limit):
+    for item in store.unclassified(limit, since=since):
         try:
             result = classifier.classify(item, classified_at=clock())
         except ClassificationUnavailableError:

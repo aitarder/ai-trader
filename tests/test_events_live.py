@@ -33,6 +33,7 @@ from events.live import (
 from events.news import (
     ClassificationUnavailableError,
     FinnhubNewsClient,
+    NewsClassification,
     NewsItem,
     NewsStore,
     classify_pending,
@@ -105,6 +106,30 @@ def test_fallback_usa_reglas_si_claude_no_responde() -> None:
 
 
 # --- noticia importante -----------------------------------------------------------------------------------------
+
+
+class HangingClaude:
+    """Clasificador que agota el tiempo en cada noticia (cuenta las esperas)."""
+
+    model_id, prompt_version = "claude", "v"
+
+    def __init__(self) -> None:
+        self.waits = 0
+
+    def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification:
+        self.waits += 1
+        raise ClassificationUnavailableError("tiempo agotado")
+
+
+def test_con_claude_caido_solo_se_espera_una_vez_por_pasada() -> None:
+    """Antes se agotaba el tiempo en cada noticia de la pasada, con el motor esperando."""
+    claude = HangingClaude()
+    classifier = FallbackClassifier(claude, RuleClassifier())
+    for minute in (0, 4, 5):
+        for n in range(20):
+            got = classifier.classify(news(f"{minute}-{n}", "x"), classified_at=T0 + timedelta(minutes=minute))
+            assert got.model_id == RuleClassifier.model_id
+    assert claude.waits == 2, "la primera y, pasados 5 minutos, otra por si ya ha vuelto"
 
 
 def test_noticia_importante_por_activo_y_umbral() -> None:

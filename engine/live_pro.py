@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -41,10 +42,19 @@ from events.live.calendar import EventCalendar, FinnhubEarningsCalendar, Schedul
 from events.live.important import important_news
 from events.live.rules import FallbackClassifier, RuleClassifier
 from events.live.settings import LiveSettings, load_live_settings
-from events.news.classifier import HaikuClassifier, LLMClient, NewsClassifier, classify_pending, make_anthropic_llm
+from events.news.classifier import (
+    ClassificationUnavailableError,
+    HaikuClassifier,
+    LLMClient,
+    NewsClassifier,
+    classify_pending,
+    make_anthropic_llm,
+)
 from events.news.client import IbkrHeadline, IbkrNewsClient, NewsClient, record_news
 from events.news.store import NewsStore
 from execution.ibkr_client import instrument_to_contract
+
+CLASSIFY_PER_PASS = 100  # noticias que se clasifican como mucho en cada consulta (con Claude, 1-2 s cada una)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,9 +153,18 @@ class StoreNewsSource:
 
 
 def news_refresher(
-    store: NewsStore, clients: Sequence[NewsClient], classifier: NewsClassifier
+    store: NewsStore,
+    clients: Sequence[NewsClient],
+    classifier: NewsClassifier,
+    *,
+    max_age: timedelta = timedelta(hours=2),
+    limit: int = CLASSIFY_PER_PASS,
 ) -> Callable[[datetime], int]:
-    """Pasada de consulta: graba lo nuevo de cada proveedor (los que fallan se saltan) y clasifica lo pendiente."""
+    """Pasada de consulta: graba lo nuevo de cada proveedor (los que fallan se saltan) y clasifica lo pendiente.
+
+    Solo se clasifica lo llegado en los últimos ``max_age`` (lo anterior ya no puede disparar nada) y como mucho
+    ``limit`` por pasada: tras semanas grabando en sombra hay miles de titulares sin clasificar, y ponerse al día con
+    Claude de golpe tenía el motor parado y gastaba el saldo."""
 
     def refresh(now: datetime) -> int:
         for client in clients:
@@ -153,7 +172,7 @@ def news_refresher(
                 record_news(client, store, now=now)
             except Exception:  # noqa: BLE001 - se sigue con los demás proveedores
                 continue
-        return classify_pending(store, classifier, clock=lambda: now)
+        return classify_pending(store, classifier, clock=lambda: now, limit=limit, since=now - max_age)
 
     return refresh
 
@@ -262,6 +281,7 @@ class BriefingRunner:
     store: NewsStore | None = None
     llm: LLMClient | None = None
     last_sent: dict[str, datetime] = field(default_factory=dict)
+    _noted: set[str] = field(default_factory=set, init=False)  # informes que fallaron hoy y ya están en el diario
 
     def __post_init__(self) -> None:
         index = self.out_dir / "informes.json"
@@ -273,7 +293,11 @@ class BriefingRunner:
                 self.last_sent = {}  # índice ilegible: como mucho se repite un informe
 
     def tick(self, now: datetime) -> str | None:
-        """Si toca informe, lo genera, lo guarda y lo apunta en el diario. Devuelve su tipo, o ``None``. Nunca lanza."""
+        """Si toca informe, lo genera, lo guarda y lo apunta en el diario. Devuelve su tipo, o ``None``. Nunca lanza.
+
+        Si falla se reintenta en cada vuelta mientras toque (hasta 3 h), pero solo se apunta la primera vez del día:
+        cada nota es un aviso de error al móvil."""
+        kind: str | None = None
         try:
             kind = due_report(now, self.last_sent, self.settings.briefing)
             if kind is None:
@@ -282,7 +306,10 @@ class BriefingRunner:
             self._save(kind, now, text)
             return kind
         except Exception as exc:  # noqa: BLE001 - un informe nunca debe parar el motor
-            self.journal.record_note(Note(now, f"informe: error {type(exc).__name__}: {exc}"), self.mode)
+            key = f"{now.astimezone(UTC).date()} {kind}"
+            if key not in self._noted:
+                self._noted = {key}
+                self.journal.record_note(Note(now, f"informe: error {type(exc).__name__}: {exc}"), self.mode)
             return None
 
     def _data(self, kind: str, now: datetime) -> BriefingData:
@@ -375,7 +402,9 @@ def build_pro(
         if ibkr is not None:
             clients.append(ibkr)
         if clients:
-            refresh = news_refresher(store, clients, classifier or _classifier(settings, llm))
+            refresh = news_refresher(
+                store, clients, classifier or _classifier(settings, llm), max_age=settings.important_max_age
+            )
         parts.news = StoreNewsSource(
             store,
             instruments,
@@ -394,9 +423,18 @@ def build_pro(
             journal,
             mode,
             store=store,
-            llm=llm if llm is not None else make_anthropic_llm(),
+            llm=llm if llm is not None else _claude(),
         )
     return parts
+
+
+def _claude() -> LLMClient | None:
+    """Cliente de Claude, o ``None`` sin clave o si falta el paquete: se sigue con reglas y texto plano, no se para."""
+    try:
+        return make_anthropic_llm()
+    except ClassificationUnavailableError as exc:
+        print(f"Claude no está disponible ({exc}): noticias con reglas e informes en texto plano.", file=sys.stderr)
+        return None
 
 
 def _open_store() -> NewsStore:  # pragma: no cover - ruta real del archivo
@@ -424,7 +462,7 @@ def _finnhub_earnings(universe: Sequence[Instrument]) -> Callable[..., Sequence[
 
 def _classifier(settings: LiveSettings, llm: LLMClient | None) -> NewsClassifier:
     rules = RuleClassifier(confidence=settings.rules_confidence)
-    client = llm if llm is not None else make_anthropic_llm()
+    client = llm if llm is not None else _claude()
     if client is None:
         return rules
     return FallbackClassifier(HaikuClassifier(client, model_id=settings.briefing.model_id), rules)
