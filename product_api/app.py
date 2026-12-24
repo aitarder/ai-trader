@@ -119,7 +119,7 @@ from product_api.chat import ChatTurn, ClientFactory, _default_factory, ask, ava
 from product_api.diario import read_journal
 from product_api.stats import agent_stats
 from product_api.validacion import ValidationRunner
-from product_api.velas import FrameAt, frame_lookup
+from product_api.velas import FrameAt, find_instrument, frame_lookup
 from risk.limits import load_risk_limits
 from validation.metrics import build_trade_book
 
@@ -559,15 +559,10 @@ def _live_store_path() -> Path | None:
 
 
 def _find_instrument(store: AnyFrameBackend, symbol: str) -> Instrument:
-    """El activo de ese símbolo. Si hay varios (p. ej. guardado antes sin bolsa y ahora con ella), el de velas más
-    recientes: con el primero, el gráfico podía quedarse en el que ya no se actualiza."""
-    found = [i for i in store.instruments() if i.symbol.upper() == symbol.upper()]
-    if not found:
+    inst = find_instrument(store, symbol)
+    if inst is None:
         raise HTTPException(404, f"no hay velas de {symbol} en el almacén de datos")
-    if len(found) == 1:
-        return found[0]
-    ends = {i: bar.timestamp for i in found if (bar := store.last(i)) is not None}
-    return max(found, key=lambda i: ends.get(i, datetime.min.replace(tzinfo=UTC)))
+    return inst
 
 
 def _saved_runs(settings: ApiSettings) -> list[dict[str, Any]]:
