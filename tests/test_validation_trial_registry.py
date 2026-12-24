@@ -210,6 +210,24 @@ def test_empty_registry_and_corrupt_file(tmp_path: Path) -> None:
         TrialRegistry(tmp_path / "t.jsonl")
 
 
+def test_a_cut_last_line_does_not_block_every_later_validation(tmp_path: Path) -> None:
+    """Un apagón (o actualizar la app) a mitad de una prueba: esa se repite y las demás siguen contando."""
+    path = tmp_path / "t.jsonl"
+    reg = TrialRegistry(path)
+    for i in range(3):
+        record(reg, "trend_v1", {"a": float(i)}, noise(i), store_returns=True)
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-500])
+    again = TrialRegistry(path)
+    assert again.n_trials() == 2
+    record(again, "trend_v1", {"a": 2.0}, noise(2), store_returns=True)
+    assert again.n_trials() == 3 and len(path.read_text(encoding="utf-8").splitlines()) == 3
+    path.write_bytes(whole[:-1])  # solo le faltaba el salto de línea: estaba entera y no se pierde
+    assert TrialRegistry(path).n_trials() == 3
+    record(again, "trend_v1", {"a": 3.0}, noise(3))
+    assert again.n_trials() == 4
+
+
 def test_unknown_format_version_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     record(TrialRegistry(path), "trend_v1", {"a": 1.0}, noise(1))

@@ -6,7 +6,9 @@ bajo y el Sharpe deflactado sale optimista: por eso aquí se registra todo, tamb
 
 Reglas:
 - Archivo JSON Lines (una prueba por línea) que **solo crece**: nada se borra ni se reescribe. Una línea corrupta es
-  un error, nunca se salta (saltarla contaría menos pruebas).
+  un error, nunca se salta (saltarla contaría menos pruebas). La única excepción es la última si quedó a medias
+  (apagón, o la app se actualizó con la validación en marcha): esa prueba no llegó a registrarse y se repite al
+  relanzar. Antes, una línea cortada dejaba sin poder validar nada más hasta arreglar el archivo a mano.
 - Sharpe, asimetría y curtosis se guardan **por periodo, sin anualizar** (curtosis no en exceso: normal = 3), que es
   como los usa el Sharpe deflactado. Pruebas con distinta frecuencia (``periods_per_year``, p. ej. 365 con un
   universo con cripto y 252 solo con acciones) no se comparan tal cual: ``stats(..., periods_per_year=x)`` pasa cada
@@ -255,8 +257,18 @@ class TrialRegistry:
     def _append(self, trial: Trial) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(_to_json(trial), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        lead = ""
+        if self._path.exists():
+            data = self._path.read_bytes()
+            tail = data[data.rfind(b"\n") + 1 :]
+            if tail:  # el último registro se cortó: pegado a él, el nuevo también se perdería
+                try:
+                    json.loads(tail)
+                    lead = "\n"  # estaba entero: solo le faltaba el salto de línea
+                except ValueError:
+                    os.truncate(self._path, len(data) - len(tail))
         with self._path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+            fh.write(lead + line + "\n")
             fh.flush()
             os.fsync(fh.fileno())
 
@@ -274,6 +286,8 @@ class TrialRegistry:
                         raise TypeError("la línea no es un objeto JSON")
                     trials.append(_from_json(raw))
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    if not line.endswith("\n"):
+                        break  # la última, a medias: ver el docstring del módulo
                     raise ValueError(f"{self._path}:{number}: línea de registro corrupta ({exc})") from exc
         return trials
 
