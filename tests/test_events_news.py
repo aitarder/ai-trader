@@ -310,3 +310,39 @@ def test_config_rejects_bad_values(change: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         load_news_settings(good | change)
     assert load_news_settings(good).max_tokens == 300
+
+
+def test_finnhub_reparte_los_simbolos_por_turnos(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINNHUB_API_KEY", "clave-falsa")
+    asked: list[str] = []
+
+    def fake_get(url: str) -> str:
+        asked.append(url.split("symbol=")[1].split("&")[0])
+        return "[]"
+
+    client = FinnhubNewsClient(["A", "B", "C", "D", "E"], http_get=fake_get, symbols_per_fetch=2)
+    for _ in range(3):
+        assert client.fetch(since=T0) == []
+    assert asked == ["A", "B", "C", "D", "E", "A"]
+
+
+def test_finnhub_un_fallo_se_salta_y_dos_seguidos_cortan_sin_ensenar_la_clave(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINNHUB_API_KEY", "clave-falsa")
+    asked: list[str] = []
+    bad = {"A"}
+
+    def fake_get(url: str) -> str:
+        symbol = url.split("symbol=")[1].split("&")[0]
+        asked.append(symbol)
+        if symbol in bad:
+            raise OSError(f"sin respuesta de {url}")
+        return json.dumps([{"id": 7, "datetime": int(T0.timestamp()), "headline": f"{symbol} sube"}])
+
+    symbols = ["A", "B", "C", "D"]
+    out = FinnhubNewsClient(symbols, http_get=fake_get).fetch(since=T0)
+    assert [n.news_id for n in out] == ["B:7", "C:7", "D:7"]
+    asked.clear()
+    bad |= set(symbols)
+    with pytest.raises(RuntimeError) as err:
+        FinnhubNewsClient(symbols, http_get=fake_get).fetch(since=T0)
+    assert asked == ["A", "B"] and "clave-falsa" not in str(err.value)
