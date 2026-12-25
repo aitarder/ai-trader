@@ -527,6 +527,10 @@ def refresh_bars(
     (``YAHOO_SILENCE_S``) o va muy lento (``YAHOO_MAX_S``), lo que falta se deja para el paso siguiente: recién
     arrancado el motor, 90 valores sin respuesta son media hora, y el vigilante lo cerraba a los 20 minutos en bucle.
 
+    Se piden los últimos ``refresh_days`` días, o desde la última vela guardada si es más vieja: un valor que sale de
+    la lista del día y vuelve semanas después se quedaba con un hueco, y los indicadores unían dos precios lejanos
+    como si fueran seguidos.
+
     Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
     no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
     resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
@@ -545,9 +549,10 @@ def refresh_bars(
             spacing = source_timeframe(asset.source)
             daily = spacing is not None and spacing >= DAILY_SPACING
             daily_close = last_daily_close(asset.instrument, now, data_config) if daily else None
-            if not bar_due(store.last_timestamp(asset.instrument), spacing, now, daily_close):
+            last, start = store.last_timestamp(asset.instrument), now - timedelta(days=refresh_days)
+            if not bar_due(last, spacing, now, daily_close):
                 continue
-            due.append((asset, now - timedelta(days=refresh_days)))
+            due.append((asset, start if last is None else min(start, last)))
         else:
             due.append((asset, history_start))
 

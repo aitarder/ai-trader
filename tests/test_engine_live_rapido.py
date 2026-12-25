@@ -170,6 +170,25 @@ def test_yahoo_en_paralelo_avisos_en_orden_y_se_salta_lo_que_no_toca() -> None:
     assert len(notes) == 1 and "FAIL" in notes[0]
 
 
+def test_un_valor_que_vuelve_a_la_lista_no_se_queda_con_un_hueco() -> None:
+    asked: dict[str, datetime] = {}
+
+    class Recorder(SlowSource):
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            asked[instrument.symbol] = start
+            return []
+
+    store = BarStore(MemoryBackend())
+    now, gone, always = T0 + timedelta(days=30), stock("GONE"), stock("ALWAYS")
+    store.write([bar(gone, T0), bar(always, now - timedelta(days=1))])
+    refresh_bars(
+        [LiveAsset(gone, "yahoo:1h"), LiveAsset(always, "yahoo:1h")], store, load_data_config(), now, refresh_days=10,
+        history_start=T0 - timedelta(days=90), source_factory=lambda spec, c: Recorder(),
+    )  # fmt: skip
+    assert asked["GONE"] == T0, "un mes fuera de la lista: se pide desde su última vela, no solo los últimos 10 días"
+    assert asked["ALWAYS"] == now - timedelta(days=10)
+
+
 class SlowYahoo:
     """Cada petición cuesta ``seconds`` del reloj de mentira (compartido) y trae ``bars``."""
 
