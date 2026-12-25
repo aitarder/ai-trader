@@ -180,6 +180,7 @@ def test_una_accion_en_un_3x2_solo_se_reconoce_si_se_ha_anunciado() -> None:
     assert split_ratio(1, 90.0, 1, 90.0, announced=1.5) is None
     assert is_common(1.5) and is_common(0.1) and is_common(1 / 3) and not is_common(1.067)
     assert on_scale(100.0, 400.0, 4.0) == 400.0 and on_scale(390.0, 400.0, 4.0) == 390.0
+    assert on_scale(103.0, 100.0, 1 / 1.05) == 103.0, "una subida del 3 % no es un cambio de escala"
 
 
 def test_otro_activo_no_se_toca() -> None:

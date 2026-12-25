@@ -16,6 +16,7 @@ _BASE_TOLERANCE = 0.01
 _COMMISSIONS = 2.0  # IBKR mete la comisión en el coste medio y el libro no
 _SMALL = 10  # ratios corrientes: 2, 3, 3/2, 5/4... y, con uno de los dos a 1, cualquier entero (20, 1/50...)
 _LARGEST = 1000
+_CLEAR = 1.4  # desde aquí, un cambio de escala no se confunde con el movimiento de un día
 
 
 def _common_ratios() -> tuple[float, ...]:
@@ -71,7 +72,8 @@ def split_ratio(
 
 def on_scale(price: float, last: float, ratio: float) -> float:
     """``price`` en la escala de ``last``. Alrededor de un split, la fuente de precios y la posición no cambian de
-    escala a la vez: ``ratio`` es lo que hay que multiplicar si ``price`` va aún (o ya) en la otra."""
-    if min(price, last, ratio) <= 0:
+    escala a la vez: ``ratio`` es lo que hay que multiplicar si ``price`` va aún (o ya) en la otra.
+    Con un ratio pequeño no se toca: un 5 % puede ser un día normal, y el error de no tocarlo es ese 5 %."""
+    if min(price, last, ratio) <= 0 or abs(math.log(ratio)) < math.log(_CLEAR):
         return price
     return min((price, price * ratio), key=lambda p: abs(math.log(p / last)))
