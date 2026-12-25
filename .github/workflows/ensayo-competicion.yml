@@ -25,17 +25,30 @@ jobs:
           assets = [{"symbol": s, "asset_class": "stock", "source": "yahoo:" + frame_for_symbol(s, ("15m", "30m", "1h"))} for s in stocks]
           from engine.competition import capture_list
           p = pathlib.Path("engine_state/lista.json"); p.parent.mkdir()
-          p.write_text(json.dumps({"session": "2026-12-03", "assets": assets}))
+          p.write_text(json.dumps({"session": "2026-12-23", "assets": assets}))
           print(capture_list(p))
           PY
-          /usr/bin/time -v python -m engine.competition 2> tiempo.txt || { cat tiempo.txt; exit 1; }
+          cat > medir.py <<'PY'
+          import resource, sys
+          import engine.competition as C
+          def mb(): return int(open("/proc/self/status").read().split("VmRSS:")[1].split()[0]) // 1024, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+          for owner, name in ((C.PriceBook, "refresh"), (C, "run_day"), (C, "paper_parts")):
+              def wrap(f, n=name):
+                  def g(*a, **k):
+                      out = f(*a, **k); print("MB", n, mb(), flush=True); return out
+                  return g
+              setattr(owner, name, wrap(getattr(owner, name)))
+          print("MB inicio", mb())
+          sys.exit(C.main())
+          PY
+          /usr/bin/time -v python medir.py 2> tiempo.txt || { cat tiempo.txt; exit 1; }
           grep -v "^\s*$" tiempo.txt | grep -E "Elapsed|Maximum|User time|rror|arning" | head -40
           echo "--- otra vez: no debe hacer nada"
           time python -m engine.competition
           python -m engine.competition --ver
           du -sh engine_state data_store
           python - <<'PY'
-          import json
+          import json, pathlib
           c = json.load(open("engine_state/paper/clasificacion.json"))
           print(c["veredicto"], c["texto"], c["desde"], c["hasta"], c["sesiones"])
           for p in c["perfiles"]:
@@ -46,7 +59,7 @@ jobs:
           from collections import Counter
           from engine.journal import read_journal
           for p in c["perfiles"]:
-              j = read_journal(f"engine_state/paper/{p['id']}/journal.jsonl")
+              j = read_journal(pathlib.Path(f"engine_state/paper/{p['id']}/journal.jsonl"))
               print(p["id"], len(j.decisions), "decisiones,", Counter(str(d.verdict.decision) for d in j.decisions), len(j.fills), "ejecuciones")
               print("   notas:", Counter(n.text.split(":")[0][:60] for n in j.notes).most_common(8))
           PY
