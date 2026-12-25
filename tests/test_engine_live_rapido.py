@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -16,7 +16,7 @@ from core.contracts import AssetClass, Bar, Instrument
 from data.config import DataConfig, load_data_config
 from data.models import RawBar
 from data.store import BarStore, MemoryBackend, ParquetBackend, PointInTimeReader
-from engine.live import LiveAsset, bar_due, next_step_pause, refresh_bars
+from engine.live import LiveAsset, bar_due, last_daily_close, next_step_pause, refresh_bars
 
 T0 = datetime(2024, 3, 4, 15, 30, tzinfo=UTC)  # lunes, 10:30 en Nueva York (cierre de la primera vela de 1 h)
 
@@ -102,6 +102,27 @@ def test_solo_se_descarga_si_puede_haber_vela_nueva() -> None:
     assert not bar_due(last, timedelta(hours=1), last + timedelta(minutes=29))
     assert bar_due(last, timedelta(hours=1), last + timedelta(minutes=30))
     assert not bar_due(last, timedelta(days=1), last + timedelta(hours=23))
+
+
+def test_la_vela_diaria_se_pide_solo_tras_cada_cierre() -> None:
+    cfg = load_data_config()
+    aapl = stock("AAPL")
+
+    def close(day: int, month: int = 3) -> datetime:
+        return cfg.sessions.close_for(aapl).close_utc(date(2024, month, day))
+
+    def due(last: datetime, now: datetime) -> bool:
+        return bar_due(last, timedelta(days=1), now, last_daily_close(aapl, now, cfg))
+
+    friday, monday, ready = close(1), close(4), cfg.delay_for(AssetClass.STOCK)
+    assert not due(friday, monday - timedelta(hours=6)), "el lunes por la mañana no hay vela nueva: es la del viernes"
+    assert not due(friday, monday + ready - timedelta(minutes=1)), "aún no es definitiva"
+    assert due(friday, monday + ready)
+    assert not due(monday, monday + ready + timedelta(hours=12))
+    assert due(friday, close(5) - timedelta(hours=1)), "si ayer falló la descarga, se pide en cuanto se puede"
+    assert not due(close(28), close(1, 4) - timedelta(hours=1)), "Viernes Santo (29-3-2024) no hay vela"
+    btc = Instrument("BTC/USD", AssetClass.CRYPTO)
+    assert last_daily_close(btc, monday, cfg) is None  # cripto: como siempre, un día después de la última
 
 
 class SlowSource:

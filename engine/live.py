@@ -47,7 +47,7 @@ from core.config import load_config
 from core.contracts import AssetClass, Bar, Instrument
 from core.files import remove_file
 from core.interfaces import BarReader, CostEstimator, EventSource
-from core.market_calendar import UsMarketCalendar
+from core.market_calendar import NEW_YORK, UsMarketCalendar
 from data.config import DataConfig, load_data_config
 from data.corporate_actions import (
     CSV_COLUMNS,
@@ -58,7 +58,6 @@ from data.corporate_actions import (
 )
 from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
-from data.intraday import SESSION_TIMEFRAMES
 from data.models import DataSourceUnavailableError
 from data.sources.base import DataSource
 from data.sources.yahoo import HUNG_S
@@ -75,7 +74,15 @@ from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_p
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
-from engine.timeframes import TimeframeRoutedBackend, bar_frame, journal_reader, scanner_source_for, source_frame
+from engine.timeframes import (
+    DAILY_FRAME,
+    SCANNER_TIMEFRAMES,
+    TimeframeRoutedBackend,
+    bar_frame,
+    journal_reader,
+    scanner_source_for,
+    source_frame,
+)
 from engine.watchdog import Watchdog, watchdog_timeout
 from execution.ibkr_broker import IbkrBroker, ReconciliationError
 from execution.ibkr_client import instrument_to_contract
@@ -221,6 +228,11 @@ def source_timeframe(spec: str) -> timedelta | None:
         return None
     unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[match.group(2)]
     return timedelta(**{unit: int(match.group(1))})
+
+
+def daily_assets(assets: Sequence[LiveAsset]) -> list[Instrument]:
+    """Los activos que deciden una vez al día: sus velas son de 1 día o más."""
+    return [a.instrument for a in assets if (source_timeframe(a.source) or timedelta(0)) >= DAILY_SPACING]
 
 
 def bar_grace(config: LiveConfig, data_config: DataConfig) -> timedelta:
@@ -432,15 +444,40 @@ YAHOO_MAX_S = 480.0  # y aunque conteste, lo que falte tras esto se deja para el
 STEP_OFFSET = timedelta(seconds=20)
 
 
-def bar_due(last_close: datetime | None, spacing: timedelta | None, now: datetime) -> bool:
+def last_daily_close(instrument: Instrument, now: datetime, data_config: DataConfig) -> datetime | None:
+    """Cierre de la última sesión cuya vela diaria ya se puede guardar. ``None`` en lo que no tiene sesión (cripto...).
+
+    Fuera de EE. UU. no se conocen los festivos y cuentan como sesión: se pide de más, nunca de menos."""
+    if instrument.asset_class not in _SESSION_CLASSES:
+        return None
+    session = data_config.sessions.close_for(instrument)
+    calendar = UsMarketCalendar() if session.timezone == NEW_YORK else None
+    delay = data_config.delay_for(instrument.asset_class)
+    day = now.astimezone(ZoneInfo(session.timezone)).date()
+    for _ in range(10):  # ningún cierre de la bolsa dura tanto
+        trading = calendar.is_trading_day(day) if calendar is not None else day.weekday() < 5
+        if trading and session.close_utc(day) + delay <= now:
+            return session.close_utc(day)
+        day -= timedelta(days=1)
+    return None
+
+
+def bar_due(
+    last_close: datetime | None, spacing: timedelta | None, now: datetime, daily_close: datetime | None = None
+) -> bool:
     """¿Puede haber una vela nueva? Sin velas o sin marco conocido, sí; si no, solo desde ``último cierre + marco``.
 
     La vela siguiente a una que cierra a las 15:00 en 15 min cierra como pronto a las 15:15: pedirla antes es una
     descarga perdida (con 99 valores, la mayor parte del paso). En velas de 1 h se mira cada 30 min: la última vela
     de la sesión de EE. UU. (15:30-16:00) y la de los días de cierre temprano duran media hora. Si faltan velas (motor
-    parado, hueco), la última guardada es vieja y se descarga como siempre."""
+    parado, hueco), la última guardada es vieja y se descarga como siempre.
+
+    ``daily_close`` (:func:`last_daily_close`), en velas diarias de bolsa: la última que ya se puede guardar. Un lunes,
+    la del viernes tiene más de un día y se pedían los 90 valores en cada paso, sin nada nuevo hasta el cierre."""
     if last_close is None or spacing is None:
         return True
+    if daily_close is not None:
+        return last_close < daily_close
     if spacing < DAILY_SPACING:
         spacing = min(spacing, timedelta(minutes=30))
     return now >= last_close + spacing
@@ -505,7 +542,10 @@ def refresh_bars(
     due: list[tuple[LiveAsset, datetime]] = []
     for asset in assets:
         if asset.instrument in known:
-            if not bar_due(store.last_timestamp(asset.instrument), source_timeframe(asset.source), now):
+            spacing = source_timeframe(asset.source)
+            daily = spacing is not None and spacing >= DAILY_SPACING
+            daily_close = last_daily_close(asset.instrument, now, data_config) if daily else None
+            if not bar_due(store.last_timestamp(asset.instrument), spacing, now, daily_close):
                 continue
             due.append((asset, now - timedelta(days=refresh_days)))
         else:
@@ -605,6 +645,7 @@ def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetim
 
 
 _ALWAYS_OPEN = frozenset({AssetClass.CRYPTO, AssetClass.FOREX})
+_SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # mercados con sesión diaria
 
 
 def market_open(
@@ -614,6 +655,7 @@ def market_open(
     *,
     grace: timedelta,
     calendar: UsMarketCalendar | None = None,
+    daily: bool = False,
 ) -> bool:
     """True si toca dar pasos: algún activo es cripto/forex o la sesión de su bolsa está abierta.
 
@@ -621,7 +663,8 @@ def market_open(
     cierre en cuanto está disponible. Sin hora de apertura en ``config/data`` se toman las 8 h antes del cierre.
     Fines de semana fuera; los festivos se cuentan como sesión (un paso de más no hace nada: no hay vela nueva).
     Con ``calendar`` (S29, motor en tiempo real) las bolsas de Nueva York usan el calendario real: sin pasos en
-    festivos y con el cierre anticipado de las 13:00.
+    festivos y con el cierre anticipado de las 13:00. ``daily``: hay activos con velas diarias, que se fechan al cierre
+    normal también esos días. Sin un paso a esa hora, la vela se leía en la sesión siguiente, ya tarde para decidir.
     """
     require_utc("now", now)
     for instrument in universe:
@@ -631,6 +674,9 @@ def market_open(
         if calendar is not None and session.timezone == "America/New_York":
             delay = data_config.delay_for(instrument.asset_class) + grace
             if us_market_open(calendar, now, after_close=partial(_plus, delay)):
+                return True
+            today = calendar.local_day(now)
+            if daily and calendar.is_early_close(today) and timedelta(0) <= now - session.close_utc(today) <= delay:
                 return True
             continue
         local_day = now.astimezone(ZoneInfo(session.timezone)).date()
@@ -849,8 +895,7 @@ def build_session(
     reader = GuardedReader(AdjustedReader(raw, actions))
     kill_switch = KillSwitch()
     # S31: órdenes limitadas / al cierre (apagado por defecto); «diarias» = activos con velas de 1 día o más.
-    daily = [a.instrument for a in config.assets if (source_timeframe(a.source) or timedelta(0)) >= DAILY_SPACING]
-    style = OrderStyle.from_config().with_daily(daily)
+    style = OrderStyle.from_config().with_daily(daily_assets(config.assets))
     broker = IbkrBroker(client, costs, settings, initial_cash=allocated, universe=config.universe, order_style=style)
     engine = Engine(
         reader=reader,
@@ -975,16 +1020,20 @@ def _build_analysis(
     from execution.live_quotes import IbkrQuoteFeed
     from execution.yahoo_quotes import YahooQuoteFeed
 
+    # Un valor del escáner con velas de 1 día decide solo tras el cierre: un disparador a media sesión abriría entradas
+    # sobre una vela a medias, y con ellas no se ha medido nada.
+    watched = [a.instrument for a in config.assets if source_frame(a.source) != DAILY_FRAME]
+    if not watched:
+        journal.record_note(Note(now, "análisis en directo: apagado, todos los valores deciden tras el cierre"), mode)
+        return None
     feed: IbkrQuoteFeed | YahooQuoteFeed
     if config.analysis.source == "yahoo":
-        feed = YahooQuoteFeed(config.universe, max_lines=config.analysis.max_lines)
+        feed = YahooQuoteFeed(watched, max_lines=config.analysis.max_lines)
     else:
         if not all(hasattr(client, name) for name in ("subscribe_quote", "unsubscribe_quote", "read_tick")):
             print("AVISO: el cliente de IBKR no da precios en directo: análisis entre velas apagado.", file=sys.stderr)
             return None
-        feed = IbkrQuoteFeed(
-            client, config.universe, base_currency=settings.base_currency, max_lines=config.analysis.max_lines
-        )
+        feed = IbkrQuoteFeed(client, watched, base_currency=settings.base_currency, max_lines=config.analysis.max_lines)
     names = ", ".join(i.symbol for i in feed.instruments)
     journal.record_note(
         Note(now, f"análisis en directo activado ({config.analysis.source}): {len(feed.instruments)} líneas ({names})"),
@@ -1268,7 +1317,7 @@ def _apply_plan(config: LiveConfig, plan: Any, journal: EngineJournal, now: date
         if frame is not None:
             frames[frame] = frames.get(frame, 0) + 1
     if len(frames) > 1:  # #47: cuántos activos opera en cada marco
-        text += "; velas: " + ", ".join(f"{frames[f]} de {f}" for f in SESSION_TIMEFRAMES if f in frames)
+        text += "; velas: " + ", ".join(f"{frames[f]} de {f}" for f in SCANNER_TIMEFRAMES if f in frames)
     if plan.left_out:  # sin líneas libres o ajenos al sistema: cada uno lleva su motivo
         rest = len(plan.left_out) - 3
         text += "; fuera: " + ", ".join(plan.left_out[:3]) + (f" y {rest} más" if rest > 0 else "")
@@ -1505,7 +1554,14 @@ def main(
             if (
                 args.bucle
                 and not session.has_commands()
-                and not market_open(now, config.universe, data_config, grace=2 * interval, calendar=calendar)
+                and not market_open(
+                    now,
+                    config.universe,
+                    data_config,
+                    grace=2 * interval,
+                    calendar=calendar,
+                    daily=bool(daily_assets(config.assets)),
+                )
             ):
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)

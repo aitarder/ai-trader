@@ -12,6 +12,7 @@ import pytest
 
 from core.contracts import AssetClass, Bar, Instrument
 from core.interfaces import BarReader
+from core.market_calendar import UsMarketCalendar
 from data.config import DataConfig, load_data_config
 from data.models import RawBar
 from data.store import BarStore, MemoryBackend, ParquetBackend
@@ -74,7 +75,9 @@ def live_config(tmp: Path, **kw: object) -> LiveConfig:
     return LiveConfig(**base)  # type: ignore[arg-type]
 
 
-def session(tmp: Path, source: FakeSource, **kw: object) -> tuple[object, FakeIbkrClient, MemoryJournal, BarStore]:
+def session(
+    tmp: Path, source: FakeSource, *, stops: bool = False, **kw: object
+) -> tuple[object, FakeIbkrClient, MemoryJournal, BarStore]:
     client = FakeIbkrClient()
     client.prices["STK:SPY:USD:SMART"] = CLOSES[-1]
     store = BarStore(MemoryBackend())
@@ -86,7 +89,7 @@ def session(tmp: Path, source: FakeSource, **kw: object) -> tuple[object, FakeIb
         store=store,
         data_config=data_config,
         journal=journal,
-        settings=make_settings(tmp),
+        settings=make_settings(tmp, protective_stops=stops),
         engine_config=EngineConfig(lookback_bars=300, state_path=tmp / "state.json"),
         capital=10_000.0,
         source_factory=lambda spec, cfg: source,
@@ -262,6 +265,40 @@ def test_paso_completo_en_paper_actualiza_datos_decide_y_envia_a_ibkr(tmp_path: 
     assert client.placed, "en una tendencia alcista clara el motor envía alguna orden a IBKR"
     assert not (tmp_path / "live.lock").exists()
     assert (tmp_path / "state.json").exists(), "estado y kill-switch quedan en disco"
+
+
+def test_un_dia_entero_con_velas_de_1_dia(tmp_path: Path) -> None:
+    """Decide tras el cierre, la orden espera a la apertura siguiente y allí se pone el stop. En la sesión, nada más."""
+    source = FakeSource()
+    s, client, journal, _ = session(tmp_path, source, stops=True, assets=(LiveAsset(SPY, "yahoo:1d"),))
+    calendar = UsMarketCalendar()
+    closed = START
+    for i in range(380, 419):
+        closed = day(i)
+        if calendar.is_trading_day(closed.date()):
+            s.run_once(closed + timedelta(minutes=61))  # type: ignore[attr-defined]  # la vela ya es definitiva
+        if client.placed:
+            break
+    (order,) = client.placed
+    assert (order.order_type, order.tif) == ("MKT", "DAY")
+    decided, asked = len(journal.decisions), len(source.calls)
+
+    s.run_once(closed + timedelta(minutes=66))  # type: ignore[attr-defined]
+    assert client.placed == [order] and not client.cancel_requests, "la orden se queda en cola hasta la apertura"
+
+    opens, closes = calendar.next_session(closed + timedelta(hours=2))
+    client.midnight()
+    client.execute(order.order_ref, price=client.prices["STK:SPY:USD:SMART"], at=opens)
+    s.run_once(opens + timedelta(seconds=20))  # type: ignore[attr-defined]
+    stop = client.placed[-1]
+    assert stop.order_type in ("STP", "TRAIL") and stop.tif == "GTC", "el stop se pone en el primer paso"
+    assert stop.quantity == order.quantity and stop.action is not order.action
+    now = opens + timedelta(minutes=5)
+    while now < closes:
+        s.run_once(now)  # type: ignore[attr-defined]
+        now += timedelta(minutes=30)
+    assert len(journal.decisions) == decided, "sin vela nueva no decide"
+    assert len(source.calls) == asked, "ni pide velas"
 
 
 def test_datos_viejos_se_avisan_y_no_se_decide(tmp_path: Path) -> None:
