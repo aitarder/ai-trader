@@ -119,7 +119,8 @@ def lists_dir(root: Path) -> Path:
 def capture_list(record_path: Path, root: Path = ROOT) -> date | None:
     """Guarda la lista del día del motor (si la hay y es nueva). Devuelve su sesión.
 
-    Si la lista cambia durante el día (rotación, una posición nueva) se suman los valores: todos estuvieron ese día."""
+    Si la lista cambia durante el día (rotación, una posición nueva) se suman los valores: todos estuvieron ese día. Si
+    cambian las velas de uno (se editó ``live.yaml`` y se relanzó el motor), valen las últimas."""
     record = _read_json(record_path)
     if record is None:
         return None
@@ -137,8 +138,9 @@ def capture_list(record_path: Path, root: Path = ROOT) -> date | None:
         return None
     path = lists_dir(root) / f"{day.isoformat()}.json"
     old = {a["symbol"]: a for a in (_read_json(path) or {}).get("assets", [])}
-    if set(found) - set(old):
-        write_text(path, json.dumps({"session": day.isoformat(), "assets": list((found | old).values())}, indent=1))
+    merged = old | found
+    if merged != old:
+        write_text(path, json.dumps({"session": day.isoformat(), "assets": list(merged.values())}, indent=1))
     return day
 
 
@@ -309,7 +311,10 @@ class PriceBook:
             return False  # el salto es de verdad
         if instrument in held:
             kept = self._splits.setdefault(frame, {}).setdefault(instrument.symbol, [])
-            kept += [[day.isoformat(), ratio] for day, ratio in found if [day.isoformat(), ratio] not in kept]
+            # Vale desde la primera vela nueva, no desde el ex-date: si faltaban sesiones de antes del split, Yahoo ya
+            # las da en la escala nueva y ese día la posición parecería haberse desplomado.
+            first = max(after.timestamp.astimezone(_NY).date(), start + timedelta(days=1))
+            kept += [[first.isoformat(), ratio] for _, ratio in found if [first.isoformat(), ratio] not in kept]
             self._save_splits()
         return instrument not in held
 
