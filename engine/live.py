@@ -637,14 +637,23 @@ def next_step_pause(now: datetime, interval: timedelta, offset: timedelta = STEP
     return timedelta(seconds=min(span, max(5.0, wait)))
 
 
-def stale_assets(reader: BarReader, universe: Sequence[Instrument], now: datetime, max_age: timedelta) -> list[str]:
-    """Activos cuya última vela conocida es más vieja que ``max_age`` (ese día no operan: no hay vela nueva)."""
+def stale_assets(
+    reader: BarReader,
+    universe: Sequence[Instrument],
+    now: datetime,
+    max_age: timedelta,
+    daily_closes: Mapping[Instrument, datetime] | None = None,
+) -> list[str]:
+    """Activos cuya última vela conocida es más vieja que ``max_age`` (ese día no operan: no hay vela nueva).
+
+    ``daily_closes``, de los que usan velas diarias: el último cierre que ya se puede tener. Con esa vela guardada no
+    son viejos: tras un puente (jueves a lunes) la última tiene más de 4 días y es la que toca."""
     stale: list[str] = []
     for instrument in universe:
         last = reader.latest(instrument, as_of=now, count=1)
         if not last:
             stale.append(f"{instrument.symbol} (sin velas)")
-        elif now - last[-1].timestamp > max_age:
+        elif now - last[-1].timestamp > max_age and last[-1].timestamp < (daily_closes or {}).get(instrument, now):
             stale.append(f"{instrument.symbol} (última {last[-1].timestamp.isoformat(timespec='minutes')})")
     return stale
 
@@ -762,7 +771,8 @@ class LiveSession:
                     reported_conflicts=self.reported_conflicts,
                     reported_failures=self.reported_failures,
                 )
-            stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age)
+            closes = self._daily_closes(now)
+            stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age, closes)
             if stale:
                 notes.append("datos viejos, hoy no operan: " + ", ".join(stale))
             missing = self.bar_watch.check(self._late_bars(now), now) if self.config.refresh_data else None
@@ -783,15 +793,22 @@ class LiveSession:
         if warning is not None:
             self.journal.record_note(Note(now, warning), self.engine.mode)
 
+    def _daily_closes(self, now: datetime) -> dict[Instrument, datetime]:
+        """De los activos con velas diarias: el último cierre cuya vela ya se puede tener en ``now``."""
+        found = ((i, last_daily_close(i, now, self.data_config)) for i in daily_assets(self.config.assets))
+        return {instrument: close for instrument, close in found if close is not None}
+
     def _late_bars(self, now: datetime) -> dict[str, bool]:
         """Símbolo → si le falta la vela que ya debería tener, de los activos en los que se puede saber ahora."""
         grace = bar_grace(self.config, self.data_config)
+        closes = self._daily_closes(now - grace)
         out: dict[str, bool] = {}
         for asset in self.config.assets:
             bars = self.raw_reader.latest(asset.instrument, as_of=now, count=1)
             last = bars[-1].timestamp if bars else None
             spacing = source_timeframe(asset.source)
-            late = bar_late(asset.instrument, spacing, last, now, self.data_config.sessions, grace)
+            close = closes.get(asset.instrument)
+            late = bar_late(asset.instrument, spacing, last, now, self.data_config.sessions, grace, close)
             if late is not None:
                 out[asset.instrument.symbol] = late
         return out
