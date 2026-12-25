@@ -4,33 +4,33 @@
 # están bloqueados en execution/settings.py y este proceso no los abre.
 
 # Activos que opera el motor. source: de dónde se actualizan las velas antes de cada paso
-# (yahoo[:1h] · ibkr:1h · ccxt:<exchange>[:<timeframe>] · csv:<ruta>, igual que python -m data.ingest).
+# (yahoo[:15m|30m|1h|1d] · ibkr:1h · ccxt:<exchange>[:<timeframe>] · csv:<ruta>, igual que python -m data.ingest).
 # Los valores de abajo son de EJEMPLO: el universo real lo decidís Carlos y Sebastián.
 #
-# Bloque S24 (pedido por Sebastián el 9 dic): el motor opera DURANTE TODA LA SESIÓN con velas de 1 h de bolsa
-# (C23): decide al cierre de cada hora (EE. UU.: 10:30, 11:30... 16:00 de Nueva York = 16:30... 22:00 en Canarias)
-# y la orden sale en ese momento. Antes de fiarse del resultado hay que validar las estrategias en 1 h:
-#     python -m tools.validar_todo --marco 1h --descargar      (con IB Gateway abierto: historia de 1 h de IBKR)
-# Para volver a una decisión al día: source: yahoo en cada activo y quitar store_path (o poner data_store/bars).
+# Velas de 1 DÍA (decisión #56): se decide una vez al día, a las 17:00 de Nueva York (las 22:00 en Canarias), y la
+# orden entra en la apertura siguiente. En 11 años de datos el mismo bot perdía mucho más con velas de 15 min, 30 min o
+# 1 h, casi todo en costes. Para volver a operar durante la sesión (S24): source "yahoo:1h" en cada activo; las velas
+# de cada marco se guardan aparte y no se mezclan.
 #
 # Universo (Sebastián, 9 dic: «variedad de mercado»): los 10 ETF de EE. UU. del universo de validación, todos con la
-# misma sesión (15:30-22:00 en Canarias) y velas de 1 h gratis. Cubren bolsa grande, tecnológica y pequeña, mundo y
-# emergentes, bonos, oro y tres sectores: suben y bajan por motivos distintos, así que cada hora hay más
-# oportunidades que con dos índices casi iguales. Límites de risk_limits: 20 % del capital por activo y 100 % en total.
+# misma sesión (14:30-21:00 en Canarias). Cubren bolsa grande, tecnológica y pequeña, mundo y emergentes, bonos, oro y
+# tres sectores: suben y bajan por motivos distintos, así que hay más oportunidades que con dos índices casi iguales.
+# Límites de risk_limits: 20 % del capital por activo y 100 % en total.
 universe:
-  - {symbol: SPY, asset_class: etf, currency: USD, source: "yahoo:1h"}   # S&P 500
-  - {symbol: QQQ, asset_class: etf, currency: USD, source: "yahoo:1h"}   # Nasdaq 100 (tecnológicas)
-  - {symbol: IWM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # empresas pequeñas (Russell 2000)
-  - {symbol: EFA, asset_class: etf, currency: USD, source: "yahoo:1h"}   # países desarrollados sin EE. UU.
-  - {symbol: EEM, asset_class: etf, currency: USD, source: "yahoo:1h"}   # emergentes
-  - {symbol: TLT, asset_class: etf, currency: USD, source: "yahoo:1h"}   # bonos del Tesoro a largo plazo
-  - {symbol: GLD, asset_class: etf, currency: USD, source: "yahoo:1h"}   # oro
-  - {symbol: XLE, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector energía
-  - {symbol: XLF, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector financiero
-  - {symbol: XLK, asset_class: etf, currency: USD, source: "yahoo:1h"}   # sector tecnología
+  - {symbol: SPY, asset_class: etf, currency: USD, source: "yahoo:1d"}   # S&P 500
+  - {symbol: QQQ, asset_class: etf, currency: USD, source: "yahoo:1d"}   # Nasdaq 100 (tecnológicas)
+  - {symbol: IWM, asset_class: etf, currency: USD, source: "yahoo:1d"}   # empresas pequeñas (Russell 2000)
+  - {symbol: EFA, asset_class: etf, currency: USD, source: "yahoo:1d"}   # países desarrollados sin EE. UU.
+  - {symbol: EEM, asset_class: etf, currency: USD, source: "yahoo:1d"}   # emergentes
+  - {symbol: TLT, asset_class: etf, currency: USD, source: "yahoo:1d"}   # bonos del Tesoro a largo plazo
+  - {symbol: GLD, asset_class: etf, currency: USD, source: "yahoo:1d"}   # oro
+  - {symbol: XLE, asset_class: etf, currency: USD, source: "yahoo:1d"}   # sector energía
+  - {symbol: XLF, asset_class: etf, currency: USD, source: "yahoo:1d"}   # sector financiero
+  - {symbol: XLK, asset_class: etf, currency: USD, source: "yahoo:1d"}   # sector tecnología
 
-# Almacén de velas de ESTE motor. Velas de 1 h y diarias nunca comparten almacén (las estrategias cuentan velas): si
-# el almacén ya tiene velas de otro marco para un activo, el motor no arranca y lo explica. Vacío = el de config/data.
+# Almacén de velas de ESTE motor: las de 1 h en la raíz y las demás en marco_15m, marco_30m y marco_1d. Nunca comparten
+# carpeta (las estrategias cuentan velas): si el almacén ya tiene velas de otro marco para un activo, el motor no
+# arranca y lo explica. Vacío = el de config/data.
 store_path: data_store/bars_1h
 
 # Actualizar las velas con data/ antes de cada paso. false = usar lo que ya haya en el almacén.
@@ -47,7 +47,7 @@ max_bar_age_hours: 96
 # Modo --bucle: un paso cada estos minutos mientras algún mercado del universo esté abierto (cripto 24/7; bolsa de
 # la apertura al cierre + retraso, horario de config/data). En cada paso: ejecuciones de IBKR, drawdown,
 # kill-switch y decisión sobre cada activo con vela NUEVA. La frecuencia de decisión la marca la vela de cada activo:
-# velas diarias (yahoo) → una decisión al día tras el cierre; velas de 1 h (yahoo:1h, ibkr:1h, ccxt:<exchange>:1h)
+# velas diarias (yahoo:1d) → una decisión al día tras el cierre; velas de 1 h (yahoo:1h, ibkr:1h, ccxt:<exchange>:1h)
 # → una por hora durante la sesión. Con 5 minutos, cada vela de 1 h se decide como mucho ~10 min después de cerrar
 # (cierre + 5 min de margen de data/ + hasta 5 min de espera del bucle).
 interval_minutes: 5
@@ -74,9 +74,10 @@ live_analysis:
   news_max_age_minutes: 30    # ignora noticias más viejas que esto
   cooldown_minutes: 30        # tras un disparo, ese activo no vuelve a disparar en este tiempo
 
-# Velas en directo (decisión #54): las de 15 min, 30 min y 1 h se hacen con las operaciones que manda el canal GRATUITO
-# de Finnhub y están listas segundos después de cerrar; con Yahoo, unos 5 min después. Necesita FINNHUB_API_KEY; sin
-# clave, o si esta sección falta en tu live.yaml y no hay clave, todo sigue por Yahoo.
+# Velas en directo (decisión #54): solo para los valores que vayan en 15 min, 30 min o 1 h; con velas de 1 día no hacen
+# nada. Se forman con las operaciones que manda el canal GRATUITO de Finnhub y están listas segundos después de cerrar;
+# con Yahoo, unos 5 min después. Necesita FINNHUB_API_KEY; sin clave, o si esta sección falta en tu live.yaml y no hay
+# clave, todo sigue por Yahoo.
 # Yahoo es el respaldo automático, valor a valor: si Finnhub se corta, falta algo o sus velas no cuadran con las de
 # Yahoo. Cada valor empieza en Yahoo y pasa a directo cuando min_checks velas seguidas han cuadrado.
 # Plan gratis de Finnhub: 1 conexión por clave y 50 valores; con más, van primero los marcos más cortos.
@@ -122,12 +123,11 @@ daily_report: true
 realtime:
   enabled: false
   max_lines: 100
-  scanner_source: "ibkr:1h"   # velas de los activos que trae el escáner (mismo marco de 1 h que el almacén)
-  # Decisión #47: los valores del escáner se reparten entre velas de 15 min, 30 min y 1 h (cada símbolo, siempre en
-  # el mismo marco: no cambia de un día a otro). Las de 15 y 30 min se guardan aparte (<store_path>/marco_15m y
-  # marco_30m). Con yahoo, las de 15/30 min solo traen ~60 días de historia. [] = todos en el marco de scanner_source.
-  # También vale "1d" (solo o junto a los demás): esos valores deciden una vez al día, una hora después del cierre, y
-  # la orden entra en la apertura siguiente. Sus velas salen de Yahoo (<store_path>/marco_1d) y no tienen decisiones
-  # extra a media sesión (live_analysis).
-  scanner_timeframes: ["15m", "30m", "1h"]
+  scanner_source: "ibkr:1h"   # velas de los activos que trae el escáner (las de 1 día salen siempre de Yahoo)
+  # En qué velas opera cada valor del escáner. Decisión #56: todos en 1 día. Deciden una vez al día, una hora después
+  # del cierre, y la orden entra en la apertura siguiente; no tienen decisiones extra a media sesión (live_analysis).
+  # También valen "15m", "30m" y "1h", solos o mezclados: cada símbolo va siempre en el mismo marco, repartidos por su
+  # nombre (con yahoo, las de 15 y 30 min solo traen ~60 días de historia). [] = todos en el marco de scanner_source.
+  # Para volver a la decisión #47: ["15m", "30m", "1h"].
+  scanner_timeframes: ["1d"]
   record_path: engine_state/realtime_universe.json

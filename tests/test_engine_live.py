@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -16,8 +18,13 @@ from core.market_calendar import UsMarketCalendar
 from data.config import DataConfig, load_data_config
 from data.models import RawBar
 from data.store import BarStore, MemoryBackend, ParquetBackend
+from engine.daily_report import AFTER_DAILY_BARS, DEFAULT_AFTER
 from engine.journal import MemoryJournal
 from engine.live import (
+    DAILY_TRIES,
+    OPEN_LOOK,
+    OPENING,
+    QUEUED_POLL,
     LiveAsset,
     LiveConfig,
     LiveSession,
@@ -25,6 +32,7 @@ from engine.live import (
     build_session,
     held_instruments,
     market_open,
+    opening_pause,
     pid_alive,
     process_lock,
     refresh_bars,
@@ -304,6 +312,106 @@ def test_un_dia_entero_con_velas_de_1_dia(tmp_path: Path) -> None:
     assert held_instruments(make_settings(tmp_path)) == [SPY]  # la posición, una sola vez aunque tenga su stop vivo
 
 
+def test_la_decision_del_dia_se_reintenta_con_la_bolsa_cerrada(tmp_path: Path) -> None:
+    """El bucle solo daba pasos hasta 10 minutos tras las 17:00 de Nueva York: si fallaba Yahoo o el equipo estaba
+    apagado, al abrir ya era tarde y se perdía la decisión del día."""
+    source = FakeSource()
+    s, _, _, _ = session(tmp_path, source, assets=(LiveAsset(SPY, "yahoo:1d"),))
+    assert isinstance(s, LiveSession)
+    thursday, friday = day(402), day(403)
+    assert friday.weekday() == 4
+    s.run_once(thursday + timedelta(minutes=61))
+    assert s.engine.last_decided(SPY) == thursday
+    assert not s.wants_daily_step(thursday + timedelta(hours=8)), "ya está decidida: no hay nada que hacer de noche"
+    assert not s.wants_daily_step(friday + timedelta(minutes=59)), "la vela del viernes aún no es definitiva"
+
+    source.fail = True
+    night = friday + timedelta(minutes=75)
+    assert s.wants_daily_step(night)
+    s.run_once(night)
+    assert not s.wants_daily_step(night + timedelta(minutes=5)), "no se insiste en cada vuelta del bucle"
+    for tries in range(1, 6):  # mientras falle a todos, sigue
+        assert s.wants_daily_step(night + tries * timedelta(minutes=30))
+        s.run_once(night + tries * timedelta(minutes=30))
+    source.fail = False
+    saturday = friday + timedelta(hours=20)
+    assert s.wants_daily_step(saturday)
+    s.run_once(saturday)
+    assert s.engine.last_decided(SPY) == friday
+    assert not s.wants_daily_step(saturday + timedelta(hours=1))
+
+
+def test_un_paso_que_falla_no_cuenta_como_decidido(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """De noche IBKR se reinicia: con las velas ya guardadas, solo falta decidir."""
+    s, _, _, store = session(tmp_path, FakeSource(), assets=(LiveAsset(SPY, "yahoo:1d"),))
+    assert isinstance(s, LiveSession)
+    night = day(403) + timedelta(hours=3)
+    assert s.wants_daily_step(night)
+    with monkeypatch.context() as broken:
+
+        def down(now: datetime) -> object:
+            raise ConnectionError("IBKR no responde")
+
+        broken.setattr(s.engine, "step", down)
+        with pytest.raises(ConnectionError):
+            s.run_once(night)
+    assert store.last_timestamp(SPY) == day(403) and s.daily_tries == {}
+    assert s.wants_daily_step(night + timedelta(minutes=30))
+    s.run_once(night + timedelta(minutes=30))
+    assert s.engine.last_decided(SPY) == day(403)
+
+
+def test_un_valor_sin_vela_no_tiene_al_motor_dando_pasos_toda_la_noche(tmp_path: Path) -> None:
+    """Un valor suspendido no va a tener vela. Uno que entra en la lista de noche, sí: se decide antes de que abra."""
+    names = [Instrument(n, AssetClass.ETF) for n in ("QQQ", "IWM", "DIA")]
+
+    class Partial(FakeSource):
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            return [] if instrument.symbol == "DIA" else super().fetch(instrument, start, end)
+
+    def assets(*instruments: Instrument) -> tuple[LiveAsset, ...]:
+        return tuple(LiveAsset(i, "yahoo:1d") for i in instruments)
+
+    first, _, _, _ = session(tmp_path, Partial(), assets=assets(SPY, names[0], names[2]))
+    assert isinstance(first, LiveSession)
+    evening = day(403) + timedelta(minutes=61)
+    for minutes in (0, 5, 10):
+        first.run_once(evening + timedelta(minutes=minutes))
+    assert list(first.daily_tries.values()) == [DAILY_TRIES]
+    assert not first.wants_daily_step(evening + timedelta(hours=1))
+
+    second, _, _, _ = session(tmp_path, Partial(), assets=assets(SPY, *names))
+    assert isinstance(second, LiveSession)
+    second.continue_from(first)
+    night = evening + timedelta(hours=7)
+    assert second.wants_daily_step(night)
+    second.run_once(night)
+    assert second.engine.last_decided(names[1]) == day(403) and second.engine.last_decided(names[2]) is None
+    assert not second.wants_daily_step(night + timedelta(hours=1))
+
+
+def test_con_ordenes_en_cola_se_mira_a_menudo_nada_mas_abrir() -> None:
+    """Las entradas de velas de 1 día se ejecutan todas al abrir, y su stop sale en el paso que las ve ejecutadas."""
+    opens = datetime(2024, 3, 4, 14, 30, tzinfo=UTC)  # lunes
+    five, second = timedelta(minutes=5), timedelta(seconds=1)
+
+    def pause(now: datetime, sent: datetime | None = None, instrument: Instrument = SPY) -> timedelta:
+        pending = {} if sent is None else {instrument: SimpleNamespace(submitted_at=sent)}
+        fake: Any = SimpleNamespace(engine=SimpleNamespace(pending=pending))
+        return opening_pause(fake, now, five)
+
+    friday = opens - timedelta(days=2, hours=16)
+    assert pause(opens - timedelta(hours=1), friday) == five
+    assert pause(opens - 60 * second, friday) == 60 * second + OPEN_LOOK, "se despierta al abrir, no 4 minutos después"
+    assert pause(opens + OPEN_LOOK, friday) == QUEUED_POLL
+    assert pause(opens + OPENING, friday) == five, "un valor suspendido no acelera el motor todo el día"
+    assert pause(opens - 60 * second) == pause(opens + OPEN_LOOK) == five  # sin órdenes, el ritmo de siempre
+    assert pause(opens + 60 * second, opens + 30 * second) == five  # enviada con la bolsa abierta: su stop ya salió
+    assert pause(opens - 60 * second, friday, Instrument("BTC/USD", AssetClass.CRYPTO)) == five
+    stub: Any = SimpleNamespace()
+    assert opening_pause(stub, opens, five) == five
+
+
 def test_datos_viejos_se_avisan_y_no_se_decide(tmp_path: Path) -> None:
     source = FakeSource()
     s, client, journal, _ = session(tmp_path, source)
@@ -389,6 +497,75 @@ def test_bucle_solo_da_pasos_con_el_mercado_abierto(tmp_path: Path, monkeypatch:
     ParquetBackend(subfolder(tmp_path, "15m")).save(gone, [Bar(gone, closed, closed, 10, 11, 9, 10, 100)])
     assert len(learned_from) == 1
     assert len(learned_from[0].latest(gone, as_of=clock_now[0], count=5)) == 1
+
+
+def test_bucle_con_velas_de_1_dia_decide_de_noche_y_vigila_la_apertura(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import engine.live as live
+
+    opens = datetime(2024, 3, 4, 14, 30, tzinfo=UTC)  # lunes
+    steps: list[datetime] = []
+
+    class Session:
+        broker = SimpleNamespace(disconnect=lambda: None)
+        engine = SimpleNamespace(pending={})
+        wants = True
+
+        def has_commands(self) -> bool:
+            return False
+
+        def wants_daily_step(self, now: datetime) -> bool:
+            wants, self.wants = self.wants, False
+            return wants
+
+        def run_once(self, now: datetime) -> object:
+            steps.append(now)
+            if now < opens:
+                self.engine.pending = {SPY: SimpleNamespace(submitted_at=now)}
+            elif len(steps) == 4:
+                self.engine.pending = {}  # el tercer paso tras abrir ya la ve ejecutada
+            return SimpleNamespace(fills=(), decisions=())
+
+    clock = [datetime(2024, 3, 2, 3, 0, tzinfo=UTC)]  # noche del viernes: el equipo estaba apagado a las 17:00
+
+    def sleep(seconds: float) -> None:
+        clock[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(live, "build_session", lambda **kw: Session())
+    monkeypatch.setattr(live, "_load_actions", lambda *a: None)
+    monkeypatch.setattr(live, "auto_retrain", lambda *a: None)
+    engine_config = EngineConfig(journal_path=tmp_path / "j.jsonl")
+    monkeypatch.setattr(EngineConfig, "from_config", classmethod(lambda cls: engine_config))
+    config = live_config(tmp_path, store_path=tmp_path, assets=(LiveAsset(SPY, "yahoo:1d"),))
+    monkeypatch.setattr(live.LiveConfig, "from_config", classmethod(lambda cls: config))
+    code = live.main(["--bucle", "--pasos", "5"], clock=lambda: clock[0], sleep=sleep, client_factory=object)
+    assert code == 0
+    assert steps[0] == datetime(2024, 3, 2, 3, 0, tzinfo=UTC), "decide aunque la bolsa esté cerrada"
+    after = [(at - opens).total_seconds() for at in steps[1:]]
+    assert after[:3] == [10, 20, 40], "nada más abrir y cada 20 s como mucho hasta ver la orden ejecutada"
+    assert after[3] == 320, "luego, el ritmo de siempre: cada 5 minutos y 20 segundos"
+
+
+@pytest.mark.parametrize(("source", "after"), [("yahoo:1d", AFTER_DAILY_BARS), ("yahoo:1h", DEFAULT_AFTER)])
+def test_el_resumen_del_dia_espera_a_lo_que_se_decide_tras_el_cierre(tmp_path: Path, source: str, after: time) -> None:
+    from engine.journal import JsonlJournal
+    from engine.live import _open_session
+
+    journal = JsonlJournal(tmp_path / "journal.jsonl")
+    s = _open_session(
+        live_config(tmp_path, assets=(LiveAsset(SPY, source),)),
+        FakeIbkrClient(),
+        make_settings(tmp_path),
+        BarStore(MemoryBackend()),
+        load_data_config(),
+        journal,
+        EngineConfig(lookback_bars=300, state_path=tmp_path / "state.json"),
+        10_000.0,
+        day(1),
+    )
+    assert s.daily_report is not None and s.daily_report.after == after
+    journal.close()
 
 
 def test_modelo_ml_aprobado_cambia_los_pesos_del_director(tmp_path: Path) -> None:

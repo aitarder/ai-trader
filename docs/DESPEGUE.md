@@ -64,9 +64,10 @@ Al abrir la app sale el asistente. En «¿Dónde corre el bot?» → **Este orde
 4. Comprobar que el **capital de paper** del Panel es el que quieren (se cambia ahí mismo, pide confirmación).
 5. Cerrar la ventana: la app sigue en la **bandeja** (icono junto al reloj) y el bot sigue operando.
 
-## 5. Comprobar que funciona (en horario de bolsa: 15:30–22:00 en Canarias)
+## 5. Comprobar que funciona (en horario de bolsa: 14:30–21:00 en Canarias)
 
-- **Salud** en verde; **Mercado en vivo** muestra activos y votos; el **Diario** apunta decisiones cada hora.
+- **Salud** en verde; **Mercado en vivo** muestra activos y votos; el **Diario** apunta decisiones una vez al día, poco
+  después de las 22:00 de Canarias (velas de 1 día, decisión #56), y la orden entra en la apertura siguiente.
 - Al día siguiente: el informe de apertura en *Paper y real*, y avisos en el móvil.
 - Recuérdale el **botón rojo Parar todo** (Panel o icono de la bandeja) y que el **dinero real sigue apagado**.
 

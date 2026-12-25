@@ -210,6 +210,28 @@ def test_salud_ve_que_no_llegan_velas_con_la_bolsa_abierta(tmp_path: Path, monke
     assert problems(christmas, datetime(2026, 12, 24, 18, 0, tzinfo=UTC)) == []
 
 
+def test_salud_con_velas_diarias_no_avisa_tras_un_puente(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """El lunes 28-12, de 21:00 a 22:00 UTC, la última vela diaria (la del jueves) pasaba de 4 días y la app avisaba de
+    que todas iban atrasadas, justo antes de decidir. Si de verdad falta la del día, sí avisa."""
+    config = replace(LiveConfig.from_config(), assets=(LiveAsset(stock("AAPL"), "yahoo:1d"),))
+    monkeypatch.setattr(LiveConfig, "from_config", classmethod(lambda cls: config))
+    got = funcional.default_health_inputs(Paths(tmp_path, tmp_path / "j.jsonl", tmp_path))  # type: ignore[arg-type]
+    assert got is not None
+
+    def problems(now: datetime, last_bar: datetime) -> list[str]:
+        s = status_file(tmp_path, now - timedelta(minutes=3))
+        there = replace(got, bars_end=lambda _: last_bar, probe=lambda *_: True)
+        return funcional.health(s, there, now)["problemas"]  # type: ignore[arg-type, no-any-return]
+
+    wednesday, thursday, monday = (datetime(2026, 12, d, 21, 0, tzinfo=UTC) for d in (23, 24, 28))
+    late = ["Vela atrasada: AAPL."]
+    assert problems(datetime(2026, 12, 28, 15, 0, tzinfo=UTC), thursday) == []
+    assert problems(datetime(2026, 12, 28, 21, 30, tzinfo=UTC), thursday) == []
+    assert problems(datetime(2026, 12, 28, 22, 5, tzinfo=UTC), monday) == []
+    assert problems(datetime(2026, 12, 28, 23, 0, tzinfo=UTC), thursday) == late  # la del lunes no ha llegado
+    assert problems(datetime(2026, 12, 28, 15, 0, tzinfo=UTC), wednesday) == late  # falta la de Nochebuena
+
+
 def test_salud_ultima_decision_bloqueada(tmp_path: Path) -> None:
     at = NOW - timedelta(minutes=10)
     p = TradeProposal(SPY, at, Direction.LONG, 0.6, 0.01, 0.05, (signal("a", Direction.LONG, at),), "t")

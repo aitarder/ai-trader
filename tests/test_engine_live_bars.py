@@ -312,6 +312,34 @@ def test_no_se_pide_a_yahoo_una_vela_que_aun_no_puede_dar() -> None:
     assert due(FRIDAY - timedelta(days=5), OPEN)  # días atrasada
 
 
+def test_un_valor_de_1_dia_no_va_en_directo_y_sus_velas_siguen_saliendo_de_yahoo() -> None:
+    """Con todo el escáner en 1 día la conexión de Finnhub se queda sin valores, y el motor va como siempre."""
+    market = Market()
+    market.start((AAPL, "1d"))
+    assert market.live._frames == {}
+    market.live.set_assets([(AAPL, "1d"), (MSFT, "15m")])
+    assert market.live._frames == {MSFT: "15m"}
+    market.trade_until(OPEN + timedelta(hours=2))
+    close = OPEN + timedelta(hours=6, minutes=30)
+
+    class Yahoo:
+        name = "yahoo"
+
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            market.asked.append(instrument.symbol)
+            return [RawBar(close, 100.0, 103.0, 99.0, 102.0, 1e6)]
+
+    def refresh(now: datetime) -> list[str]:
+        return refresh_bars(
+            market.assets, market.store, CFG, now, refresh_days=10, history_start=OPEN - timedelta(days=30),
+            source_factory=lambda spec, c: Yahoo(), live=market.live, workers=1,
+        )  # fmt: skip
+
+    assert refresh(OPEN + timedelta(hours=2)) == [] and market.asked == [], "en la sesión no se pide nada"
+    assert refresh(close + timedelta(hours=1)) == [] and market.asked == ["AAPL"]
+    assert [b.timestamp for b in market.bars()] == [close]
+
+
 def test_el_bucle_abre_una_conexion_la_da_a_la_sesion_y_la_cierra(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

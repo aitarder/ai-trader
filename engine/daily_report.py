@@ -15,12 +15,13 @@ Lee el diario del motor (``journal.jsonl``, la fuente de verdad) y, tras el cier
 Para el móvil, :meth:`DailyReport.phone_text` lo resume en pocas líneas: lo ganado o perdido en el día y, por cada
 operación cerrada, su resultado neto, por qué entró (votos y Monte Carlo) y por qué salió (stop, salida parcial o
 cierre del motor); y por qué entró cada operación abierta hoy. Va en la nota del diario (líneas tras la primera) y
-llega como aviso «Resumen del día» a la hora del informe (~21:20 en Canarias, fuera del silencio de clase).
+llega como aviso «Resumen del día» a la hora del informe (~22:20 en Canarias; ~21:20 sin velas de 1 día).
 
 El día es el de la bolsa de Nueva York (las horas del diario están en UTC). :class:`DailyReportRunner` lo lanza solo
-desde el bucle en vivo una vez por día de bolsa a partir de ``after`` (16:20 de Nueva York): si el motor estaba
-parado a esa hora, lo hace en cuanto vuelve. Apunta una nota ``informe diario: ...`` en el diario, que la app y los
-avisos al móvil (``product_api.notificaciones``) enseñan. Solo lee y explica: nunca cambia nada de la operativa.
+desde el bucle en vivo una vez por día de bolsa a partir de ``after`` (17:20 de Nueva York si algún valor va con velas
+de 1 día, que se deciden a las 17:00; si no, 16:20): si el motor estaba parado a esa hora, lo hace en cuanto vuelve.
+Apunta una nota ``informe diario: ...`` en el diario, que la app y los avisos al móvil (``product_api.notificaciones``)
+enseñan. Solo lee y explica: nunca cambia nada de la operativa.
 
 Uso a mano: ``python -m engine.daily_report [--diario engine_state/journal.jsonl] [--dia AAAA-MM-DD]``.
 """
@@ -46,6 +47,7 @@ from engine.trade_ledger import TradeLedger
 
 NY = ZoneInfo("America/New_York")
 DEFAULT_AFTER = time(16, 20)  # 20 min tras el cierre de Nueva York: ya están las últimas ejecuciones del día
+AFTER_DAILY_BARS = time(17, 20)  # con velas de 1 día se decide a las 17:00: antes, el informe se quedaba sin ellas
 STATE_NAME = "informe_diario.json"
 NOTE_PREFIX = "informe diario: "
 PHONE_LIMIT = 3000  # letras del resumen para el móvil (ntfy admite 4 KB por aviso)
@@ -166,6 +168,7 @@ class DailyReport:
     equity_end: float | None = None
     costs: float = 0.0
     entries: list[str] = field(default_factory=list)  # entradas aprobadas, en lenguaje llano
+    queued: list[str] = field(default_factory=list)  # las decididas tras el cierre: entran en la próxima apertura
     exits: list[str] = field(default_factory=list)  # cierres decididos por el motor, en lenguaje llano
     closed: list[ClosedTrade] = field(default_factory=list)
     discards: list[Discard] = field(default_factory=list)
@@ -194,6 +197,8 @@ class DailyReport:
             parts.append(text)
         entries, closed = count(len(self.entries), "entrada", "entradas"), count(len(self.closed), "cierre", "cierres")
         parts.append(f"{entries}, {closed} ({_signed(self.realized, 0)} $ netos)")
+        if self.queued:
+            parts.append(f"{count(len(self.queued), 'entrada', 'entradas')} para la próxima apertura")
         ranking = self.ranking()
         if ranking:
             label, n, _, _ = ranking[0]
@@ -235,6 +240,9 @@ class DailyReport:
         if self.entries:
             lines.append(f"Abiertas hoy ({len(self.entries)}):")
             lines += [f"• {e}" for e in self.entries]
+        if self.queued:
+            lines.append(f"Para la próxima apertura ({len(self.queued)}):")
+            lines += [f"• {e}" for e in self.queued]
         ranking = self.ranking()
         if ranking:
             lines.append(f"Lo que más frenó: {ranking[0][0].lower()} ({ranking[0][1]} de {len(self.discards)}).")
@@ -270,6 +278,8 @@ class DailyReport:
         exits = count(len(self.exits), "cierre decidido", "cierres decididos")
         lines.append(f"## Operaciones ({count(len(self.entries), 'entrada', 'entradas')}, {exits})")
         lines += [f"- {t}" for t in self.entries + self.exits] or ["- Ninguna."]
+        if self.queued:
+            lines += ["", "Para la próxima apertura:", *(f"- {t}" for t in self.queued)]
         if self.closed:
             lines.append("")
             lines.append("Cerradas hoy (neto de costes):")
@@ -303,8 +313,13 @@ class DailyReport:
 
 
 def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport:
-    """Informe del día de bolsa ``day`` (Nueva York) a partir de TODAS las líneas del diario (en orden)."""
+    """Informe del día de bolsa ``day`` (Nueva York) a partir de TODAS las líneas del diario (en orden).
+
+    Una entrada decidida con la bolsa cerrada (velas de 1 día) cuenta como abierta el día en que se ejecuta. Hasta
+    entonces, si se decidió tras el cierre de ``day``, sale aparte: espera a la próxima apertura."""
     report = DailyReport(day)
+    calendar = UsMarketCalendar()
+    waiting: dict[str, tuple[datetime, str]] = {}  # entradas decididas con la bolsa cerrada, aún sin ejecutar
     ledgers: dict[str, TradeLedger] = {}
     positions: dict[str, float] = {}
     why_in: dict[str, str] = {}  # última entrada aprobada por valor (su porqué)
@@ -331,6 +346,9 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
             fill = fill_from_dict(dict(entry))
             sym = fill.instrument.symbol
             before = positions.get(sym, 0.0)
+            if abs(before) < 1e-9 or (before > 0) == (fill.quantity > 0):  # abre o aumenta
+                _, text = waiting.pop(sym, (at, ""))
+                report.entries += [text] if text and d == day else []
             trail = _track_fill(trails, why_in, why_out, sym, before, fill.quantity)
             positions[sym] = before + fill.quantity
             if abs(positions[sym]) < 1e-9:
@@ -352,9 +370,15 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
                     ledgers[sym].on_split(instrument_from_dict(entry["instrument"]), split[0])
         elif kind == "decision":
             _remember_decision(entry, why_in, why_out)
-            if d == day:
+            text = _entry_text(entry)
+            if text and not calendar.is_open(at):
+                waiting[_symbol(entry)] = (at, text)
+                continue
+            if text:
+                waiting.pop(_symbol(entry), None)  # la anterior no llegó a ejecutarse
+            if day in (d, _session_day(at, calendar)):
                 _add_decision(report, entry, at)
-        elif d == day and kind == "note":
+        elif kind == "note" and day in (d, _session_day(at, calendar)):
             message = str(entry.get("message", ""))
             if _NOTE_DISCARDS.match(message):
                 reason = message.removeprefix(DIRECTOR_PREFIX)
@@ -362,7 +386,26 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
                 head = reason if message.startswith(DIRECTOR_PREFIX) else reason.split(" (")[0]
                 report.discards.append(Discard(at, _symbol(entry), classify(head), head))
     report.open_positions = positions
+    session = calendar.session(day)
+    if session is not None:
+        report.queued = [text for at, text in waiting.values() if at >= session[1]]
     return report
+
+
+def _session_day(at: datetime, calendar: UsMarketCalendar) -> date:
+    """Día de bolsa en cuyo informe va lo ocurrido en ``at``: en fin de semana o festivo, el de la sesión siguiente."""
+    day = ny_day(at)
+    while not calendar.is_trading_day(day):
+        day += timedelta(days=1)
+    return day
+
+
+def _entry_text(entry: Mapping[str, Any]) -> str:
+    """La entrada aprobada, en lenguaje llano; vacío si es un cierre o ``risk/`` la bloqueó."""
+    verdict = entry.get("verdict") or {}
+    if verdict.get("decision") == "block" or (verdict.get("proposal") or {}).get("direction") == "flat":
+        return ""
+    return explain(entry) or ""
 
 
 def _remember_decision(entry: Mapping[str, Any], why_in: dict[str, str], why_out: dict[str, str]) -> None:

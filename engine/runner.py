@@ -67,6 +67,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
+from core.market_calendar import NEW_YORK, UsMarketCalendar
 from data.corporate_actions import ActionKind, CorporateAction, CorporateActionSource, newly_applicable
 from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
@@ -416,6 +417,24 @@ class Engine:
         if self.ledger.on_fill(fill, stop_hint):
             self._push_outcomes()
 
+    def _entry_at(self, instrument: Instrument, now: datetime) -> datetime:
+        """Cuándo se ejecutaría una entrada enviada ahora: ya o, con su bolsa cerrada, en la apertura siguiente.
+
+        El calendario y los resultados se miran para ese momento. Con velas de 1 día se decide tras el cierre: mirando
+        la hora de la decisión, la víspera de la Fed o de unos resultados pasaba por un día cualquiera.
+        """
+        if self.sessions is None or instrument.asset_class not in _SESSION_CLASSES:
+            return now
+        session = self.sessions.close_for(instrument)
+        if session.open_time is None:
+            return now
+        if session.timezone == NEW_YORK:
+            return max(now, UsMarketCalendar().next_session(now)[0])
+        today = now.astimezone(ZoneInfo(session.timezone)).date()
+        if today.weekday() < 5 and now < session.close_utc(today):
+            return max(now, session.open_utc(today))
+        return session.next_open_after(now)
+
     def _calendar_blocks(self, instrument: Instrument, now: datetime, positions: Mapping[Instrument, Position]) -> bool:
         """True si el calendario prohíbe ABRIR en este activo ahora (con posición abierta no se consulta)."""
         if instrument in positions:
@@ -424,7 +443,7 @@ class Engine:
             return True
         if self.calendar is None:
             return False
-        check = self.calendar.entry_check(instrument, now)
+        check = self.calendar.entry_check(instrument, self._entry_at(instrument, now))
         if not bool(check.blocked):
             return False
         self.journal.record_note(
@@ -433,11 +452,12 @@ class Engine:
         return True
 
     def _earnings_blocks(self, instrument: Instrument, now: datetime) -> bool:
-        """Decisión #50: True si la acción presenta resultados a ``earnings_blackout_days`` días de bolsa o menos."""
+        """Decisión #50: True si la entrada cae a ``earnings_blackout_days`` días de bolsa o menos de los resultados."""
         days = self.config.earnings_blackout_days
         if days <= 0 or self.earnings is None or instrument.asset_class is not AssetClass.STOCK:
             return False
-        release = near_release(self.earnings.release_dates(instrument.symbol, now), now, days)
+        entry = self._entry_at(instrument, now)
+        release = near_release(self.earnings.release_dates(instrument.symbol, now), entry, days)
         if release is None:
             return False
         if self._earnings_noted.get(instrument) == release:
@@ -456,7 +476,7 @@ class Engine:
         instrument = proposal.instrument
         if self.calendar is None or proposal.direction is Direction.FLAT or instrument in positions:
             return proposal
-        mult = float(self.calendar.risk_multiplier(instrument, now))
+        mult = float(self.calendar.risk_multiplier(instrument, self._entry_at(instrument, now)))
         if not math.isfinite(mult) or mult >= 1.0:
             return proposal
         if mult <= 0:
@@ -465,7 +485,7 @@ class Engine:
         return replace(
             proposal,
             proposed_fraction=proposal.proposed_fraction * mult,
-            reason=f"{proposal.reason}; calendario: riesgo x{mult:.2f} por evento hoy",
+            reason=f"{proposal.reason}; calendario: riesgo x{mult:.2f} por evento ese día",
         )
 
     # ------------------------------------------------------------------------------------------ controles
@@ -477,6 +497,10 @@ class Engine:
     @property
     def pending(self) -> Mapping[Instrument, PendingOrder]:
         return dict(self._state.pending)
+
+    def last_decided(self, instrument: Instrument) -> datetime | None:
+        """Cierre de la última vela de ``instrument`` ya evaluada (se conserva tras un reinicio), o ``None``."""
+        return self._state.last_seen.get(instrument)
 
     @property
     def stops(self) -> Mapping[Instrument, StopInfo]:
@@ -1372,14 +1396,18 @@ class Engine:
 
         Con calendario (decisión #32) y una vela diaria de acciones, ETF o índices: tarde solo si la siguiente sesión
         de su mercado ya abrió. Así la vela del viernes sirve hasta la apertura del lunes (con la regla por periodos
-        se perdía si el paso corría en fin de semana). Festivos: fuera de alcance. En lo demás (cripto, forex, futuros,
-        sin calendario, sin hora de apertura, velas intradía): ha pasado otro periodo entero desde su cierre.
+        se perdía si el paso corría en fin de semana). En Nueva York, con sus festivos: la del jueves 24 de diciembre
+        sirve hasta la apertura del lunes 28. En lo demás (cripto, forex, futuros, sin calendario, sin hora de
+        apertura, velas intradía): ha pasado otro periodo entero desde su cierre.
         """
         last = bars[-1]
         if self.sessions is not None and instrument.asset_class in _SESSION_CLASSES:
             session = self.sessions.close_for(instrument)
             if session.open_time is not None and session.is_session_close(last.timestamp):
-                opens = session.next_open_after(last.timestamp)
+                if session.timezone == NEW_YORK:
+                    opens = UsMarketCalendar().next_session(last.timestamp)[0]
+                else:
+                    opens = session.next_open_after(last.timestamp)
                 if now >= opens:
                     return f"la siguiente sesión abrió el {opens.isoformat()}"
                 return None
