@@ -1284,11 +1284,16 @@ def _close_session(session: LiveSession) -> None:
 
 
 def held_instruments(settings: IbkrSettings) -> list[Instrument]:
-    """Activos con posición abierta según el libro propio (S29: nunca salen del universo del día).
+    """Activos con posición abierta u orden en curso según el libro propio (S29: nunca salen del universo del día).
+
+    Con velas diarias la entrada se envía tras el cierre y espera a la apertura, y la lista cambia entre medias: sin
+    contar las órdenes, el valor podía salir de ella y abrirse la posición fuera del universo.
 
     Si el libro no se puede leer, lanza: decir «no hay posiciones» las dejaba fuera del universo, sin velas ni stops."""
     ledger = Ledger.load(settings.ledger_path)
-    return [p.instrument for p in ledger.positions.values() if p.quantity != 0]
+    held = [p.instrument for p in ledger.positions.values() if p.quantity != 0]
+    ordered = [o.instrument for o in ledger.orders.values() if not o.status.is_terminal and not o.protective]
+    return list(dict.fromkeys([*held, *ordered]))
 
 
 def _plan_of_the_day(

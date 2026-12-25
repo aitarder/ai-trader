@@ -23,6 +23,7 @@ from engine.live import (
     LiveSession,
     LockedError,
     build_session,
+    held_instruments,
     market_open,
     pid_alive,
     process_lock,
@@ -285,6 +286,7 @@ def test_un_dia_entero_con_velas_de_1_dia(tmp_path: Path) -> None:
 
     s.run_once(closed + timedelta(minutes=66))  # type: ignore[attr-defined]
     assert client.placed == [order] and not client.cancel_requests, "la orden se queda en cola hasta la apertura"
+    assert held_instruments(make_settings(tmp_path)) == [SPY], "aunque la lista cambie de noche, el valor sigue en ella"
 
     opens, closes = calendar.next_session(closed + timedelta(hours=2))
     client.midnight()
@@ -299,6 +301,7 @@ def test_un_dia_entero_con_velas_de_1_dia(tmp_path: Path) -> None:
         now += timedelta(minutes=30)
     assert len(journal.decisions) == decided, "sin vela nueva no decide"
     assert len(source.calls) == asked, "ni pide velas"
+    assert held_instruments(make_settings(tmp_path)) == [SPY]  # la posición, una sola vez aunque tenga su stop vivo
 
 
 def test_datos_viejos_se_avisan_y_no_se_decide(tmp_path: Path) -> None:
