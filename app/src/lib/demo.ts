@@ -30,6 +30,7 @@ import {
   demoPanel, demoWeekly,
 } from "./demoFuncional";
 import { demoEquipoRequest } from "./demoEquipo";
+import { demoCompeticion } from "./demoCompeticion";
 import { demoPantallasRequest } from "./demoPantallas";
 import { demoJustificaciones } from "./demoPorQue";
 import { demoNoticiasRequest } from "./demoNoticias";
@@ -389,6 +390,7 @@ export async function demoRequest<T>(method: string, path: string, body: unknown
     if (news !== undefined) return news as T;
   }
 
+  if (route === "GET /competicion") return demoCompeticion(now) as T;
   if (method === "GET") {
     const screen = demoPantallasRequest(url.pathname, now); // S30
     if (screen !== undefined) return screen as T;

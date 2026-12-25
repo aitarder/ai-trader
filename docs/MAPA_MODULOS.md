@@ -51,6 +51,9 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
 | Panel semanal por estrategia (dinero mal repartido, estado o validación raros) | `product_api/panel_estrategias.py` | `app/src/views/PanelEstrategias.tsx`, `engine/strategy_roster.py` (`validation_results.json`), `tests/test_product_api_panel_estrategias.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
+| Competición de bots simulados: no avanza, un perfil no opera, resultado raro, split | `engine/competition.py` (velas, splits, reanudar, un día), `engine/paper_twin.py` (montar un perfil) | `engine_state/logs/competicion.log`, `engine_state/paper/<perfil>/punto.json`, `backtest_and_sim/sim_state.py`, `config/paper_twin.example.yaml`, `tests/test_engine_competition.py` |
+| Competición: el puesto, el veredicto o las cuentas de la tabla | `engine/competition_score.py` | `engine_state/paper/clasificacion.json`, `tests/test_engine_competition_score.py` |
+| La competición no se lanza de noche, o sigue viva al cerrar la app | `product_api/competicion.py` | `engine_state/paper/_listas/`, `tests/test_product_api_competicion.py` |
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
 | No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
 | No abre en días de resultados, o abre y no debía | `engine/runner.py` (`_earnings_blocks`), `engine/earnings_dates.py` (sin fecha de Yahoo no bloquea) | `config/engine.example.yaml` → `earnings_blackout_days`, `tests/test_engine_stop_rules.py` |
@@ -105,6 +108,7 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 | `Estadisticas` | `/estadisticas` | `stats.py` |
 | `MonteCarlo` | `/montecarlo`, `/montecarlo/activo` | `charts.py` |
 | `Backtests`, `Comparar` | `/backtests`, `/backtests/comparar` | `app.py`, `funcional_routes.py` |
+| `Competicion` | `/competicion` | `competicion.py` → `engine/competition.py` |
 | `Validacion` | `/validacion` | `validacion.py` → `tools/validar_todo.py` |
 | `Estrategias` | `/estrategias`, `/estrategias/semanal` | `app.py`, `panel_estrategias.py` |
 | `Aprendizaje` | `/aprendizaje*` | `aprendizaje.py` |
