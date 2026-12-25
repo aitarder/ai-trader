@@ -3,9 +3,9 @@ import type { Competicion, PerfilCarrera } from "./typesCompeticion";
 // Datos de ejemplo de la competición (modo demostración).
 
 const VERSIONES = [
-  { id: "diario", nombre: "Velas de 1 día", que_cambia: "Las mismas estrategias, pero decide una vez al día tras el cierre" },
-  { id: "diario-compras", nombre: "1 día, solo compras", que_cambia: "Como el de 1 día, pero nunca apuesta a la baja" },
-  { id: "actual", nombre: "El bot de hoy", que_cambia: "Las mismas estrategias y velas (15 min, 30 min y 1 h) que la cuenta paper" },
+  { id: "actual", nombre: "El bot de hoy", que_cambia: "Las mismas estrategias y velas que la cuenta paper (1 día; decide tras el cierre y entra en la apertura siguiente)" },
+  { id: "diario-compras", nombre: "1 día, solo compras", que_cambia: "Las mismas estrategias en velas de 1 día, pero nunca apuesta a la baja" },
+  { id: "intradia", nombre: "El bot de antes", que_cambia: "Las mismas estrategias, pero en velas de 15 min, 30 min y 1 h, como hasta el 25 de diciembre" },
   { id: "aspirantes", nombre: "Estrategias nuevas", que_cambia: "Solo las tres que aún no votan, en velas de 1 h" },
 ];
 const PASO = [0.12, 0.08, -0.05, -0.11]; // % medio al día

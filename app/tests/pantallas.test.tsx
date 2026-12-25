@@ -291,9 +291,9 @@ describe("Competición", () => {
     renderWithApp(<Competicion />);
     const rows = within((await screen.findByText("Quién va ganando")).closest(".card") as HTMLElement).getAllByRole("row");
     expect(rows).toHaveLength(5);
-    expect(rows[1]!.textContent).toContain("1. Velas de 1 día");
+    expect(rows[1]!.textContent).toContain("1. El bot de hoy");
     expect(screen.getByText("Aún es pronto")).toBeTruthy();
-    expect(screen.getByText(/va primero «Velas de 1 día»/)).toBeTruthy();
+    expect(screen.getByText(/va primero «El bot de hoy»/)).toBeTruthy();
     expect(screen.getByText("Comprar el S&P 500 y esperar")).toBeTruthy();
   });
 
@@ -302,7 +302,7 @@ describe("Competición", () => {
     api.on("GET /competicion", { ...data, clasificacion: null });
     const { unmount } = renderWithApp(<Competicion />);
     expect(await screen.findByText("Empieza en la próxima sesión de bolsa")).toBeTruthy();
-    expect(screen.getByText("El bot de hoy")).toBeTruthy();
+    expect(screen.getByText("El bot de antes")).toBeTruthy();
     unmount();
     api.on("GET /competicion", { ...data, clasificacion: null, encendida: false, problema: "La última simulación no terminó." });
     renderWithApp(<Competicion />);

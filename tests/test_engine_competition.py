@@ -187,7 +187,7 @@ def test_sesiones_pendientes(tmp_path: Path) -> None:
     root = tmp_path / "paper"
     friday = datetime(2026, 12, 18, 22, 0, tzinfo=UTC)  # 17:00 en Nueva York: aún falta la vela diaria
     assert last_complete_session(friday, CALENDAR) == date(2026, 12, 17)
-    assert last_complete_session(friday + timedelta(minutes=15), CALENDAR) == date(2026, 12, 18)
+    assert last_complete_session(friday + timedelta(minutes=30), CALENDAR) == date(2026, 12, 18)
     assert pending_days(None, friday, CALENDAR, root) == []  # sin ninguna lista, no empieza
     assert pending_days(date(2026, 12, 16), friday + timedelta(days=2), CALENDAR, root) == [DAYS[-2], DAYS[-1]]
     assert pending_days(date(2026, 12, 24), night(date(2026, 12, 25)), CALENDAR, root) == []  # Navidad
@@ -196,7 +196,7 @@ def test_sesiones_pendientes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("at", "closed"),
     [
-        (datetime(2026, 12, 18, 22, 20, tzinfo=UTC), True),  # viernes 17:20 en Nueva York
+        (datetime(2026, 12, 18, 22, 35, tzinfo=UTC), True),  # viernes 17:35 en Nueva York
         (datetime(2026, 12, 18, 21, 30, tzinfo=UTC), False),
         (datetime(2026, 12, 18, 15, 0, tzinfo=UTC), False),
         (datetime(2026, 12, 18, 13, 50, tzinfo=UTC), False),  # 08:50: el motor prepara la apertura
@@ -214,7 +214,7 @@ def test_no_trabaja_con_la_bolsa_abierta(at: datetime, closed: bool) -> None:
 
 def test_config_de_fabrica() -> None:
     cfg = CompetitionConfig.from_dict(load_config("paper_twin"))
-    assert cfg.active and [p.name for p in cfg.profiles] == ["actual", "diario", "diario-compras", "aspirantes"]
+    assert cfg.active and [p.name for p in cfg.profiles] == ["actual", "intradia", "diario-compras", "aspirantes"]
     assert cfg.profiles[0].like_paper and not any(p.like_paper for p in cfg.profiles[1:])
     assert all(p.label and p.about for p in cfg.profiles)
     assert cfg.store_path != Path("data_store")  # nunca las velas del motor
