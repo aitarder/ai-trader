@@ -503,11 +503,13 @@ def parse_reason(reason: str) -> dict[str, Any] | None:
     }
 
 
-def _model_weights(model_path: Path | None, at: datetime) -> tuple[int | None, dict[str, float]]:
-    from portfolio.ml_weights import MLConfig, ModelStore
+def _model_weights(model_path: Path | None, at: datetime, daily: bool) -> tuple[int | None, dict[str, float]]:
+    """Versión y pesos del ML en ``at``; los de las velas de 1 día van en su propio archivo."""
+    from engine.ml_train import ml_config
+    from portfolio.ml_weights import ModelStore
 
     try:
-        store = ModelStore.load(model_path or MLConfig.from_config().model_path)
+        store = ModelStore.load(model_path or ml_config(daily).model_path)
     except (OSError, ValueError, KeyError, TypeError):
         return None, {}
     for v in reversed(store.versions):
@@ -532,7 +534,8 @@ def decision_detail(journal_path: Path, at: str, symbol: str, model_path: Path |
         raise Problem(404, "no existe esa decisión")
     v = record.verdict
     p = v.proposal
-    version, weights = _model_weights(model_path, record.decided_at)
+    daily = journal.frame_at(p.instrument, when) == "1d"
+    version, weights = _model_weights(model_path, when, daily)
     votes = [
         {
             "estrategia": s.strategy_id,
@@ -696,10 +699,11 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
 
 
 def _learned(model_path: Path | None, since: date, until: date) -> dict[str, Any]:
-    from portfolio.ml_weights import MLConfig, ModelStore
+    from engine.ml_train import ml_config
+    from portfolio.ml_weights import ModelStore
 
     try:
-        store = ModelStore.load(model_path or MLConfig.from_config().model_path)
+        store = ModelStore.load(model_path or ml_config().model_path)
     except (OSError, ValueError, KeyError, TypeError):
         return {"versiones": [], "texto": "No se pudo leer el modelo de pesos."}
     new = [v for v in store.versions if since <= v.trained_at.date() <= until]

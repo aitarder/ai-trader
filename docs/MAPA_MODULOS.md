@@ -62,7 +62,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Las velas (15 min, 30 min, 1 h, 1 día) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío; la app va más lenta cuanto más crece | `engine/journal.py` (`JournalReader`), `product_api/diario.py` (un solo lector para toda la app) | `engine_state/journal.jsonl`, `tests/test_engine_journal_reader.py` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
-| El ML no reentrena o no aprende de un activo | `engine/ml_train.py`, `engine/live.py` (`journal_reader`: velas de lo que ya salió de la lista) | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
+| El ML no reentrena o no aprende de un activo, o su cuenta volvió a cero al cambiar de velas | `engine/ml_train.py` (`ml_config`, `learns_from`: cada tipo de velas, su modelo y sus operaciones), `engine/live.py` (`journal_reader`: velas de lo que ya salió de la lista) | `portfolio/ml_weights.py`, `engine_state/ml_model.json` (`ml_model_1d.json` con velas de 1 día), `config/ml.example.yaml` |
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
@@ -118,8 +118,8 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 ## 4. Archivos de estado (no están en git; `engine_state/` bajo `AI_TRADER_HOME` o el repo)
 
 `journal.jsonl` (diario) · `engine_state.json` (estado tras reinicio) · `status.json` (foto para la API) ·
-`commands.jsonl` / `commands.aplicando` (órdenes de la API al motor) · `live.lock` · `ml_model.json` · `trial_registry.jsonl` ·
-`lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
+`commands.jsonl` / `commands.aplicando` (órdenes de la API al motor) · `live.lock` · `ml_model.json` / `ml_model_1d.json` ·
+`trial_registry.jsonl` · `lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
 
 ## 5. Dueños
 

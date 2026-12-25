@@ -73,6 +73,7 @@ from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_bars import CheckedSource, LiveBars, LiveBarsConfig, start_live_bars
 from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
+from engine.ml_train import learns_from, ml_config
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
@@ -1304,7 +1305,7 @@ def _safe_record_news(session: LiveSession, now: datetime) -> None:
 
 
 def _load_ml_model() -> WeightModel | None:
-    cfg = MLConfig.from_config()
+    cfg = ml_config()
     try:
         model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -1325,14 +1326,15 @@ def auto_retrain(journal_path: Path, reader: BarReader, now: datetime, cfg: MLCo
     motor: cualquier error se devuelve como texto. ``None`` = el ML o el reentreno automático están apagados.
     """
     try:
-        cfg = cfg or MLConfig.from_config()
+        cfg = cfg or ml_config()
         if not cfg.enabled or not cfg.auto_retrain:
             return None
         from engine.journal import read_journal
         from validation.trial_registry import TrialRegistry
 
         data = read_journal(journal_path)
-        shadows = shadow_samples(data.decisions, data.fills, reader, cfg, now)
+        counts = learns_from(data, cfg)
+        shadows = shadow_samples([d for d in data.decisions if counts(d)], data.fills, reader, cfg, now)
         cfg.registry_path.parent.mkdir(parents=True, exist_ok=True)
         result = retrain(
             data.decisions,
@@ -1342,6 +1344,7 @@ def auto_retrain(journal_path: Path, reader: BarReader, now: datetime, cfg: MLCo
             store=ModelStore.load(cfg.model_path),
             registry=TrialRegistry(cfg.registry_path),
             shadows=shadows,
+            counts=counts,
         )
         return f"ML: {result.message}"
     except Exception as exc:  # aprender nunca debe parar el motor

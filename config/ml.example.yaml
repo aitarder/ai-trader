@@ -2,7 +2,9 @@
 # Para cambiarlo, copia este archivo a config/ml.yaml. Todo PROVISIONAL hasta validarlo con datos reales.
 
 enabled: true                       # false = el director vota con los pesos fijos de config/portfolio (S2/S9)
-model_path: engine_state/ml_model.json            # versiones del modelo (la última aprobada es la que se usa)
+model_path: engine_state/ml_model.json            # versiones del modelo (la última aprobada es la que se usa).
+                                                  # Con el bot en velas de 1 día va aparte, en ml_model_1d.json, y
+                                                  # solo aprende de lo decidido con esas velas (empieza de cero)
 registry_path: engine_state/trial_registry.jsonl  # cada reentreno cuenta como una prueba (Sharpe deflactado)
 
 # Aprender demasiado rápido es aprender ruido: solo se reentrena en cada ciclo y con un mínimo de operaciones.

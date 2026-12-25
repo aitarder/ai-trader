@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from core.contracts import Fill
+from engine.journal import JsonlJournal
 from engine.strategy_roster import (
     read_validation_results,
     record_validation,
     record_validation_results,
     validation_results_path,
 )
-from product_api.panel_estrategias import MIN_TRADES, UNATTRIBUTED, PanelInputs, frame_from_config, weekly_panel
+from product_api.panel_estrategias import MIN_TRADES, UNATTRIBUTED, PanelInputs, weekly_panel
 from tests.test_portfolio_ml_weights import SPY, T0, world
 from tests.test_product_api_funcional import write_journal
 
@@ -101,13 +102,19 @@ def test_resultados_rotos_no_rompen_el_panel(tmp_path: Path) -> None:
         assert read_validation_results(path) == {}
 
 
-def test_marco_de_cada_simbolo_segun_la_config() -> None:
-    from engine.live import LiveConfig
-    from engine.timeframes import source_frame
-
-    live = LiveConfig.from_config()
-    frame = frame_from_config()
-    assert all(frame(a.instrument) == source_frame(a.source) for a in live.assets)
+def test_las_operaciones_de_antes_no_cuentan_como_velas_de_1_dia(tmp_path: Path) -> None:
+    """Con el bot en velas de 1 día (así viene la config), «Por marco» separa lo de antes, que no lleva apunte."""
+    path = tmp_path / "j.jsonl"
+    write_journal(path, *world(4))
+    after = JsonlJournal(path, frame_of=lambda _i: "1d")
+    decisions, fills = world(2, start=T0 + timedelta(days=60))
+    for d in decisions:
+        after.record(d)
+    for f in fills:
+        after.record_fill(f, "paper")
+    p = weekly_panel(path, (T0 + timedelta(days=90)).date(), PanelInputs.from_config())
+    rows = {row["marco"]: row["operaciones"] for row in p["por_marco"]}
+    assert rows == {"1h": 4, "1d": 2}  # SPY es de los fijos, que iban en 1 h
 
 
 def test_ruta(tmp_path: Path) -> None:

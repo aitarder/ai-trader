@@ -45,13 +45,15 @@ def decision(at: datetime, signals: list[Signal], direction: Direction = Directi
     return DecisionRecord(at, verdict, "paper")
 
 
-def world(n: int, *, seed: int = 1, accuracy: float = 0.85) -> tuple[list[DecisionRecord], list[Fill]]:
+def world(
+    n: int, *, seed: int = 1, accuracy: float = 0.85, start: datetime = T0
+) -> tuple[list[DecisionRecord], list[Fill]]:
     """``good`` acierta el resultado neto con ``accuracy``; ``noise`` vota al azar."""
     rng = random.Random(seed)
     decisions: list[DecisionRecord] = []
     fills: list[Fill] = []
     for i in range(n):
-        at = T0 + timedelta(days=3 * i)
+        at = start + timedelta(days=3 * i)
         wins = rng.random() < 0.5
         good_right = rng.random() < accuracy
         good = Direction.LONG if wins == good_right else Direction.SHORT

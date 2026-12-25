@@ -52,13 +52,41 @@ def test_el_diario_apunta_las_velas_y_manda_sobre_la_config(tmp_path: Path, monk
     JsonlJournal(path, frame_of=lambda _i: "30m").record_fill(_fill(T0 + timedelta(hours=2), 1), "paper")
     journal = read_journal(path)
     assert len(journal.fills) == 3
-    monkeypatch.setattr(velas, "configured_frame", lambda: lambda _i: "1h")
+    monkeypatch.setattr(velas, "configured_frame", lambda **_kw: lambda _i: "1h")
     at = frame_lookup(journal)
     assert at(AMD, T0) == "1h"  # sin apunte: el marco de la config
     assert at(AMD, T0 + timedelta(hours=1)) == "15m"
     assert at(AMD, T0 + timedelta(hours=3)) == "30m"  # lo último apuntado
     assert at(MSFT, T0 + timedelta(hours=3)) == "1h"
     assert frame_lookup(journal, infer=False)(AMD, T0) is None  # un backtest no se deduce de la config
+
+
+def test_lo_de_antes_de_las_velas_de_1_dia_no_sale_como_1_dia(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lo anterior al 23-12 no lleva apuntadas sus velas: al pasar el bot a 1 día, salía como hecho con ellas."""
+    fixed = [
+        {"symbol": "MSFT", "asset_class": "stock", "source": "yahoo:1d"},
+        {"symbol": "KO", "asset_class": "stock", "source": "yahoo"},  # siempre ha ido en velas de 1 día
+    ]
+    rt = {"enabled": True, "scanner_source": "yahoo:1h", "scanner_timeframes": ["1d"]}
+    live = LiveConfig.from_dict({"universe": fixed, "realtime": rt})
+    monkeypatch.setattr(LiveConfig, "from_config", lambda: live)
+    path, ko, nvda = (
+        tmp_path / "journal.jsonl",
+        Instrument("KO", AssetClass.STOCK),
+        Instrument("NVDA", AssetClass.STOCK),
+    )
+    JsonlJournal(path).record_fill(_fill(T0, 1), "paper")
+    before = frame_lookup(read_journal(path))
+    split = [frame_for_symbol(s, FRAMES) for s in ("AMD", "NVDA")]
+    assert [before(i, T0) for i in (AMD, nvda, MSFT, ko)] == [*split, "1h", "1d"]
+
+    change = T0 + timedelta(days=5)
+    JsonlJournal(path, frame_of=lambda _i: "1d").record_fill(_fill(change, -1), "paper")
+    at = frame_lookup(read_journal(path))
+    assert [at(i, T0) for i in (AMD, nvda, MSFT, ko)] == [*split, "1h", "1d"]
+    # Una nota (no llevan apunte) de un valor nuevo, ya con las velas de 1 día en marcha.
+    assert [at(i, change + timedelta(days=1)) for i in (AMD, nvda, MSFT)] == ["1d"] * 3
+    assert velas.configured_frame()(AMD) == "1d"
 
 
 def test_estadisticas_y_aviso_dicen_las_velas(tmp_path: Path) -> None:
@@ -80,7 +108,7 @@ def test_por_que_dice_las_velas_de_eventos_y_posiciones(tmp_path: Path, monkeypa
     JsonlJournal(path).record_note(note, "paper")
     position = {"symbol": "MSFT", "asset_class": "stock", "quantity": -4, "avg_price": 420.0, "last_price": 410.0}
     status.write_text(json.dumps({"as_of": T0.isoformat(), "positions": [position]}), encoding="utf-8")
-    monkeypatch.setattr(velas, "configured_frame", lambda: lambda i: "30m" if i == AMD else "1h")
+    monkeypatch.setattr(velas, "configured_frame", lambda **_kw: lambda i: "30m" if i == AMD else "1h")
     out = justifications(path, status)
     assert [e["velas"] for e in out["eventos"]] == ["30m"]
     assert [h["velas"] for h in out["mantener"]] == ["1h"]
