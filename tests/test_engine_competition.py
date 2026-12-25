@@ -165,6 +165,23 @@ def test_split_con_posicion_abierta_no_cambia_el_dinero(nightly: Path, tmp_path:
     assert held <= {s for by_symbol in saved.values() for s in by_symbol} <= set(SYMBOLS)
 
 
+def test_split_tras_noches_sin_simular_no_cambia_el_dinero(nightly: Path, tmp_path: Path, market: FakeMarket) -> None:
+    """Dos sesiones de golpe con el split en la segunda: Yahoo da ya la primera en la escala nueva."""
+    tuesday = date(2026, 12, 22)
+    results = []
+    for ratio in (None, 4.0):
+        tmp = tmp_path / str(ratio)
+        shutil.copytree(nightly, tmp)
+        world = FakeMarket()
+        world._path = market._path
+        if ratio:
+            world.splits = {s: [(tuesday, ratio)] for s in SYMBOLS}
+        assert run(tmp, world, tuesday) == 2
+        results.append({name: [d["equity"] for d in p["days"][-2:]] for name, p in points(tmp).items()})
+    for name, equity in results[0].items():
+        assert results[1][name] == pytest.approx(equity, rel=2e-3), name
+
+
 # ------------------------------------------------------------------------------------------------ listas y horario
 
 
@@ -176,7 +193,7 @@ def test_lista_del_dia_suma_y_nunca_mira_al_futuro(tmp_path: Path) -> None:
     capture_list(record, root)
     write_record(record, DAYS[3], ["DDD"])
     capture_list(record, root)
-    assert {i.symbol: f for i, f in day_list(DAYS[0], root).items()} == {"AAA": "1h", "BBB": "1h", "CCC": "15m"}
+    assert {i.symbol: f for i, f in day_list(DAYS[0], root).items()} == {"AAA": "1h", "BBB": "15m", "CCC": "15m"}
     assert {i.symbol for i in day_list(DAYS[2], root)} == {"AAA", "BBB", "CCC"}
     assert day_list(DAYS[0] - timedelta(days=1), root) == {}
     record.write_text("roto", encoding="utf-8")
