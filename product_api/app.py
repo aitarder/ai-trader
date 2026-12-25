@@ -97,6 +97,7 @@ from product_api import (
     analisis_grafico,
     aprendizaje,
     bot_local_routes,
+    competicion,
     conexiones,
     conexiones_routes,
     config_bot,
@@ -944,6 +945,7 @@ def create_app(
     app.state.bot_local = hub
     notifier.health = lambda: _bot_health(hub)  # avisos urgentes: motor parado, IBKR sin responder...
     bot_local_routes.add_routes(app, hub, deps, note)
+    competicion.add_routes(app, hub.competition, deps)
 
     def _restart_engine_if_running() -> bool:  # S40 + S39: aplicar la configuración reiniciando el motor si corre
         if hub.service.motor_status().get("pid") is None:

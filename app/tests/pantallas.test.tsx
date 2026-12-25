@@ -5,11 +5,13 @@ import { ApiError, apiRequest, type Resource } from "../src/lib/api";
 import { demoRequest } from "../src/lib/demo";
 import type { BacktestJob, Position, Stats, Status } from "../src/lib/types";
 import type { Comparison, EngineState, WeeklyReport } from "../src/lib/typesFuncional";
+import type { Competicion as CompeticionData } from "../src/lib/typesCompeticion";
 import type { Escaner as EscanerData, Riesgo as RiesgoData } from "../src/lib/typesPantallas";
 import { PasosBot } from "../src/components/PasosBot";
 import { Backtests } from "../src/views/Backtests";
 import { BotLocal } from "../src/views/BotLocal";
 import { Comparar } from "../src/views/Comparar";
+import { Competicion } from "../src/views/Competicion";
 import { Equipo } from "../src/views/Equipo";
 import { Escaner } from "../src/views/Escaner";
 import { Estadisticas } from "../src/views/Estadisticas";
@@ -283,6 +285,31 @@ describe("Equipo", () => {
 });
 
 const job = (estado: BacktestJob["estado"], informe = ""): BacktestJob => ({ id: "abc", estado, empezado: "2026-12-24T10:00:00Z", argumentos: [], carpeta: "runs/abc", informe, error: "" });
+
+describe("Competición", () => {
+  it("enseña quién va primero, avisa de que es pronto y pone al lado las referencias", async () => {
+    renderWithApp(<Competicion />);
+    const rows = within((await screen.findByText("Quién va ganando")).closest(".card") as HTMLElement).getAllByRole("row");
+    expect(rows).toHaveLength(5);
+    expect(rows[1]!.textContent).toContain("1. Velas de 1 día");
+    expect(screen.getByText("Aún es pronto")).toBeTruthy();
+    expect(screen.getByText(/va primero «Velas de 1 día»/)).toBeTruthy();
+    expect(screen.getByText("Comprar el S&P 500 y esperar")).toBeTruthy();
+  });
+
+  it("antes de la primera sesión y apagada no son lo mismo", async () => {
+    const data = await demoRequest<CompeticionData>("GET", "/competicion", undefined);
+    api.on("GET /competicion", { ...data, clasificacion: null });
+    const { unmount } = renderWithApp(<Competicion />);
+    expect(await screen.findByText("Empieza en la próxima sesión de bolsa")).toBeTruthy();
+    expect(screen.getByText("El bot de hoy")).toBeTruthy();
+    unmount();
+    api.on("GET /competicion", { ...data, clasificacion: null, encendida: false, problema: "La última simulación no terminó." });
+    renderWithApp(<Competicion />);
+    expect(await screen.findByText("Apagada en este ordenador")).toBeTruthy();
+    expect(screen.getByText("La última simulación no terminó.")).toBeTruthy();
+  });
+});
 
 describe("Backtests", () => {
   it("«Probar» sigue preguntando aunque una respuesta falle", async () => {

@@ -1,12 +1,36 @@
-# Paper interno con precios reales (bloque S32, «paper doble»). Copia a config/paper_twin.yaml para cambiarlo.
-# Cada perfil es una versión del bot que opera con el SIMULADOR sobre las mismas velas que el paper de IBKR, a la vez
-# y sin pisarse (carpeta engine_state/paper/<name>/). Nunca envía órdenes a IBKR.
-#   python -m engine.paper_twin --bucle        (junto a python -m engine.live --bucle)
-#   python -m engine.weekly_report --fuente ibkr=engine_state/journal.jsonl \
-#       --fuente base=engine_state/paper/base/journal.jsonl --backtest runs/<backtest>/journal.jsonl
-# APAGADO por defecto.
-enabled: false
+# Competición de bots con dinero simulado (bloque S32, decisión #55). Copia a config/paper_twin.yaml para cambiarla.
+#
+# Cada perfil es una versión del bot con su propio dinero ficticio. Todas ven los mismos valores (la lista del día del
+# motor) y los mismos precios de Yahoo, con los mismos costes y el mismo riesgo; solo cambia lo que dice su perfil.
+# Se simula UNA VEZ AL DÍA, con la bolsa ya cerrada y en un proceso aparte, repasando la sesión vela a vela sin ver el
+# futuro. Nunca envía órdenes a IBKR ni toca la cuenta paper, su riesgo ni sus velas.
+#   python -m engine.competition          (la app lo lanza sola en el ordenador del bot)
+#   python -m engine.competition --ver    (solo enseña la clasificación)
+# Se ve en la app: «Competición». Resultado: engine_state/paper/clasificacion.json
+enabled: true
+
+capital: 10000                       # dinero ficticio de cada perfil al empezar
+store_path: data_store/competicion   # velas propias (una carpeta por marco): las del motor no se tocan
+
+# name: carpeta en engine_state/paper/ (no lo cambies con la competición en marcha: empezaría de cero)
+# strategies: [] = las que votan en el paper de IBKR · frames: [] = las velas que usa cada valor en el paper de IBKR
+# (con varios marcos, cada valor recibe siempre el mismo) · allow_short: false = solo compra · use_ml: modelo aprobado
+# Cambiar un perfil a mitad mezcla dos versiones en el mismo resultado: mejor apagarlo y crear otro con otro nombre.
 profiles:
-  - {name: base, enabled: true}                  # igual que el paper de IBKR: mide cuánto cuesta ejecutar de verdad
-  - {name: sin-ml, enabled: false, use_ml: false} # versión sin el modelo de ML, para ver si el ML aporta
-  # - {name: capital-pequeno, enabled: false, capital: 5000}
+  - name: actual
+    label: El bot de hoy
+    about: Las mismas estrategias y velas (15 min, 30 min y 1 h) que la cuenta paper
+  - name: diario
+    label: Velas de 1 día
+    about: Las mismas estrategias, pero decide una vez al día tras el cierre
+    frames: ["1d"]
+  - name: diario-compras
+    label: 1 día, solo compras
+    about: Como el de 1 día, pero nunca apuesta a la baja
+    frames: ["1d"]
+    allow_short: false
+  - name: aspirantes
+    label: Estrategias nuevas
+    about: Solo las tres que aún no votan (rebote en tendencia, rango de apertura y saltos con volumen), en velas de 1 h
+    strategies: [pullback_trend_v1, opening_range_v1, gap_drift_v1]
+    frames: ["1h"]
