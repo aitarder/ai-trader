@@ -5,7 +5,7 @@ import { ApiError, apiRequest, type Resource } from "../src/lib/api";
 import { demoRequest } from "../src/lib/demo";
 import type { BacktestJob, Position, Stats, Status } from "../src/lib/types";
 import type { Comparison, EngineState, WeeklyReport } from "../src/lib/typesFuncional";
-import type { Escaner as EscanerData, Riesgo as RiesgoData } from "../src/lib/typesPantallas";
+import type { Marcador, Escaner as EscanerData, Riesgo as RiesgoData } from "../src/lib/typesPantallas";
 import { PasosBot } from "../src/components/PasosBot";
 import { Backtests } from "../src/views/Backtests";
 import { BotLocal } from "../src/views/BotLocal";
@@ -82,6 +82,30 @@ describe("Panel", () => {
     renderWithApp(<Panel status={offline} engine={null} goTo={() => undefined} />);
     expect(screen.getByText("http://100.64.0.1:8765")).toBeTruthy();
     expect(document.body.textContent).not.toContain("python");
+  });
+});
+
+describe("Marcador hacia el dinero real", () => {
+  it("dice cuántas operaciones lleva, cómo va y qué falta", async () => {
+    panel();
+    const box = within((await screen.findByText("De momento va igual que la historia")).closest(".card") as HTMLElement);
+    expect(box.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("34");
+    expect(box.getByText("de 60 operaciones cerradas")).toBeTruthy();
+    expect(box.getByText("Por cada 100 $ arriesgados").closest("tr")!.textContent).toMatch(/\+14 \$.*\+11 \$.*Igual/);
+    expect(box.getByText(/A este ritmo, faltan unos 4 meses/)).toBeTruthy();
+  });
+
+  it("sin operaciones no inventa resultados, y pasado el objetivo la barra no se sale", async () => {
+    const data: Marcador = await demoRequest("GET", "/marcador", undefined);
+    const none = { demo: null, esperado: 0.4, resultado: "pronto" as const };
+    api.on("GET /marcador", { ...data, operaciones: 0, anteriores: 0, dias_restantes: null, medidas: { r_medio: none, acierto: none, neto_pct: none } });
+    const { unmount } = panel();
+    expect((await screen.findByText("Operaciones que ganan")).closest("tr")!.textContent).toMatch(/—.*40.*Pronto/);
+    expect(screen.queryByText(/En total:/)).toBeNull();
+    unmount();
+    api.on("GET /marcador", { ...data, operaciones: 75 });
+    panel();
+    expect((await screen.findByRole("progressbar", { name: "Operaciones cerradas" })).getAttribute("aria-valuenow")).toBe("60");
   });
 });
 
