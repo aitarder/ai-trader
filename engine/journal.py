@@ -558,10 +558,10 @@ class JournalReader:
         known.offset, known.tail = offset, tail
         for note in new.notes:
             _restate(known.journal, note)
+            known.journal.notes.append(note)
         known.journal.decisions += new.decisions
         known.journal.fills += new.fills
         known.journal.equity += new.equity
-        known.journal.notes += new.notes
         for symbol, noted in new.frames.items():
             for item in noted:
                 insort(known.journal.frames.setdefault(symbol, []), item)
