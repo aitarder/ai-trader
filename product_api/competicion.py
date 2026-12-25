@@ -33,7 +33,7 @@ from product_api.bot_local import default_popen, terminate_tree, utf8_env
 EVERY_S = 60.0
 RETRY = timedelta(hours=1)
 MAX_LOG = 1_000_000
-START_MB = 900  # memoria libre para empezar
+START_MB = 900  # memoria libre para empezar (una noche con 90 valores llega a ocupar unos 550)
 STOP_MB = 300  # por debajo se para: la app, el motor e IB Gateway la necesitan antes
 
 
