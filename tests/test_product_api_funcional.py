@@ -28,7 +28,7 @@ from core.contracts import (
 )
 from engine.journal import EquityPoint, JsonlJournal, decision_to_dict
 from engine.live import LiveAsset, LiveConfig
-from portfolio.ml_weights import ModelStore, WeightModel
+from portfolio.ml_weights import MLConfig, ModelStore, WeightModel
 from product_api import funcional
 from product_api.validacion import ValidationProblem, ValidationRunner
 from tests.helpers_engine import stock
@@ -367,6 +367,24 @@ def test_detalle_de_una_decision(tmp_path: Path) -> None:
     with pytest.raises(funcional.Problem) as bad:
         funcional.decision_detail(tmp_path / "j.jsonl", "ayer", "SPY", tmp_path / "m.json")
     assert bad.value.status == 422
+
+
+def test_el_peso_ml_de_una_decision_es_el_de_sus_velas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """El ML de las velas de 1 día va en otro archivo: al cambiar, las decisiones de antes no pierden sus pesos."""
+    monkeypatch.setattr(MLConfig, "from_config", lambda: MLConfig(model_path=tmp_path / "m.json"))
+    for name, weight in (("m.json", 1.8), ("m_1d.json", 0.4)):
+        store = ModelStore(tmp_path / name)
+        store.versions.append(WeightModel(1, T0, T0, 100, {"good": weight}, True))
+        store.save()
+    times = {None: T0 + timedelta(days=1), "1d": T0 + timedelta(days=30)}
+    for frame, at in times.items():
+        journal = JsonlJournal(tmp_path / "j.jsonl", frame_of=dict.fromkeys([SPY], frame).get)
+        journal.record(decision(at, [signal("good", Direction.LONG, at)]))
+    weights = [
+        funcional.decision_detail(tmp_path / "j.jsonl", at.isoformat(), "SPY")["votos"][0]["peso_ml"]
+        for at in times.values()
+    ]
+    assert weights == [1.8, 0.4]
 
 
 # --- comparar backtests ---------------------------------------------------------------------------------------
