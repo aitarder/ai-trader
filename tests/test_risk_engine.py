@@ -75,6 +75,46 @@ def test_exposure_full_blocks() -> None:
     assert verdict.checks["exposure_per_asset"]
 
 
+# ------------------------------------------------------------------ valor mínimo de una entrada
+
+
+@pytest.mark.parametrize(("capital", "shares"), [(10_000.0, 10), (9_000.0, 9)])
+def test_min_trade_lets_big_enough_entries_pass(capital: float, shares: int) -> None:
+    # 1.000 $ justos pasan; con 9.000 $ de capital el mínimo baja a 900 $
+    verdict = engine(min_trade_value=1000).evaluate(proposal(), state(capital=capital), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE
+    assert verdict.approved_quantity == shares
+
+
+def test_min_trade_skips_small_entries_and_says_why() -> None:
+    small = proposal(fraction=0.004)  # 800 $
+    assert engine().evaluate(small, state(), 100.0, NOW).approved_quantity == 8  # apagado de fábrica
+    verdict = engine(min_trade_value=1000).evaluate(small, state(), 100.0, NOW)
+    assert verdict.decision is RiskDecision.BLOCK
+    assert "demasiado pequeña: 800.00" in verdict.reasons[-1] and "1,000.00" in verdict.reasons[-1]
+
+
+def test_min_trade_fits_a_small_account() -> None:
+    # 200 € (230 $): el mínimo es 23 $, no 1.000 $; una entrada de 40 $ pasa
+    risk = engine(min_trade_value=1000, risk_per_trade=0.02)
+    verdict = risk.evaluate(proposal(fraction=0.02), state(capital=230), 20.0, NOW)
+    assert verdict.approved_quantity == 2
+
+
+def test_min_trade_never_blocks_a_close() -> None:
+    held = Position(SPY, 1, 100.0, 100.0)
+    verdict = engine(min_trade_value=1000).evaluate(proposal(direction=Direction.FLAT), state(held), 100.0, NOW)
+    assert verdict.decision is RiskDecision.APPROVE and verdict.approved_quantity == 1
+
+
+@pytest.mark.parametrize(
+    "bad", [{"min_trade_value": -1}, {"min_trade_value": True}, {"min_trade_capital_fraction": 1.5}]
+)
+def test_min_trade_rejects_bad_values(bad: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="min_trade"):
+        limits(**bad)
+
+
 # ------------------------------------------------------------------ redondeo
 
 

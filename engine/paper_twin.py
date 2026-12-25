@@ -6,12 +6,13 @@ hace competir cada noche con los mismos precios es ``engine.competition``.
 
 - Cada perfil tiene su carpeta ``engine_state/paper/<nombre>/`` (diario, foto y punto de guardado).
 - Un perfil nunca envía órdenes a IBKR: solo usa el simulador. No hay forma de pasarle un broker real.
-- Cambia lo que diga su perfil (estrategias, velas, cortos, ML); el riesgo, los costes y el resto salen de la config
-  común, igual que en el paper de IBKR.
+- Cambia lo que diga su perfil (estrategias, velas, cortos, ML y, para imitar una cuenta pequeña, capital y tarifa); el
+  riesgo, los costes y el resto salen de la config común, igual que en el paper de IBKR.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from backtest_and_sim.sim_broker import SimBroker
+from core.config import load_config
 from core.contracts import Instrument
 from core.interfaces import BarReader, CostEstimator
 from data.config import DataConfig
@@ -68,12 +70,17 @@ class TwinProfile:
     strategies: tuple[str, ...] = ()  # vacío = las que votan en el paper de IBKR
     frames: tuple[str, ...] = ()  # vacío = las velas con las que opera cada valor en el paper de IBKR
     allow_short: bool = True  # False = solo compra (nunca abre cortos aunque ``risk_limits`` los permita)
+    cash_account: bool = False  # True = como una cuenta pequeña de IBKR (menos de 2.000 $): ni cortos ni margen
+    commission_per_share: float | None = None  # otra tarifa de IBKR para acciones y ETF; None = la de ``risk_limits``
+    commission_min: float | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.match(self.name):
             raise PaperTwinError(f"perfil {self.name!r}: solo minúsculas, números, '-' y '_' (máx. 32)")
         if self.capital is not None and not self.capital > 0:
             raise PaperTwinError(f"perfil {self.name}: el capital debe ser positivo")
+        if any(c is not None and not 0 <= c < math.inf for c in (self.commission_per_share, self.commission_min)):
+            raise PaperTwinError(f"perfil {self.name}: las comisiones no pueden ser negativas")
         known = {*CORE_IDS, *BUILDERS}
         if unknown := [s for s in self.strategies if s not in known]:
             raise PaperTwinError(f"perfil {self.name}: estrategias desconocidas {unknown} (hay {sorted(known)})")
@@ -99,6 +106,23 @@ class TwinProfile:
         built = (build_strategy(sid, reader, universe) for sid in self.strategies)
         return [s for s in built if s is not None]
 
+    def limits(self, base: RiskLimits) -> RiskLimits:
+        """Los límites comunes con lo que cambia este perfil."""
+        if self.cash_account or not self.allow_short:
+            base = replace(base, allow_short=False)
+        if self.cash_account:
+            base = replace(base, max_gross_exposure=min(1.0, base.max_gross_exposure))
+        return base
+
+    def costs(self) -> CostModel:
+        """Los costes comunes, con la tarifa de este perfil si tiene otra."""
+        table = dict(load_config("risk_limits")["costs"])
+        changes = {"commission_per_unit": self.commission_per_share, "commission_min": self.commission_min}
+        own = {k: v for k, v in changes.items() if v is not None}
+        for kind in {"stock", "etf"} & table.keys():
+            table[kind] = {**table[kind], **own}
+        return CostModel.from_dict(table)
+
     def folder(self, root: Path = ROOT) -> Path:
         return root / self.name
 
@@ -110,8 +134,15 @@ def _names(item: Mapping[str, Any], key: str) -> tuple[str, ...]:
     return tuple(str(x) for x in raw)
 
 
-def _flag(item: Mapping[str, Any], key: str) -> bool:
-    value = item.get(key, True)
+def _number(item: Mapping[str, Any], key: str) -> float | None:
+    value = item.get(key)
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
+        raise PaperTwinError(f"paper_twin: {key} debe ser un número, recibido {value!r}")
+    return None if value is None else float(value)
+
+
+def _flag(item: Mapping[str, Any], key: str, default: bool = True) -> bool:
+    value = item.get(key, default)
     if not isinstance(value, bool):  # «no» entre comillas contaría como sí
         raise PaperTwinError(f"paper_twin: {key} debe ser true o false, recibido {value!r}")
     return value
@@ -138,6 +169,9 @@ def profiles_from_dict(raw: Mapping[str, Any]) -> list[TwinProfile]:
                 _names(item, "strategies"),
                 _names(item, "frames"),
                 _flag(item, "allow_short"),
+                _flag(item, "cash_account", False),
+                _number(item, "commission_per_share"),
+                _number(item, "commission_min"),
             )
         )
     names = [p.name for p in out]
@@ -201,10 +235,8 @@ def build_twin(
         raise ValueError("build_twin necesita store o raw_reader (uno de los dos)")
     folder = profile.folder(root)
     folder.mkdir(parents=True, exist_ok=True)
-    limits = limits or load_risk_limits()
-    if not profile.allow_short:
-        limits = replace(limits, allow_short=False)
-    costs = costs or CostModel.from_config()
+    limits = profile.limits(limits or load_risk_limits())
+    costs = costs or profile.costs()
     base = engine_config or EngineConfig.from_config()
     engine_config = replace(base, state_path=folder / "engine_state.json", journal_path=folder / "journal.jsonl")
     journal = journal if journal is not None else JsonlJournal(folder / "journal.jsonl")

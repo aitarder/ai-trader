@@ -237,8 +237,10 @@ def test_config_de_fabrica() -> None:
         "diario-compras",
         "aspirantes",
         "tranquilas",
+        "cuenta-200",
     ]
-    assert cfg.profiles[0].like_paper and not any(p.like_paper for p in cfg.profiles[1:])
+    assert [p.name for p in cfg.profiles if p.like_paper] == ["actual", "cuenta-200"]
+    assert cfg.profiles[-1].capital == 230 and cfg.profiles[-1].cash_account
     assert all(p.label and p.about for p in cfg.profiles)
     assert cfg.store_path != Path("data_store")  # nunca las velas del motor
 

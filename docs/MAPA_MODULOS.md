@@ -34,6 +34,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py`, `tools/estudio_costes.py` (cuánto se comen por marco) |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
+| «Entrada demasiado pequeña»: no abre por el valor mínimo | `risk/risk_engine.py` (`_size`) | `risk/limits.py` (`min_trade`) + `config/risk_limits.example.yaml` (`min_trade_value`, `min_trade_capital_fraction`) |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
 | Volatilidad objetivo | `risk/vol_target.py` | `risk/daily_history.py` (días de velas que lee) |
 | Los filtros de tendencia, de mercado o de volatilidad no se aplican a un valor | `risk/entry_filters.py`, `risk/daily_history.py` | `core/bars.py` (marco de las velas), `tests/test_risk_primera_vela_del_dia.py` |
