@@ -15,6 +15,8 @@ store_path: data_store/competicion   # velas propias (una carpeta por marco): la
 # name: carpeta en engine_state/paper/ (no lo cambies con la competición en marcha: empezaría de cero)
 # strategies: [] = las que votan en el paper de IBKR · frames: [] = las velas que usa cada valor en el paper de IBKR
 # (con varios marcos, cada valor recibe siempre el mismo) · allow_short: false = solo compra · use_ml: modelo aprobado
+# capital: dinero propio de ese perfil · cash_account: true = cuenta de menos de 2.000 $ en IBKR (ni cortos ni margen)
+# commission_per_share y commission_min: otra tarifa de IBKR para acciones y ETF (sin ellas, la de risk_limits)
 # Cambiar un perfil a mitad mezcla dos versiones en el mismo resultado: mejor apagarlo y crear otro con otro nombre.
 profiles:
   - name: actual
@@ -40,3 +42,10 @@ profiles:
     strategies: [low_volatility_v1]
     frames: ["1d"]
     allow_short: false
+  - name: cuenta-200
+    label: Con 200 €
+    about: El bot de hoy en una cuenta de 200 € como la que tendría en IBKR (acciones enteras, sin cortos ni margen, tarifa Tiered)
+    capital: 230                     # 200 € en dólares, con el cambio a 1,15
+    cash_account: true
+    commission_per_share: 0.0035
+    commission_min: 0.35
