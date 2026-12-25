@@ -34,3 +34,9 @@ profiles:
     about: Solo las tres que aún no votan (rebote en tendencia, rango de apertura y saltos con volumen), en velas de 1 h
     strategies: [pullback_trend_v1, opening_range_v1, gap_drift_v1]
     frames: ["1h"]
+  - name: tranquilas
+    label: Acciones tranquilas
+    about: Solo compra las acciones que menos se mueven, en velas de 1 día, y revisa la lista cada mes
+    strategies: [low_volatility_v1]
+    frames: ["1d"]
+    allow_short: false

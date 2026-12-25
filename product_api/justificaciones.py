@@ -53,6 +53,7 @@ STRATEGY_PLAIN: dict[str, str] = {
     "pullback_trend": "compra pequeñas caídas dentro de una tendencia que sigue a favor",
     "opening_range": "detecta cuándo el precio rompe el rango de los primeros 30 minutos del día",
     "gap_drift": "sigue los saltos grandes de apertura que llegan con mucho volumen",
+    "low_volatility": "compra las acciones más tranquilas, las que menos se han movido en el último año",
 }
 
 _VERSION = re.compile(r"_v\d+$")
