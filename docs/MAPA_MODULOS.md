@@ -49,6 +49,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | La app no relanza el motor o IB Gateway, lanza dos, o no avisa | `product_api/bot_local.py` (`Supervisor`), `product_api/gateway_local.py` | `product_api/notificaciones.py` (`health_messages`), `tests/test_product_api_bot_local_reinicios.py` |
 | Archivo de estado vacío o a medias tras un corte de luz, «Acceso denegado» al guardar (Windows) | `core/files.py` (lo usan todos los que guardan estado) | `data/store.py` (velas dañadas → `*.parquet.roto`), `tests/test_core_files.py` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
+| Marcador «Camino al dinero real» (cuenta de 60, igual/mejor/peor que la historia) | `product_api/marcador.py`, `config/marcador.example.yaml` (lo esperado por operación) | `app/src/views/MarcadorReal.tsx`, `tests/test_product_api_marcador.py`; la puerta de verdad es `tools/listo_para_real.py` |
 | Panel semanal por estrategia (dinero mal repartido, estado o validación raros) | `product_api/panel_estrategias.py` | `app/src/views/PanelEstrategias.tsx`, `engine/strategy_roster.py` (`validation_results.json`), `tests/test_product_api_panel_estrategias.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
@@ -102,6 +103,7 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 | Pantalla (`app/src/views/`) | Ruta | Módulo de `product_api/` |
 | --- | --- | --- |
 | `Panel`, `Posiciones`, `Diario`, `Graficos` | `/estado`, `/posiciones`, `/diario`, `/curva`, `/velas` | `app.py`, `charts.py` |
+| `MarcadorReal` (en el Panel) | `/marcador` | `marcador.py` |
 | `Estadisticas` | `/estadisticas` | `stats.py` |
 | `MonteCarlo` | `/montecarlo`, `/montecarlo/activo` | `charts.py` |
 | `Backtests`, `Comparar` | `/backtests`, `/backtests/comparar` | `app.py`, `funcional_routes.py` |

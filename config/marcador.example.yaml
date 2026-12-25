@@ -1,0 +1,9 @@
+# Marcador «Camino al dinero real» del Panel (product_api/marcador.py). Solo informa: no cambia cómo opera el bot.
+objetivo_operaciones: 60    # operaciones cerradas para decidir con sentido
+minimo_para_comparar: 20    # con menos, no se dice si va mejor o peor: es casi todo suerte
+origen: "PROVISIONAL"
+historia:
+  "15m": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
+  "30m": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
+  "1h": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
+  "1d": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
