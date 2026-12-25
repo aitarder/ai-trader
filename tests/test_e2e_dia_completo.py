@@ -79,7 +79,7 @@ def test_la_lista_del_dia_cambia_y_reparte_las_velas(day: Day) -> None:
     assert all("de 15m" in text and "de 30m" in text and "de 1h" in text for _, _, text in plans)
     assert any(OPENINGS[0] < at < RESTART for at, _, _ in plans), "no ha rotado durante la sesión del lunes"
     assert any(RESTART < at < OPENINGS[1] for at, _, _ in plans), "no hay lista nueva para el martes"
-    assert any(f"{FOREIGN} (escáner): ajeno al sistema" in text for _, _, text in plans)
+    assert not any(f"{FOREIGN} (escáner)" in text for _, _, text in plans), "el ajeno al sistema gasta un puesto"
     watched = [set(re.findall("[A-Z]+", text.split(" líneas ")[1])) for _, _, text in day.notes("análisis en directo")]
     assert len({frozenset(symbols) for symbols in watched}) >= 3
     assert all(set(FIXED) <= symbols and not symbols & {FOREIGN, UNKNOWN} for symbols in watched)

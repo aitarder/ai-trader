@@ -73,6 +73,7 @@ from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
 from engine.live_bars import CheckedSource, LiveBars, LiveBarsConfig, start_live_bars
 from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
+from engine.live_splits import OVERLAP, LiveSplits, SplitCheckedSource, is_jump
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
 from engine.strategy_bench_job import backtest_simulator, run_weekly_bench, run_weekly_selection
@@ -536,6 +537,15 @@ def _failure_notes(failed: Mapping[str, str], not_updated: set[str], reported: s
     return []
 
 
+def _write_live_bars(store: BarStore, bars: Sequence[Bar]) -> None:
+    """Guarda las velas en directo de un valor, salvo que salten como en un split: esas las trae Yahoo, que se
+    comprueba (``SplitCheckedSource``)."""
+    stored = store._all_bars(bars[0].instrument) if bars else []  # mantenimiento
+    if stored and is_jump(bars[0].open, stored[-1].close):
+        return
+    store.write(bars)
+
+
 def refresh_bars(
     assets: Sequence[LiveAsset],
     store: BarStore,
@@ -550,6 +560,7 @@ def refresh_bars(
     workers: int = YAHOO_WORKERS,
     clock: Callable[[], float] = time_module.monotonic,
     live: LiveBars | None = None,
+    splits: LiveSplits | None = None,
 ) -> list[str]:
     """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
 
@@ -570,6 +581,9 @@ def refresh_bars(
     Con ``live`` (velas en directo de Finnhub) primero se guardan las hechas y de fiar; esos valores no
     se piden a Yahoo salvo, de vez en cuando, para comprobar que siguen cuadrando. Los demás van por Yahoo como siempre.
 
+    Con ``splits`` se comprueba en cada descarga si el valor ha hecho un split (``engine.live_splits``): se piden
+    siempre unos días ya guardados para poder comparar, y se corrige lo guardado.
+
     Los fallos de descarga van en UN aviso, no uno por activo. Con ``reported_failures`` (símbolos ya avisados, lo
     guarda el motor en bucle) solo se avisa de los que empiezan a fallar y, una vez, cuando se recuperan todos: si
     Yahoo se cae toda la tarde, antes salían ~90 notas cada paso y vaciaban el cupo de avisos del móvil.
@@ -580,12 +594,12 @@ def refresh_bars(
     margin = data_config.intraday_margin
     if live is not None:
         fresh = [a.instrument for a in assets if a.instrument in known]
-        store.write([bar for i in fresh for bar in live.ready(i, store.last_timestamp(i), now)])
+        for instrument in fresh:
+            _write_live_bars(store, live.ready(instrument, store.last_timestamp(instrument), now))
     due: list[tuple[LiveAsset, datetime]] = []
     for asset in assets:
         if asset.instrument in known:
             last, frame = store.last_timestamp(asset.instrument), source_frame(asset.source)
-            start = now - timedelta(days=refresh_days)
             if frame in SESSION_TIMEFRAMES:  # 15m/30m/1h: con el horario real de la sesión
                 expected = session_bar_due(asset.instrument, str(frame), last, now, data_config)
             else:  # diarias (1d) y demás: por el espaciado, y la diaria tras el cierre de su bolsa
@@ -593,9 +607,13 @@ def refresh_bars(
                 daily = spacing is not None and spacing >= DAILY_SPACING
                 daily_close = last_daily_close(asset.instrument, now, data_config) if daily else None
                 expected = bar_due(last, spacing, now, daily_close)
-            if not expected and not (live is not None and live.wants_check(asset.instrument, now, margin)):
+            behind = splits is not None and splits.data_behind(asset.instrument, now)
+            if not (expected or behind) and not (live is not None and live.wants_check(asset.instrument, now, margin)):
                 continue
-            due.append((asset, start if last is None else min(start, last)))
+            start = now - timedelta(days=refresh_days)
+            if last is not None:  # desde la última guardada si es más vieja (sin huecos); con splits, con solape
+                start = min(start, last - OVERLAP) if splits is not None else min(start, last)
+            due.append((asset, start))
         else:
             due.append((asset, history_start))
 
@@ -606,6 +624,8 @@ def refresh_bars(
 
     def one(source: DataSource, asset: LiveAsset, start: datetime) -> None:
         try:
+            if splits is not None:
+                source = SplitCheckedSource(source, splits, store, now)
             if live is not None and source_frame(asset.source) in SESSION_TIMEFRAMES:
                 source = CheckedSource(source, live, store._all_bars(asset.instrument), now, margin)  # mantenimiento
             report = ingest(source, asset.instrument, start, now, store, data_config, retrieved_at=now)
@@ -773,6 +793,7 @@ class LiveSession:
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
     daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
     news_recorder: NewsRecorder | None = None  # noticias gratis de IBKR grabadas en sombra (None = apagado)
+    splits: LiveSplits | None = None  # splits vistos en las velas o en IBKR
     live_bars: LiveBars | None = None  # velas en directo de Finnhub (None = solo Yahoo)
     bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
 
@@ -824,6 +845,7 @@ class LiveSession:
                     reported_conflicts=self.reported_conflicts,
                     reported_failures=self.reported_failures,
                     live=self.live_bars,
+                    splits=self.splits,
                 )
                 if self.live_bars is not None:
                     notes += self.live_bars.notes(now)
@@ -913,6 +935,10 @@ class LiveSession:
                     Note(now, "disparador sin precio en directo: no se decide", instrument), self.engine.mode
                 )
                 return
+            if self._price_split(instrument, quote.price, now):
+                note = Note(now, "el salto es un split, no un movimiento: no se decide", instrument)
+                self.journal.record_note(note, self.engine.mode)
+                return
             analysis = self.analysis
             record = self.engine.decide_extra(
                 instrument,
@@ -927,6 +953,25 @@ class LiveSession:
             self.journal.record_note(
                 Note(now, f"decisión extra fallida: {type(exc).__name__}: {exc}", instrument), self.engine.mode
             )
+
+    def _price_split(self, instrument: Instrument, price: float, now: datetime) -> bool:
+        """¿El precio en directo salta frente a la última vela por un split? Se mira con Yahoo antes de decidir nada y,
+        si ya se puede, se corrigen las velas. Si Yahoo no contesta, tampoco se decide con un precio así."""
+        bars = self.raw_reader.latest(instrument, as_of=now, count=1)
+        asset = next((a for a in self.config.assets if a.instrument == instrument), None)
+        if self.splits is None or asset is None or not bars or not is_jump(price, bars[-1].close):
+            return False
+        source = self.source_factory(asset.source, self.data_config)
+        try:
+            since = bars[-1].timestamp - OVERLAP
+            SplitCheckedSource(source, self.splits, self.store, now).fetch(instrument, since, now)
+        except DataSourceUnavailableError:
+            return True
+        finally:
+            close = getattr(source, "close", None)
+            if callable(close):
+                close()
+        return not is_jump(price, self.raw_reader.latest(instrument, as_of=now, count=1)[-1].close)
 
     def _note_price_sources(self, now: datetime) -> None:
         """Apunta en el diario de dónde sale el precio de cada posición, solo cuando cambia (no en cada paso)."""
@@ -963,14 +1008,19 @@ def build_session(
     limits = limits or load_risk_limits()
     costs = costs or CostModel.from_config()
     engine_config = engine_config or EngineConfig.from_config()
-    actions = actions if actions is not None else MemoryCorporateActions()
+    state_dir = engine_config.state_path.parent if engine_config.state_path is not None else None
+    # Los splits del CSV más los que se noten en vivo (en las velas o en IBKR), que se recuerdan entre reinicios.
+    splits = LiveSplits(
+        actions if actions is not None else MemoryCorporateActions(),
+        state_dir / "splits.json" if state_dir is not None else None,
+    )
     allocated = capital or engine_config.allocated_capital or limits.allocated_capital
 
     # S20: con un modelo de pesos APROBADO, sus pesos multiplican a los de régimen; sin él, votación de S2/S9.
     director_params = apply_weights(load_params(), ml_model)
     raw = PointInTimeReader(store)
     # Estrategias y director: precios ajustados point-in-time (C3); IBKR ejecuta a precios reales.
-    reader = GuardedReader(AdjustedReader(raw, actions))
+    reader = GuardedReader(AdjustedReader(raw, splits.for_reader()))
     kill_switch = KillSwitch()
     # S31: órdenes limitadas / al cierre (apagado por defecto); «diarias» = activos con velas de 1 día o más.
     style = OrderStyle.from_config().with_daily(daily_assets(config.assets))
@@ -1006,13 +1056,14 @@ def build_session(
         mode=mode,
         config=engine_config,
         event_sources=tuple(event_sources) + _market_type_sources(director_params, data_config, source_factory),
-        corporate_actions=actions,  # S17: splits y dividendos del día cuadrados con IBKR
+        corporate_actions=splits,  # S17: splits y dividendos del día cuadrados con IBKR
         sessions=data_config.sessions,
         # Decisión #50: fechas de resultados de Yahoo para no abrir en días de resultados (solo en vivo).
         earnings=CachedEarningsDates() if engine_config.earnings_blackout_days > 0 else None,
     )
-    state_dir = engine_config.state_path.parent if engine_config.state_path is not None else None
-    return LiveSession(engine, broker, journal, config, store, data_config, raw, source_factory, state_dir)
+    return LiveSession(
+        engine, broker, journal, config, store, data_config, raw, source_factory, state_dir, splits=splits
+    )
 
 
 def _market_type_sources(
@@ -1040,15 +1091,15 @@ def _load_actions(data_config: DataConfig, store: BarStore) -> MemoryCorporateAc
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(",".join(CSV_COLUMNS) + "\n", encoding="utf-8")
         print(
-            f"Creado {path} (vacío). Si un activo del universo hace un split o paga dividendo, añade una fila "
-            "(symbol,ex_date,kind,value; ver data/README.md) para que el motor lo cuadre con IBKR.",
+            f"Creado {path} (vacío). Los splits se notan solos; si quieres ajustar también los dividendos, añade una "
+            "fila por cada uno (symbol,ex_date,kind,value; ver data/README.md).",
             file=sys.stderr,
         )
     if path is not None and path.exists():
         return load_actions_csv(path, store.instruments(), sessions=data_config.sessions)
     print(
-        "AVISO: sin archivo de acciones corporativas (corporate_actions_path vacío en config/data): un split se verá "
-        "como un desplome y el motor no podrá cuadrarlo con IBKR.",
+        "AVISO: sin archivo de acciones corporativas (corporate_actions_path vacío en config/data): los dividendos no "
+        "se ajustan (los splits sí: se notan solos).",
         file=sys.stderr,
     )
     return MemoryCorporateActions()

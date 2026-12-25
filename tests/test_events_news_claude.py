@@ -50,3 +50,38 @@ def test_un_error_de_la_api_deja_la_noticia_pendiente(monkeypatch: pytest.Monkey
         llm.complete(model_id="claude-haiku-5-5", system="s", user="u", max_tokens=300)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert make_anthropic_llm() is None
+
+
+class Meter:
+    def __init__(self, reason: str | None = None) -> None:
+        self.reason, self.added = reason, []  # type: ignore[var-annotated]
+
+    def exhausted(self) -> str | None:
+        return self.reason
+
+    def add(self, model: str, input_tokens: int, output_tokens: int) -> None:
+        self.added.append((model, input_tokens, output_tokens))
+
+
+def test_cada_llamada_apunta_su_gasto_y_sin_presupuesto_no_se_llama(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAnthropic("hola")
+    fake.install(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clave-de-prueba")
+    meter = Meter()
+    llm = make_anthropic_llm(meter=meter)
+    assert llm is not None
+    llm.complete(model_id="claude-haiku-5-5", system="s", user="u", max_tokens=100)
+    assert meter.added == [("claude-haiku-5-5", 1000, 500)]
+    meter.reason = "presupuesto del mes agotado"
+    with pytest.raises(ClassificationUnavailableError, match="agotado"):
+        llm.complete(model_id="claude-haiku-5-5", system="s", user="u", max_tokens=100)
+    assert len(fake.calls) == 1
+
+
+def test_no_poder_apuntar_el_gasto_no_tira_la_respuesta(monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeAnthropic("hola").install(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clave-de-prueba")
+    meter = Meter()
+    monkeypatch.setattr(meter, "add", lambda *_: (_ for _ in ()).throw(OSError("disco lleno")))
+    llm = make_anthropic_llm(meter=meter)
+    assert llm is not None and llm.complete(model_id="claude-haiku-5-5", system="s", user="u", max_tokens=100) == "hola"

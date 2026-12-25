@@ -391,6 +391,15 @@ def test_un_corte_de_yahoo_a_medianoche_con_el_escaner_de_verdad(tmp_path: Path)
     assert _recorded(tmp_path) == []
 
 
+def test_ibkr_ignorar_llega_al_escaner(tmp_path: Path) -> None:
+    source = FakeCandidates([cand("NVDA", momentum=0.9), cand("A", momentum=0.5)])
+    scanner = DailyScanner(scanner_config(tmp_path, max_picks=1), [("fake", FakeSymbols(["NVDA", "A"]))], source)
+    rt = RealtimeUniverse(
+        RealtimeConfig(enabled=True, record_path=tmp_path / "u.json"), [(SPY, "yahoo:1h")], scanner, ignore=("NVDA",)
+    )
+    assert rt.assets(datetime(2026, 12, 14, 5, 5, tzinfo=UTC), []).instruments == (SPY, stock("A"))
+
+
 # --- cortos en IBKR
 
 

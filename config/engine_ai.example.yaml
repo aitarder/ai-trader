@@ -16,7 +16,9 @@ model: claude-opus-5-5     # cambiadlo si queréis gastar menos (p. ej. claude-s
 effort: high               # low | medium | high | xhigh | max
 max_tokens: 16000
 
-# Límite de gasto mensual (PROVISIONAL: ARQUITECTURA estima 15-25 $/mes). Al llegar, el laboratorio no llama más.
+# Límite de gasto mensual (PROVISIONAL: ARQUITECTURA estima 15-25 $/mes). Al llegar, no se llama más a Claude.
+# Cuenta todo: el chat y los informes de la app, el laboratorio y lo que usa el motor (clasificar noticias e informes).
+# Sin presupuesto, el motor sigue igual: clasifica las noticias con reglas y escribe los informes en texto plano.
 # Poned también un límite en la consola de Anthropic.
 monthly_budget_usd: 20
 price_per_mtok:            # dólares por millón de tokens [entrada, salida]

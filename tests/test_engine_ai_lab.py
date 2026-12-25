@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from core.contracts import Direction
-from engine_ai.client import AnthropicClient, BudgetedClient, ClaudeReply, LabConfig, LabUnavailableError, SpendLedger
+from engine_ai.client import (
+    AnthropicClient,
+    BudgetedClient,
+    ClaudeReply,
+    EngineSpendMeter,
+    LabConfig,
+    LabUnavailableError,
+    SpendLedger,
+)
 from engine_ai.lab import check_proposals, explain, main, review
 from product_api.chat import ask, availability
 from tests.helpers_claude import FakeAnthropic
 from tests.test_portfolio_ml_weights import decision, signal, world
 
 NOW = datetime(2026, 12, 7, 18, tzinfo=UTC)
+PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.1, 0.5)}
 PARAMS = {"trend_v1": {"fast_ma": 20, "slow_ma": 50}, "mean_reversion_v1": {"rsi_period": 14}}
 
 
@@ -158,3 +167,27 @@ def test_main_sin_claude_avisa_y_el_motor_sigue(tmp_path: Path, monkeypatch: pyt
 def test_config_de_ejemplo() -> None:
     c = LabConfig.from_config()
     assert c.model in c.price_per_mtok and c.monthly_budget_usd > 0
+
+
+def test_lo_que_gasta_el_motor_cuenta_en_el_limite_de_la_app_y_al_reves(tmp_path: Path) -> None:
+    c = replace(cfg(tmp_path), monthly_budget_usd=1.0, price_per_mtok=PRICES)
+    meter = EngineSpendMeter(c, clock=lambda: NOW)
+    assert meter.exhausted() is None
+    meter.add("claude-haiku-5-5-20261001", 2_000_000, 1_000_000)  # 0,2 + 0,5 $: la API añade la fecha al nombre
+    assert SpendLedger.load(c.spend_path).spent(NOW) == pytest.approx(0.7)
+    SpendLedger.load(c.spend_path).add(NOW, 0.4)  # el chat, en otro programa
+    assert "agotado (1.10 $ de 1.00 $)" in str(meter.exhausted())
+    client = BudgetedClient(FakeClaude("{}"), c, SpendLedger.load(c.spend_path), NOW)
+    with pytest.raises(LabUnavailableError, match="agotado"):
+        client.complete("s", "p", max_tokens=10)
+    next_month = EngineSpendMeter(c, clock=lambda: datetime(NOW.year + 1, 1, 2, tzinfo=UTC))
+    assert next_month.exhausted() is None
+    # cada programa escribe solo en su archivo: ninguno puede borrar lo del otro
+    assert json.loads(c.spend_path.read_text())[f"{NOW:%Y-%m}"] == pytest.approx(0.4)
+
+
+def test_con_modelo_local_en_la_app_lo_que_gasta_el_motor_en_claude_se_cuenta(tmp_path: Path) -> None:
+    c = replace(cfg(tmp_path), provider="local", price_per_mtok=PRICES)
+    EngineSpendMeter(c, clock=lambda: NOW).add("claude-haiku-5-5", 1_000_000, 0)
+    EngineSpendMeter(c, clock=lambda: NOW).add("modelo-sin-precio", 1_000_000, 0)  # se cuenta como el más caro
+    assert SpendLedger.load(c.spend_path).spent(NOW) == pytest.approx(0.1 + 4.0)

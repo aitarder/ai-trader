@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Protocol
@@ -230,6 +230,15 @@ class DailyScanner:
         self._held = held_symbols or (lambda: set())
         # Con los datos del día anterior la puntuación no cambia en toda la sesión: rotar necesita los de hoy.
         self._rotation_candidates = rotation_candidates or candidates
+        self._excluded: frozenset[str] = frozenset()
+
+    def exclude(self, symbols: Iterable[str]) -> None:
+        """Símbolos que nunca entran en la lista (``IBKR_IGNORAR``: ajenos al sistema). Se quitan ANTES de elegir: el
+        motor ya no los operaba, pero ocupaban un puesto que se quedaba vacío todo el día."""
+        self._excluded = frozenset(s.upper() for s in symbols)
+
+    def _allowed(self, picks: list[ScannerPick]) -> list[ScannerPick]:
+        return [p for p in picks if p.instrument.symbol.upper() not in self._excluded]
 
     @property
     def rotates(self) -> bool:
@@ -245,7 +254,7 @@ class DailyScanner:
         try:
             if state is None or state["session"] != session:
                 return self._scan_and_save(now, session, state)
-            picks = [ScannerPick.from_json(p) for p in state["picks"]]
+            picks = self._allowed([ScannerPick.from_json(p) for p in state["picks"]])
             if self._config.rotation_enabled and self._rotation_due(state, now):
                 picks = self._rotate(now, session, state, picks)
             return self._with_held(picks)
@@ -265,7 +274,8 @@ class DailyScanner:
                 continue
             used.append(name)
             for inst in found:
-                seen.setdefault(inst.symbol, inst)
+                if inst.symbol.upper() not in self._excluded:
+                    seen.setdefault(inst.symbol, inst)
         if not seen:
             raise DataSourceUnavailableError("el escáner no tiene de dónde sacar símbolos: " + "; ".join(errors))
         return list(seen.values()), "+".join(used)
@@ -368,7 +378,7 @@ class DailyScanner:
         if state is None:
             log.warning("escáner: sin lista del día ni ninguna guardada (%s)", why)
             return self._with_held([])
-        picks = [ScannerPick.from_json(p) for p in state["picks"]]
+        picks = self._allowed([ScannerPick.from_json(p) for p in state["picks"]])
         if state["session"] == session:
             log.warning("escáner: la lista de hoy no se renueva esta vez (%s)", why)
         else:

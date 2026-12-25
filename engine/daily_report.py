@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 from core.config import load_config
 from core.files import utf8_output, write_text
 from core.market_calendar import UsMarketCalendar
-from engine.journal import EngineJournal, Note, fill_from_dict, parse_dt
+from engine.journal import EngineJournal, Note, fill_from_dict, instrument_from_dict, parse_dt, split_of
 from engine.narrator import count, explain, read_entries, short_why
 from engine.trade_ledger import TradeLedger
 
@@ -310,6 +310,7 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
     why_in: dict[str, str] = {}  # última entrada aprobada por valor (su porqué)
     why_out: dict[str, str] = {}  # último cierre aprobado por valor, aún sin ejecutar
     trails: dict[str, _Trail] = {}
+    splits: dict[str, tuple[float, datetime]] = {}
     for entry in entries:
         at = _at(entry)
         if at is None:
@@ -341,6 +342,14 @@ def build_report(entries: Sequence[Mapping[str, Any]], day: date) -> DailyReport
                 report.closed += [
                     ClosedTrade(sym, o.closed_at, o.net_pnl, trail.side, trail.why_in, closing) for o in done
                 ]
+        elif kind == "note" and (split := split_of(entry)) is not None:
+            sym = _symbol(entry)
+            if splits.get(sym) != split:  # una nota repetida (reinicio justo al escribirla) no cuenta dos veces
+                splits[sym] = split
+                if sym in positions:
+                    positions[sym] *= split[0]
+                if sym in ledgers:
+                    ledgers[sym].on_split(instrument_from_dict(entry["instrument"]), split[0])
         elif kind == "decision":
             _remember_decision(entry, why_in, why_out)
             if d == day:

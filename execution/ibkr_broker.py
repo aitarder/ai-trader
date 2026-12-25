@@ -90,9 +90,10 @@ from execution.ibkr_client import (
     contract_to_instrument,
     instrument_to_contract,
 )
-from execution.ledger import Ledger, OrderRecord, PendingFill, StopSpec
+from execution.ledger import Ledger, OrderRecord, PendingFill, SplitRecord, StopSpec
 from execution.order_style import LIMIT, LOC, MARKET, MOC, ExecutionRecord, OrderStyle
 from execution.settings import IbkrSettings
+from execution.splits import is_common, on_scale, split_ratio
 from risk.quantity import QuantityRules
 
 DAY_START_MAX_GAP = timedelta(days=4)  # el último state sirve de base del día si no es más viejo (fin de semana)
@@ -107,6 +108,8 @@ _MISMATCH_MIN_AGE = timedelta(seconds=60)  # un descuadre más corto es una carr
 _RECONCILE_CHECKS = 3  # veces que se repasa un descuadre al conectar antes de darlo por bueno
 _RECONCILE_WAIT_S = 2.0
 _PAST_DAYS = 7  # ejecuciones de otros días que se le piden a IBKR (es su máximo)
+_SPLIT_WINDOW = timedelta(days=5)  # lo que puede tardar la fuente de precios en ajustarse (con un fin de semana)
+_EXPECTED_SPLIT_WINDOW = timedelta(days=2)  # si IBKR no lo aplica en este tiempo, no era un split de la posición
 _MAX_BEHIND = 3  # un activo nunca tiene más órdenes vivas a la vez: la entrada o la salida, el stop y su recambio
 _PROTECTIVE_TIF = "GTC"  # el stop sobrevive a la sesión (si no, caduca cada tarde y la posición queda sin protección)
 
@@ -695,6 +698,7 @@ class IbkrBroker:
         for pos in ledger.positions.values():
             price = self._client.market_price(pos.contract)
             if price is not None and _valid_number(price) and price > 0:
+                price = self._same_scale(pos.contract.key, price, pos.last_price, now)
                 pos.last_price = price
                 self._advance_trailing(pos.contract.key, price)
                 self._price_sources[pos.instrument] = self._client.price_source(pos.contract) or "ibkr"
@@ -901,6 +905,7 @@ class IbkrBroker:
     def _sync(self, now: datetime) -> None:
         """Pone al día el libro con IBKR y, si se puede operar, actúa en consecuencia. Idempotente."""
         self._read_ibkr(now)
+        self._detect_splits(now)
         if self._ready:
             self._act(now)
             self._settle(now)
@@ -969,6 +974,75 @@ class IbkrBroker:
                 estimate = self._costs.estimate(pending.instrument, pending.quantity, pending.price)
                 self._finalize(pending, estimate)
         self._save()
+
+    def _detect_splits(self, now: datetime) -> None:
+        """Ajusta la posición del libro cuando IBKR ha aplicado un split (``execution.splits``). El stop, que es una
+        distancia sobre el precio medio, lo repone ``_manage_protective`` con la cantidad y el nivel nuevos."""
+        if self._account is None:
+            return
+        ledger = self._ledger
+        tol = self._settings.quantity_tolerance
+        for key, expected in list(ledger.expected_splits.items()):
+            if key not in ledger.positions or now - expected.at > _EXPECTED_SPLIT_WINDOW:
+                del ledger.expected_splits[key]
+        if not ledger.positions:
+            return
+        for theirs in self._client.positions(self._account):
+            key = theirs.contract.key
+            pos = ledger.positions.get(key)
+            if pos is None or theirs.account != self._account or theirs.contract.sec_type is not SecType.STOCK:
+                continue
+            announced = ledger.expected_splits.get(key)
+            before = pos.quantity
+            ratio = split_ratio(
+                before,
+                pos.avg_price,
+                theirs.quantity,
+                theirs.avg_cost,
+                announced=None if announced is None else announced.ratio,
+                tolerance=tol,
+            )
+            if ratio is None:
+                continue
+            for order in self._live_orders(key, with_protective=True):
+                if order.protective:  # el de antes del split: IBKR suele cancelarlo solo, pero nunca debe quedar vivo
+                    self._request_cancel(order, "split: se repone el stop")
+            ledger.apply_split(key, theirs.quantity, ratio, now)
+            note = f"split (x{ratio:g}) en IBKR: la posición pasa de {before:g} a {theirs.quantity:g} acciones"
+            ledger.audit.append(f"{now.isoformat(timespec='minutes')} {pos.instrument.symbol}: {note}")
+            log.warning("%s: %s", pos.instrument.symbol, note)
+            self._save()
+
+    def expect_split(self, instrument: Instrument, ratio: float, now: datetime) -> None:
+        """Otra fuente ya da un split de una posición. Hasta que IBKR la ajuste no se repone su stop (con la cantidad y
+        el nivel de antes saltaría nada más abrir) y su precio se mantiene en la escala de antes, para que el capital
+        no parezca caer. Si IBKR ya lo aplicó, no hace nada; ni con un ratio raro (1,067), que es como Yahoo apunta las
+        escisiones: ahí las acciones no cambian y la posición no puede quedarse sin stop."""
+        if not is_common(ratio):
+            return
+        key = self._contract(instrument).key
+        applied = self._ledger.splits.get(key)
+        if key not in self._ledger.positions or key in self._ledger.expected_splits:
+            return
+        if applied is not None and now - applied.at <= _SPLIT_WINDOW:
+            return
+        self._ledger.expected_splits[key] = SplitRecord(instrument, ratio, now)
+        self._save()
+
+    def applied_splits(self) -> list[SplitRecord]:
+        """El último split que IBKR ha aplicado a cada activo, por orden. Se repite en cada llamada (no se pierde si el
+        proceso cae): el motor sabe cuáles ha apuntado ya."""
+        return sorted(self._ledger.splits.values(), key=lambda s: s.at)
+
+    def _same_scale(self, key: str, price: float, last: float, now: datetime) -> float:
+        """El precio de mercado en las acciones que tiene el libro (ver ``expect_split``)."""
+        expected = self._ledger.expected_splits.get(key)
+        if expected is not None:
+            return on_scale(price, last, expected.ratio)
+        applied = self._ledger.splits.get(key)
+        if applied is not None and now - applied.at <= _SPLIT_WINDOW:
+            return on_scale(price, last, 1 / applied.ratio)
+        return price
 
     def _expire_limits(self, now: datetime) -> None:
         """S31: cancela las limitadas caducadas y, con ``on_timeout: market``, manda el resto a mercado cuando IBKR
@@ -1127,6 +1201,8 @@ class IbkrBroker:
                 continue
             if spec is None:
                 continue  # posición adoptada: sin nivel conocido no se pone (ni se quita) ningún stop
+            if key in ledger.expected_splits:
+                continue  # IBKR aún no ha ajustado la posición: con la cantidad y el nivel de antes saltaría al abrir
             if key in ledger.pending_partials:
                 continue  # el stop se está quitando para redimensionarlo con la salida parcial
             if key in ledger.pending_flats or any(o.is_exit and not o.partial for o in alive):
