@@ -178,3 +178,7 @@ gap_drift_v1:            # PROVISIONAL (21-12): deriva tras saltos de apertura c
   volume_days: 5         # sesiones previas para la media de volumen (cabe en 300 velas de 15 min)
   hold_days: 3           # sesiones en las que vale el salto mientras el hueco siga abierto
   allow_short: 1         # 1 = saltos a la baja votan SHORT
+low_volatility_v1:       # PROVISIONAL (25-12): las acciones más tranquilas; solo compras, velas de 1 día, revisión mensual
+  vol_window: 252        # retornos diarios para medir la volatilidad (~12 meses)
+  top_fraction: 0.1      # compra el 10 % más tranquilo (al menos una)
+  min_universe: 10       # acciones con datos suficientes para poder comparar

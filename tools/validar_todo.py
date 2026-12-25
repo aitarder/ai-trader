@@ -70,6 +70,7 @@ from strategies.breakout import BreakoutStrategy
 from strategies.context import SectorStrengthStrategy
 from strategies.gap_drift import GapDriftStrategy
 from strategies.key_levels import KeyLevelsStrategy
+from strategies.low_volatility import LowVolatilityStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
@@ -425,6 +426,11 @@ def catalog() -> list[StrategySpec]:
             "gap_drift_v1",
             lambda c, p: GapDriftStrategy(p),
             GridSpec(vary=("min_gap", "min_rel_volume", "hold_days"), exclude=("allow_short", "gap_span")),
+        ),
+        StrategySpec(
+            "low_volatility_v1",
+            lambda c, p: LowVolatilityStrategy(c.reader, c.universe, p),
+            GridSpec(vary=("vol_window", "top_fraction")),
         ),
         StrategySpec(
             "earnings_v1",
