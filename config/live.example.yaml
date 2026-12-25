@@ -74,6 +74,21 @@ live_analysis:
   news_max_age_minutes: 30    # ignora noticias más viejas que esto
   cooldown_minutes: 30        # tras un disparo, ese activo no vuelve a disparar en este tiempo
 
+# Velas en directo (decisión #54): las de 15 min, 30 min y 1 h se hacen con las operaciones que manda el canal GRATUITO
+# de Finnhub y están listas segundos después de cerrar; con Yahoo, unos 5 min después. Necesita FINNHUB_API_KEY; sin
+# clave, o si esta sección falta en tu live.yaml y no hay clave, todo sigue por Yahoo.
+# Yahoo es el respaldo automático, valor a valor: si Finnhub se corta, falta algo o sus velas no cuadran con las de
+# Yahoo. Cada valor empieza en Yahoo y pasa a directo cuando min_checks velas seguidas han cuadrado.
+# Plan gratis de Finnhub: 1 conexión por clave y 50 valores; con más, van primero los marcos más cortos.
+live_bars:
+  enabled: true
+  max_symbols: 50             # tope del plan gratuito
+  settle_seconds: 12          # espera tras el cierre para las operaciones que llegan un poco tarde
+  tolerance_pct: 0.0015       # diferencia máxima con Yahoo en apertura, máximo, mínimo y cierre (0.15 %)
+  min_checks: 3               # velas seguidas que deben cuadrar antes de usar las de un valor
+  check_minutes: 60           # cada cuánto se vuelve a comprobar un valor que ya va en directo
+  min_trades: 20              # con menos operaciones en la vela, se deja a Yahoo
+
 # Bloque S36: lo profesional conectado al motor en vivo. APAGADO por defecto salvo calendar (encendido desde S43).
 #  - calendar: antes de ABRIR una posición se consulta el calendario de C29 (events.live.EventCalendar): sin entradas
 #    nuevas desde unas horas antes de un evento macro o de resultados (motivo en el diario) y, ese día, menos riesgo por

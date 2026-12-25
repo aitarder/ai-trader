@@ -10,7 +10,7 @@ dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5", "types-PyYAML", "fastapi>=0.110",
 api = ["fastapi>=0.110", "uvicorn>=0.36"]
 llavero = ["keyring>=24"]  # S26: claves en el llavero del sistema (opcional; sin él van al .env con permisos 600)
 data = ["polars>=1.0", "duckdb>=1.0", "pyarrow>=15"]
-sources = ["yfinance>=0.2.40", "ccxt>=4.0"]
+sources = ["yfinance>=0.2.40", "ccxt>=4.0", "websockets>=13"]
 ibkr = ["ib_async>=2.0,<4"]
 ai = ["anthropic>=2.0"]
 
@@ -41,5 +41,5 @@ files = ["tools", "core", "engine", "data", "risk", "strategies", "portfolio", "
 
 [[tool.mypy.overrides]]
 # Librerías sin tipos (o que solo se instalan con los extras [data] / [sources]).
-module = ["pyarrow", "pyarrow.*", "yfinance", "ccxt", "yaml"]
+module = ["pyarrow", "pyarrow.*", "yfinance", "ccxt", "yaml", "websockets", "websockets.*"]
 ignore_missing_imports = true
