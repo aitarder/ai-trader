@@ -54,7 +54,9 @@ from engine.timeframes import bar_frame
 
 _NY = ZoneInfo(NEW_YORK)
 STATE_DIR = Path("engine_state")
-READY_AT = time(17, 15)  # hora de Nueva York a la que ya están todas las velas de la sesión, también la diaria
+# Hora de Nueva York desde la que se simula: ya están todas las velas (la diaria, a las 17:00) y el motor de verdad ha
+# tenido media hora para su decisión del día.
+READY_AT = time(17, 30)
 QUIET_UNTIL = time(8, 45)  # desde aquí no se simula: el motor prepara la apertura (09:30)
 MIN_COVERAGE = 0.8  # parte mínima de los valores con velas de la sesión para darla por buena
 # Historia que se baja de un valor nuevo: de sobra para las 300 velas que miran las estrategias y la media de 50 días.

@@ -19,14 +19,14 @@ store_path: data_store/competicion   # velas propias (una carpeta por marco): la
 profiles:
   - name: actual
     label: El bot de hoy
-    about: Las mismas estrategias y velas (15 min, 30 min y 1 h) que la cuenta paper
-  - name: diario
-    label: Velas de 1 día
-    about: Las mismas estrategias, pero decide una vez al día tras el cierre
-    frames: ["1d"]
+    about: Las mismas estrategias y velas que la cuenta paper (1 día; decide tras el cierre y entra en la apertura siguiente)
+  - name: intradia
+    label: El bot de antes
+    about: Las mismas estrategias, pero en velas de 15 min, 30 min y 1 h, como hasta el 25 de diciembre
+    frames: ["15m", "30m", "1h"]
   - name: diario-compras
     label: 1 día, solo compras
-    about: Como el de 1 día, pero nunca apuesta a la baja
+    about: Las mismas estrategias en velas de 1 día, pero nunca apuesta a la baja
     frames: ["1d"]
     allow_short: false
   - name: aspirantes
