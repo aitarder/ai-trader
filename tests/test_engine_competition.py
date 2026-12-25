@@ -214,7 +214,13 @@ def test_no_trabaja_con_la_bolsa_abierta(at: datetime, closed: bool) -> None:
 
 def test_config_de_fabrica() -> None:
     cfg = CompetitionConfig.from_dict(load_config("paper_twin"))
-    assert cfg.active and [p.name for p in cfg.profiles] == ["actual", "intradia", "diario-compras", "aspirantes"]
+    assert cfg.active and [p.name for p in cfg.profiles] == [
+        "actual",
+        "intradia",
+        "diario-compras",
+        "aspirantes",
+        "tranquilas",
+    ]
     assert cfg.profiles[0].like_paper and not any(p.like_paper for p in cfg.profiles[1:])
     assert all(p.label and p.about for p in cfg.profiles)
     assert cfg.store_path != Path("data_store")  # nunca las velas del motor

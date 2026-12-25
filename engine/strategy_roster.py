@@ -38,6 +38,7 @@ from strategies.base_strategy import BaseStrategy
 from strategies.breakout import BreakoutStrategy
 from strategies.gap_drift import GapDriftStrategy
 from strategies.key_levels import KeyLevelsStrategy
+from strategies.low_volatility import LowVolatilityStrategy
 from strategies.mean_reversion import MeanReversionStrategy
 from strategies.mean_reversion_v2 import MeanReversionV2Strategy
 from strategies.momentum import MomentumStrategy
@@ -74,6 +75,8 @@ BUILDERS: Mapping[str, Builder] = {
     "pullback_trend_v1": lambda r, u, p: PullbackTrendStrategy(p),
     "opening_range_v1": lambda r, u, p: OpeningRangeStrategy(p),
     "gap_drift_v1": lambda r, u, p: GapDriftStrategy(p),
+    # 25-12: se quedó cerca de pasar el estudio de 11 años; compite con dinero simulado (decisión #58).
+    "low_volatility_v1": lambda r, u, p: LowVolatilityStrategy(r, u, p),
 }
 
 
