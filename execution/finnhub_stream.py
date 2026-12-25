@@ -51,7 +51,8 @@ Connect = Callable[[str], AbstractContextManager[Any]]
 def _connect(url: str) -> AbstractContextManager[Any]:  # pragma: no cover - red real
     from websockets.sync.client import connect
 
-    return connect(url, open_timeout=15, close_timeout=5)
+    connection: AbstractContextManager[Any] = connect(url, open_timeout=15, close_timeout=5)
+    return connection
 
 
 def parse_trades(message: str | bytes) -> list[Trade]:
