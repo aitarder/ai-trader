@@ -11,8 +11,8 @@
   no se dice nada; ``t >= 2`` gana, ``t <= -2`` pierde y, entre medias, no hay ventaja clara.
 - **Validación**: último resultado de ``tools.validar_todo`` por marco (``validation_results.json``), aprobación y
   veto (``strategies_approved.json``) y banquillo (``strategy_bench.json``).
-- **Por marco** (15 min, 30 min, 1 h): resultado y comisiones en puntos básicos del dinero movido, con el marco que
-  apuntó el motor en el diario (``velas``) o, en operaciones anteriores, el que la config actual da a cada símbolo.
+- **Por marco** (15 min, 30 min, 1 h, 1 día): resultado y comisiones en puntos básicos del dinero movido, con el marco
+  que apuntó el motor en el diario (``velas``) o, en operaciones anteriores, el que la config actual da a cada símbolo.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ class PanelInputs:
 
 
 def frame_from_config() -> FrameOf:
-    """Marco (``15m``, ``30m``, ``1h``) de cada símbolo según ``config/live``; sin config legible, ninguno."""
+    """Marco (``15m``, ``30m``, ``1h``, ``1d``) de cada símbolo según ``config/live``; sin config legible, ninguno."""
     from engine.live import LiveConfig
     from engine.timeframes import source_frame
 
@@ -257,7 +257,7 @@ def _opt(x: float | None) -> float | None:
 
 
 def _frame_key(frame: str) -> tuple[int, str]:
-    order = ("15m", "30m", "1h")
+    order = ("15m", "30m", "1h", "1d")
     return (order.index(frame) if frame in order else len(order), frame)
 
 
