@@ -79,13 +79,15 @@ class HealthInputs:
     probe: Callable[[str, int], bool] = tcp_probe
     # (activo, su última vela, ahora) → si, con su bolsa abierta, le falta la vela que ya debería tener
     bar_missing: Callable[[Any, datetime | None, datetime], bool] = lambda *_: False
+    # (activo, ahora) → si usa velas diarias, el último cierre cuya vela ya debería tener
+    daily_close: Callable[[Any, datetime], datetime | None] = lambda *_: None
 
 
 def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     """Config real (``config/live``, ``execution``, ``data``). ``None`` si el motor aún no está configurado."""
     from data.config import load_data_config
     from engine.bar_watch import PATIENCE, bar_late
-    from engine.live import LiveConfig, bar_grace, market_open, source_timeframe
+    from engine.live import LiveConfig, bar_grace, daily_assets, last_daily_close, market_open, source_timeframe
     from execution.settings import IbkrSettings
 
     try:
@@ -100,10 +102,15 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
     store = AnyFrameBackend(settings.store_path or live.store_path or data_config.store_path)
     grace = 2 * timedelta(minutes=live.interval_minutes)
     spacing = {asset.instrument: source_timeframe(asset.source) for asset in live.assets}
+    daily = frozenset(daily_assets(live.assets))
     late_after = bar_grace(live, data_config) + PATIENCE  # como el aviso del motor
 
+    def daily_close(instrument: Any, now: datetime) -> datetime | None:
+        return last_daily_close(instrument, now - late_after, data_config) if instrument in daily else None
+
     def bar_missing(instrument: Any, last: datetime | None, now: datetime) -> bool:
-        return bool(bar_late(instrument, spacing.get(instrument), last, now, data_config.sessions, late_after))
+        close = daily_close(instrument, now)
+        return bool(bar_late(instrument, spacing.get(instrument), last, now, data_config.sessions, late_after, close))
 
     def last_bar(instrument: Any) -> datetime | None:
         try:
@@ -123,6 +130,7 @@ def default_health_inputs(settings: ApiSettings) -> HealthInputs | None:
         market_open=lambda now: market_open(now, live.universe, data_config, grace=grace, calendar=live.us_calendar),
         bars_end=last_bar,
         bar_missing=bar_missing,
+        daily_close=daily_close,
     )
 
 
@@ -186,8 +194,10 @@ def health(settings: ApiSettings, inputs: HealthInputs | None, now: datetime) ->
     bars: list[dict[str, Any]] = []
     if inputs is not None:
         for instrument in inputs.universe:
-            last = inputs.bars_end(instrument)
-            late = last is None or now - last > inputs.max_bar_age or inputs.bar_missing(instrument, last, now)
+            last, close = inputs.bars_end(instrument), inputs.daily_close(instrument, now)
+            # Tras un puente, la última vela diaria pasa de 4 días sin que falte ninguna: la de hoy aún no existe.
+            old = last is not None and now - last > inputs.max_bar_age and (close is None or last < close)
+            late = last is None or old or inputs.bar_missing(instrument, last, now)
             bars.append(
                 {
                     "simbolo": instrument.symbol,
@@ -493,11 +503,13 @@ def parse_reason(reason: str) -> dict[str, Any] | None:
     }
 
 
-def _model_weights(model_path: Path | None, at: datetime) -> tuple[int | None, dict[str, float]]:
-    from portfolio.ml_weights import MLConfig, ModelStore
+def _model_weights(model_path: Path | None, at: datetime, daily: bool) -> tuple[int | None, dict[str, float]]:
+    """Versión y pesos del ML en ``at``; los de las velas de 1 día van en su propio archivo."""
+    from engine.ml_train import ml_config
+    from portfolio.ml_weights import ModelStore
 
     try:
-        store = ModelStore.load(model_path or MLConfig.from_config().model_path)
+        store = ModelStore.load(model_path or ml_config(daily).model_path)
     except (OSError, ValueError, KeyError, TypeError):
         return None, {}
     for v in reversed(store.versions):
@@ -522,7 +534,8 @@ def decision_detail(journal_path: Path, at: str, symbol: str, model_path: Path |
         raise Problem(404, "no existe esa decisión")
     v = record.verdict
     p = v.proposal
-    version, weights = _model_weights(model_path, record.decided_at)
+    daily = journal.frame_at(p.instrument, when) == "1d"
+    version, weights = _model_weights(model_path, when, daily)
     votes = [
         {
             "estrategia": s.strategy_id,
@@ -686,10 +699,11 @@ def weekly_report(journal_path: Path, until: date, model_path: Path | None = Non
 
 
 def _learned(model_path: Path | None, since: date, until: date) -> dict[str, Any]:
-    from portfolio.ml_weights import MLConfig, ModelStore
+    from engine.ml_train import ml_config
+    from portfolio.ml_weights import ModelStore
 
     try:
-        store = ModelStore.load(model_path or MLConfig.from_config().model_path)
+        store = ModelStore.load(model_path or ml_config().model_path)
     except (OSError, ValueError, KeyError, TypeError):
         return {"versiones": [], "texto": "No se pudo leer el modelo de pesos."}
     new = [v for v in store.versions if since <= v.trained_at.date() <= until]

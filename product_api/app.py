@@ -478,9 +478,10 @@ def _strategies() -> list[dict[str, Any]]:
     params = load_config("strategies")
     weights: dict[str, float] = {}
     try:
-        from portfolio.ml_weights import MLConfig, ModelStore
+        from engine.ml_train import ml_config
+        from portfolio.ml_weights import ModelStore
 
-        cfg = MLConfig.from_config()
+        cfg = ml_config()
         model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
         weights = dict(model.weights) if model is not None else {}
     except (ImportError, ValueError, OSError):

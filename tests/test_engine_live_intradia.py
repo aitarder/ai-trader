@@ -67,9 +67,11 @@ def test_marco_temporal_de_cada_fuente() -> None:
     assert source_timeframe("csv:/tmp/x.csv") is None
 
 
-def test_config_de_ejemplo_opera_en_1h_con_almacen_propio() -> None:
+def test_config_de_ejemplo_opera_en_1_dia_con_almacen_propio() -> None:
+    """Decisión #56: la lista fija y los valores del escáner deciden una vez al día."""
     cfg = LiveConfig.from_dict(load_config("live"))
-    assert all(source_timeframe(a.source) == timedelta(hours=1) for a in cfg.assets)
+    assert all(source_timeframe(a.source) == timedelta(days=1) for a in cfg.assets)
+    assert cfg.source_of(Instrument("AAPL", AssetClass.STOCK)) == "yahoo:1d"
     assert cfg.store_path is not None and cfg.store_path != load_data_config().store_path
     assert len(cfg.universe) >= 10  # variedad de mercados: bolsa, bonos, oro y sectores
 

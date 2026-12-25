@@ -1,4 +1,4 @@
-"""Varios marcos temporales a la vez: velas de 15 min, 30 min y 1 h en el mismo motor (decisión #47).
+"""Varios marcos temporales a la vez: velas de 15 min, 30 min, 1 h y 1 día en el mismo motor (decisión #47).
 
 Cada activo opera en UN marco (el de su fuente: ``yahoo:15m``, ``yahoo:30m``, ``yahoo:1h``...): el motor ya decide
 sobre cada activo cuando llega una vela NUEVA suya, así que un activo de 15 min decide cada 15 min y uno de 1 h cada
@@ -9,12 +9,14 @@ Dos piezas:
 
 1. :func:`scanner_source_for`: con ``realtime.scanner_timeframes`` (p. ej. ``[15m, 30m, 1h]``) cada valor del escáner
    recibe un marco FIJO según su símbolo (un resumen CRC32, igual en cada arranque y en cada máquina). Así un símbolo
-   no cambia de marco de un día a otro y sus velas nunca se mezclan, y los tres marcos reciben un reparto parecido de
-   valores para comparar su rendimiento con el diario.
-2. :class:`TimeframeRoutedBackend`: guarda las velas de cada marco en su propia carpeta. Las de 1 h (y las diarias)
-   siguen en la raíz del almacén de siempre; las de 30 y 15 min van a ``<raíz>/marco_30m`` y ``<raíz>/marco_15m``.
-   Así un símbolo que ayer iba en 1 h y hoy va en 15 min no mezcla velas en el mismo archivo (las medias, el ATR y
-   Monte Carlo cuentan velas: mezclarlas los rompería sin avisar).
+   no cambia de marco de un día a otro y sus velas nunca se mezclan, y los marcos reciben un reparto parecido de
+   valores para comparar su rendimiento con el diario. ``1d`` es opcional: con ``[1d]`` todo el escáner decide una vez
+   al día, tras el cierre, y la orden entra en la apertura siguiente.
+2. :class:`TimeframeRoutedBackend`: guarda las velas de cada marco en su propia carpeta. Las de 1 h siguen en la raíz
+   del almacén de siempre; las demás van a ``<raíz>/marco_15m``, ``<raíz>/marco_30m`` y ``<raíz>/marco_1d``. Así un
+   símbolo que ayer iba en 1 h y hoy va en 15 min no mezcla velas en el mismo archivo (las medias, el ATR y Monte
+   Carlo cuentan velas: mezclarlas los rompería sin avisar). Un activo fijo con ``yahoo`` a secas también es diario,
+   pero sigue en la raíz, donde siempre ha estado su historia.
 """
 
 from __future__ import annotations
@@ -28,17 +30,20 @@ from core.contracts import Bar, Instrument
 from data.intraday import SESSION_TIMEFRAMES
 from data.store import DEFAULT_CACHE_BARS, BarStore, ParquetBackend, PointInTimeReader, StorageBackend
 
+DAILY_FRAME = "1d"
+SCANNER_TIMEFRAMES = (*SESSION_TIMEFRAMES, DAILY_FRAME)  # marcos que puede llevar un valor del escáner
 # Marcos con carpeta propia. 1 h se queda en la raíz: es el almacén que ya tenía el motor (S24).
-SUBFOLDER_TIMEFRAMES = ("15m", "30m")
+SUBFOLDER_TIMEFRAMES = ("15m", "30m", DAILY_FRAME)
 
 
 def subfolder(root: Path, timeframe: str) -> Path:
-    """Carpeta de las velas de ``timeframe`` dentro del almacén (``marco_15m``, ``marco_30m``)."""
+    """Carpeta de las velas de ``timeframe`` dentro del almacén (``marco_15m``, ``marco_30m``, ``marco_1d``)."""
     return root / f"marco_{timeframe}"
 
 
 def source_frame(spec: str) -> str | None:
-    """Marco de bolsa intradía de una fuente (``yahoo:15m`` → ``15m``); ``None`` si es diaria, cripto o csv."""
+    """Marco del escáner de una fuente (``yahoo:15m`` → ``15m``, ``yahoo:1d`` → ``1d``). ``None`` si es cripto, csv o
+    ``yahoo`` a secas: velas diarias de un activo fijo, que no se reparten y se guardan en la raíz."""
     kind, _, rest = spec.partition(":")
     if kind == "yahoo":
         frame = rest
@@ -46,7 +51,7 @@ def source_frame(spec: str) -> str | None:
         frame = rest or "1h"
     else:
         return None
-    return frame if frame in SESSION_TIMEFRAMES else None
+    return frame if frame in SCANNER_TIMEFRAMES else None
 
 
 def bar_frame(spec: str) -> str | None:
@@ -58,7 +63,7 @@ def bar_frame(spec: str) -> str | None:
 
 
 def parse_timeframes(raw: object) -> tuple[str, ...]:
-    """Valida ``realtime.scanner_timeframes``: lista (o texto con comas) de ``15m`` / ``30m`` / ``1h``, sin repetir."""
+    """Valida ``realtime.scanner_timeframes``: lista o texto con comas de ``15m``, ``30m``, ``1h`` y ``1d``."""
     if raw is None or raw == "" or raw == []:
         return ()
     items: list[str]
@@ -69,9 +74,9 @@ def parse_timeframes(raw: object) -> tuple[str, ...]:
     else:
         raise ValueError(f"live.realtime.scanner_timeframes debe ser una lista, recibido {raw!r}")
     for item in items:
-        if item not in SESSION_TIMEFRAMES:
+        if item not in SCANNER_TIMEFRAMES:
             raise ValueError(
-                f"live.realtime.scanner_timeframes: marco no soportado {item!r} (usa {sorted(SESSION_TIMEFRAMES)})"
+                f"live.realtime.scanner_timeframes: marco no soportado {item!r} (usa {sorted(SCANNER_TIMEFRAMES)})"
             )
     if len(set(items)) != len(items):
         raise ValueError("live.realtime.scanner_timeframes tiene marcos repetidos")
@@ -89,12 +94,14 @@ def scanner_source_for(instrument: Instrument, base_source: str, timeframes: Seq
     """Fuente de un valor del escáner: ``base_source`` con el marco que le toca (sin marcos, ``base_source`` tal cual).
 
     ``yahoo:1h`` + ``[15m, 30m, 1h]`` → ``yahoo:15m``, ``yahoo:30m`` o ``yahoo:1h`` según el símbolo. Solo se reparte
-    con fuentes de bolsa (``yahoo``/``ibkr``); cripto y divisas van con su fuente de siempre.
+    con fuentes de bolsa (``yahoo``/``ibkr``); cripto y divisas van con su fuente de siempre. Las velas diarias salen
+    siempre de Yahoo: la fuente de IBKR solo da velas de dentro de la sesión.
     """
     kind = base_source.partition(":")[0]
     if not timeframes or kind not in ("yahoo", "ibkr") or source_frame(base_source) is None:
         return base_source
-    return f"{kind}:{frame_for_symbol(instrument.symbol, timeframes)}"
+    frame = frame_for_symbol(instrument.symbol, timeframes)
+    return f"{'yahoo' if frame == DAILY_FRAME else kind}:{frame}"
 
 
 class _HasSource(Protocol):
@@ -134,7 +141,7 @@ class TimeframeRoutedBackend:
         self._route = route
 
     def frame_of(self, instrument: Instrument) -> str:
-        """Carpeta del activo: ``""`` (raíz: 1 h y diarias), ``"30m"`` o ``"15m"``."""
+        """Carpeta del activo: ``"15m"``, ``"30m"``, ``"1d"`` o ``""`` (la raíz: 1 h y activos fijos diarios)."""
         return self._route.get(instrument, "")
 
     def _backend(self, instrument: Instrument) -> StorageBackend:
@@ -155,8 +162,8 @@ class TimeframeRoutedBackend:
 
 
 class AnyFrameBackend:
-    """Solo lectura para la app: de las carpetas del almacén (raíz, ``marco_30m``, ``marco_15m``) da las velas de la que
-    tenga la vela más reciente del activo (la del marco en que opera ahora).
+    """Solo lectura para la app: de las carpetas del almacén (la raíz y las ``marco_*``) da las velas de la que tenga la
+    vela más reciente del activo (la del marco en que opera ahora).
 
     La app no sabe en qué marco opera hoy cada valor del escáner; así sus gráficos y su análisis siguen viendo las
     velas de todos los activos del motor.
