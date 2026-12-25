@@ -286,7 +286,9 @@ def paper_vs_real(state_dir: Path, journal_path: Path) -> list[dict[str, Any]]:
     ]
     paper_dir = state_dir / "paper"
     if paper_dir.is_dir():
-        for profile in sorted(p for p in paper_dir.iterdir() if p.is_dir()):
+        # Los perfiles de la competición tienen su propia pantalla (product_api.competicion).
+        folders = (p for p in paper_dir.iterdir() if p.is_dir() and not p.name.startswith("_"))
+        for profile in sorted(p for p in folders if not (p / "punto.json").exists()):
             out.append(
                 {
                     "nombre": f"Paper interno · {profile.name}",

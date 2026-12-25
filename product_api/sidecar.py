@@ -167,6 +167,7 @@ def _default_serve(port: int) -> None:
     limpieza.start()  # carpetas temporales de servidores y motores que se cerraron a la fuerza
     try:
         hub.autostart()  # S39: con «este ordenador es el bot» activo, arranca IB Gateway y el motor
+        hub.competition.start()  # bots simulados: cada noche, en un proceso aparte (product_api.competicion)
         hub.watch_team_listener(lambda: start_team_panel(app, hub, port))  # compañeros y móvil, por Tailscale
     except Exception as exc:  # el bot no debe impedir que abra la app
         print(f"Bot local: {exc}", flush=True)
