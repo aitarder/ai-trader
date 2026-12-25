@@ -39,7 +39,7 @@ Decisiones de diseño (ver el PR de S5):
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -67,7 +67,7 @@ from core.contracts import (
     TradeProposal,
 )
 from core.interfaces import Broker, Director, EventSource, RiskGate
-from data.corporate_actions import ActionKind, CorporateActionSource, newly_applicable
+from data.corporate_actions import ActionKind, CorporateAction, CorporateActionSource, newly_applicable
 from data.sessions import SessionCalendar
 from engine.clock import GuardedReader, require_utc
 from engine.delisting import DelistingSource, describe, is_known, settlement_price
@@ -83,12 +83,15 @@ from engine.partial_exits import (
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
 from engine.trade_ledger import TradeLedger
 from execution.ibkr_client import BrokerConnectionError, BrokerError
+from execution.splits import is_common
 from portfolio.trade_plan import PartialExitConfig, TradePlan
 from risk.trade_limit import DailyEntryLimit
 from strategies.base_strategy import BaseStrategy
 
 MODES = ("backtest", "paper", "live")
 CAPITAL_TOLERANCE = 1e-6
+SPLIT_WAIT = timedelta(days=2)  # lo que se espera a que IBKR aplique un split que ya dan los datos
+SPLIT_WINDOW = timedelta(days=5)  # IBKR y los datos hablan del mismo split si se llevan menos (con fin de semana)
 
 
 @runtime_checkable
@@ -121,6 +124,42 @@ class AcknowledgesFills(Protocol):
     def fills_batch(self) -> int: ...
 
     def ack_fills(self, batch: int | None = None) -> None: ...
+
+
+class SplitSeen(Protocol):
+    """Split que el broker ya ha aplicado a una posición (``execution.ledger.SplitRecord``)."""
+
+    @property
+    def instrument(self) -> Instrument: ...
+
+    @property
+    def ratio(self) -> float: ...
+
+    @property
+    def at(self) -> datetime: ...
+
+    @property
+    def quantity_ratio(self) -> float: ...
+
+
+@runtime_checkable
+class AppliesSplits(Protocol):
+    """Extra opcional del broker (``IbkrBroker`` lo cumple): ajusta solo sus posiciones cuando IBKR aplica un split."""
+
+    def applied_splits(self) -> Sequence[SplitSeen]: ...
+
+    def expect_split(self, instrument: Instrument, ratio: float, now: datetime) -> None: ...
+
+
+@runtime_checkable
+class LearnsSplits(Protocol):
+    """Extra opcional de la fuente de acciones corporativas (``engine.live_splits.LiveSplits`` lo cumple)."""
+
+    def on_broker_split(self, instrument: Instrument, ratio: float, now: datetime) -> None: ...
+
+    def data_behind(self, instrument: Instrument, now: datetime) -> bool:
+        """El broker ya ha aplicado un split y las velas guardadas siguen en los precios de antes."""
+        ...
 
 
 class EntryCalendar(Protocol):
@@ -495,6 +534,7 @@ class Engine:
         for other in self.other_readers:
             other.set_now(now)
 
+        self._announce_splits(now)
         fills = tuple(self._collect_fills(now)) + tuple(self._settle_delistings(now))
 
         kill_active = self.kill_switch.active
@@ -507,6 +547,7 @@ class Engine:
         if invalid:
             return self._halt_invalid_state(state, fills, invalid, now)
         self._check_state(state, now)
+        self._apply_broker_splits(now)
         self._apply_corporate_actions(state, now)
         if isinstance(self.risk, ChecksState):
             self.risk.check_state(state, now)
@@ -626,6 +667,7 @@ class Engine:
         broker_stops: dict[Instrument, list[Fill]] = {}  # ejecuciones del stop que vive en el broker (decisión #29)
         for fill in fills:
             instrument = fill.instrument
+            self._apply_broker_splits(now, before=fill.filled_at)
             self.journal.record_fill(fill, self.mode)
             pending = self._state.pending.get(instrument)
             self._ledger_fill(fill, self._stop_hint(instrument, pending))
@@ -752,9 +794,9 @@ class Engine:
         for instrument, position in positions.items():
             if instrument in self._state.pending or instrument in alive:
                 continue
-            if self._is_blocked_by_actions(instrument, now):
+            if self._position_in_doubt(instrument, now):
                 continue
-            bars = self.reader.latest(instrument, as_of=now, count=1)
+            bars = [] if self._data_behind(instrument, now) else self.reader.latest(instrument, as_of=now, count=1)
             price = bars[-1].close if bars else position.last_price
             if not (math.isfinite(price) and price > 0):
                 self.journal.record_note(Note(now, "kill-switch: sin precio válido para cerrar", instrument), self.mode)
@@ -772,18 +814,92 @@ class Engine:
             records.append(self._evaluate_and_submit(instrument, proposal, price, projected, positions, now))
         return records
 
+    def _announce_splits(self, now: datetime) -> None:
+        """Avisa al broker de los splits nuevos de sus posiciones ANTES de hablar con él en este paso: si IBKR aún no
+        los ha aplicado, no debe reponer el stop con el precio de antes."""
+        after = self._state.actions_checked_at or self._state.last_now
+        if self.corporate_actions is None or after is None or not isinstance(self.broker, AppliesSplits):
+            return
+        for instrument in self._state.known_positions:
+            ratio = _split_ratio(newly_applicable(self.corporate_actions, instrument, after=after, as_of=now))
+            if ratio != 1.0:
+                self.broker.expect_split(instrument, ratio, now)
+
+    def _apply_broker_splits(self, now: datetime, before: datetime | None = None) -> None:
+        """Splits que el broker ya ha aplicado a la posición: ajusta con ella lo que guarda el motor y lo apunta.
+
+        ``before``: solo los que vio antes de esa ejecución (que ya viene en las acciones nuevas)."""
+        if not isinstance(self.broker, AppliesSplits):
+            return
+        for split in self.broker.applied_splits():
+            instrument, ratio = split.instrument, split.quantity_ratio
+            done = self._state.broker_splits.get(instrument)
+            if (done is not None and split.at <= done) or (before is not None and split.at > before):
+                continue
+            self._state.broker_splits[instrument] = split.at
+            if self._state.last_now is None:
+                continue  # motor recién estrenado (sin estado): es de antes y no guarda nada que ajustar
+            self.ledger.on_split(instrument, ratio)
+            known = self._state.known_positions.get(instrument)
+            if known is not None:
+                self._state.known_positions[instrument] = (known[0] * ratio, known[1] / ratio)
+            if self._state.split_waiting.pop(instrument, None) is None:  # si se esperaba, ya se ajustaron
+                self._scale_orders(instrument, split.ratio)
+            self._state.action_blocked.pop(instrument, None)
+            message = f"split (x{split.ratio:g}) aplicado: posición y stop ajustados con los de IBKR"
+            self.journal.record_note(Note(now, message, instrument, (ratio, split.at)), self.mode)
+            if isinstance(self.corporate_actions, LearnsSplits):
+                self.corporate_actions.on_broker_split(instrument, split.ratio, now)
+            self._save()
+
+    def _scale_orders(self, instrument: Instrument, ratio: float) -> None:
+        for book in (self._state.pending, self._state.released):
+            order = book.get(instrument)
+            if order is not None:
+                book[instrument] = replace(
+                    order,
+                    quantity=order.quantity * ratio,
+                    price=order.price / ratio,
+                    base_quantity=None if order.base_quantity is None else order.base_quantity * ratio,
+                    filled=order.filled * ratio,
+                )
+
+    def _already_applied(self, instrument: Instrument, ratio: float, now: datetime) -> bool:
+        """El broker ya aplicó ese split hace poco (suele ir por delante de los datos)."""
+        if not isinstance(self.broker, AppliesSplits):
+            return False
+        return any(
+            s.instrument == instrument and now - s.at <= SPLIT_WINDOW and math.isclose(s.ratio, ratio, rel_tol=0.02)
+            for s in self.broker.applied_splits()
+        )
+
+    def _data_behind(self, instrument: Instrument, now: datetime) -> bool:
+        return isinstance(self.corporate_actions, LearnsSplits) and self.corporate_actions.data_behind(instrument, now)
+
+    def _position_in_doubt(self, instrument: Instrument, now: datetime) -> bool:
+        """Hay un split conocido y la posición del broker no cuadra con él: no se sabe cuántas acciones hay."""
+        blocked = self._state.action_blocked.get(instrument) == now.date().isoformat()
+        return blocked or instrument in self._state.split_waiting
+
     def _apply_corporate_actions(self, state: PortfolioState, now: datetime) -> None:
         """S17 (decisión #31): splits y dividendos nuevos desde el paso anterior.
 
         Ajusta las órdenes pendientes (cantidad × ratio, precio ÷ ratio; los stops son una distancia relativa al
         precio medio del broker y no cambian) y cuadra la posición con la que devuelve el broker: debe ser la del
         paso anterior × el ratio (y el precio medio ÷ el ratio). Si no cuadra, el activo no opera el resto del día
-        y queda un aviso en el diario (el broker puede no haber ajustado aún, o el dato ser erróneo).
+        y queda un aviso en el diario (el broker puede no haber ajustado aún, o el dato ser erróneo). Con IBKR, que
+        ajusta la posición por su cuenta, se espera a que lo haga (``SPLIT_WAIT`` como mucho) y vuelve a operar en ese
+        momento, sin perder el día entero.
         """
         today = now.date().isoformat()
         self._state.action_blocked = {i: d for i, d in self._state.action_blocked.items() if d == today}
         if self.corporate_actions is None:
             return
+        for instrument, since in list(self._state.split_waiting.items()):
+            if now - since > SPLIT_WAIT:
+                del self._state.split_waiting[instrument]
+                message = "IBKR no ha aplicado el split que daban los datos: se sigue con la posición de IBKR"
+                self.journal.record_note(Note(now, message, instrument), self.mode)
         after = self._state.actions_checked_at or self._state.last_now
         self._state.actions_checked_at = now
         if after is None:
@@ -793,36 +909,29 @@ class Engine:
             actions = newly_applicable(self.corporate_actions, instrument, after=after, as_of=now)
             if not actions:
                 continue
-            ratio = 1.0
-            for action in actions:
-                if action.kind is ActionKind.SPLIT:
-                    ratio *= action.value
+            ratio = _split_ratio(actions)
+            if ratio != 1.0 and self._already_applied(instrument, ratio, now):
+                continue
             detail = ", ".join(f"{a.kind.value} {a.value:g}" for a in actions)
             if ratio == 1.0:
                 message = f"acción corporativa ({detail}): sin ajuste de cantidades"
                 self.journal.record_note(Note(now, message, instrument), self.mode)
                 continue
-            for book in (self._state.pending, self._state.released):
-                order = book.get(instrument)
-                if order is not None:
-                    book[instrument] = replace(
-                        order,
-                        quantity=order.quantity * ratio,
-                        price=order.price / ratio,
-                        base_quantity=None if order.base_quantity is None else order.base_quantity * ratio,
-                        filled=order.filled * ratio,
-                    )
+            self._scale_orders(instrument, ratio)
             problem = self._split_mismatch(held.get(instrument), self._state.known_positions.get(instrument), ratio)
             if problem is None:
                 self.journal.record_note(
                     Note(now, f"split ({detail}) aplicado: la posición cuadra con el broker", instrument), self.mode
                 )
             else:
-                self._state.action_blocked[instrument] = today
-                self.journal.record_note(
-                    Note(now, f"AVISO split ({detail}): {problem}; {instrument.symbol} no opera hoy", instrument),
-                    self.mode,
-                )
+                until = "hoy"
+                if instrument in held and isinstance(self.broker, AppliesSplits) and is_common(ratio):
+                    self._state.split_waiting[instrument] = now
+                    until = "hasta que IBKR lo aplique"
+                else:
+                    self._state.action_blocked[instrument] = today
+                message = f"AVISO split ({detail}): {problem}; {instrument.symbol} no opera {until}"
+                self.journal.record_note(Note(now, message, instrument), self.mode)
         self._save()
 
     @staticmethod
@@ -843,7 +952,7 @@ class Engine:
         return None
 
     def _is_blocked_by_actions(self, instrument: Instrument, now: datetime) -> bool:
-        return self._state.action_blocked.get(instrument) == now.date().isoformat()
+        return self._position_in_doubt(instrument, now) or self._data_behind(instrument, now)
 
     def _apply_kill_switch(self, now: datetime) -> None:
         """Avisa al broker en el acto (anula entradas pendientes): esperar al siguiente paso dejaría ejecutarse
@@ -1555,6 +1664,11 @@ class Engine:
         self._state.entry_limit = limit.to_dict() if isinstance(limit, DailyEntryLimit) else {}
         if self.config.state_path is not None:
             save_state(self._state, self.config.state_path)
+
+
+def _split_ratio(actions: Iterable[CorporateAction]) -> float:
+    """Ratio total de los splits (1 = ninguno)."""
+    return math.prod(a.value for a in actions if a.kind is ActionKind.SPLIT)
 
 
 def _non_finite_fields(state: PortfolioState) -> list[str]:

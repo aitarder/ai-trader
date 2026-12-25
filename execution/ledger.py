@@ -14,6 +14,7 @@ vuelo.
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -128,6 +129,17 @@ class PendingFill:
     price: float
 
 
+@dataclass(frozen=True, slots=True)
+class SplitRecord:
+    """Split de una posición. En ``splits``: aplicado (IBKR ya dio la posición nueva). En ``expected_splits``: se sabe,
+    pero IBKR aún da la posición de antes."""
+
+    instrument: Instrument
+    ratio: float  # acciones nuevas por cada antigua
+    at: datetime  # cuándo se vio
+    quantity_ratio: float = 1.0  # cantidad nueva / anterior: ``ratio``, salvo la fracción que IBKR paga en efectivo
+
+
 def _new_ledger_id() -> str:
     return uuid.uuid4().hex[:8]
 
@@ -157,6 +169,8 @@ class Ledger:
     # S38: salidas parciales a la espera de que IBKR confirme la cancelación del stop (que se repone más pequeño)
     pending_partials: dict[str, tuple[Instrument, float]] = field(default_factory=dict)
     stop_specs: dict[str, StopSpec] = field(default_factory=dict)  # contrato -> stop que debe llevar su posición
+    splits: dict[str, SplitRecord] = field(default_factory=dict)  # contrato -> último split aplicado
+    expected_splits: dict[str, SplitRecord] = field(default_factory=dict)
     audit: list[str] = field(default_factory=list)  # ajustes manuales/reconciliaciones, para el diario
 
     # --- Operaciones ---------------------------------------------------------------------------------------
@@ -199,6 +213,25 @@ class Ledger:
             return
         last = avg_price if pos is None else pos.last_price
         self.positions[contract.key] = LedgerPosition(instrument, contract, quantity, avg_price, last)
+
+    def apply_split(self, key: str, quantity: float, ratio: float, now: datetime) -> None:
+        """La posición pasa a ``quantity`` acciones de después del split, con el mismo coste total. Si IBKR paga en
+        efectivo la fracción que sobra, va al cash al último precio."""
+        if self.cash is None:
+            raise RuntimeError("el libro no tiene cash inicial (lo fija IbkrBroker.__init__)")
+        pos = self.positions[key]
+        fraction = pos.quantity * ratio - quantity
+        self.splits[key] = SplitRecord(pos.instrument, ratio, now, quantity / pos.quantity)
+        self.expected_splits.pop(key, None)
+        pos.quantity = quantity
+        pos.avg_price /= ratio
+        pos.last_price /= ratio
+        self.cash += fraction * pos.last_price
+        if key in self.pending_partials:
+            instrument, partial = self.pending_partials[key]
+            self.pending_partials[key] = (instrument, float(math.floor(partial * ratio + 1e-9)))
+            if self.pending_partials[key][1] < 1:
+                del self.pending_partials[key]
 
     def next_order_ref(self, prefix: str) -> str:
         self.order_seq += 1
@@ -287,6 +320,8 @@ class Ledger:
                 k: {"instrument": _inst_out(i), "quantity": q} for k, (i, q) in self.pending_partials.items()
             },
             "stop_specs": {k: _stop_out(v) for k, v in self.stop_specs.items()},
+            "splits": {k: _split_out(v) for k, v in self.splits.items()},
+            "expected_splits": {k: _split_out(v) for k, v in self.expected_splits.items()},
             "audit": list(self.audit),
         }
 
@@ -356,6 +391,8 @@ class Ledger:
             k: (_inst_in(v["instrument"]), float(v["quantity"])) for k, v in data.get("pending_partials", {}).items()
         }
         ledger.stop_specs = {k: _stop_in(v) for k, v in data.get("stop_specs", {}).items()}
+        ledger.splits = {k: _split_in(v) for k, v in data.get("splits", {}).items()}
+        ledger.expected_splits = {k: _split_in(v) for k, v in data.get("expected_splits", {}).items()}
         ledger.audit = list(data.get("audit", []))
         return ledger
 
@@ -390,6 +427,21 @@ def _dt_in(value: str) -> datetime:
 
 def _dt_in_opt(value: str | None) -> datetime | None:
     return None if value is None else _dt_in(value)
+
+
+def _split_out(s: SplitRecord) -> dict[str, Any]:
+    return {
+        "instrument": _inst_out(s.instrument),
+        "ratio": s.ratio,
+        "at": _dt_out(s.at),
+        "quantity_ratio": s.quantity_ratio,
+    }
+
+
+def _split_in(data: dict[str, Any]) -> SplitRecord:
+    return SplitRecord(
+        _inst_in(data["instrument"]), float(data["ratio"]), _dt_in(data["at"]), float(data["quantity_ratio"])
+    )
 
 
 def _fill_out(f: Fill) -> dict[str, Any]:

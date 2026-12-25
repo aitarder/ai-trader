@@ -281,3 +281,23 @@ def test_al_acortar_la_lista_de_la_config_el_escaneo_no_parece_a_medias(tmp_path
     DailyScanner(cfg, [("fake", FakeSymbols(names))], src).today(NOW)
     short = DailyScanner(cfg, [("fake", FakeSymbols(names[:2]))], src).today(NOW + timedelta(days=1))
     assert {p.instrument.symbol for p in short} == {"S0", "S1"} and all(p.kind != PICK_STALE for p in short)
+
+
+def test_un_simbolo_ignorado_no_gasta_puesto_en_la_lista(tmp_path: Path) -> None:
+    """NVDA (``IBKR_IGNORAR``) era de los más fuertes: ocupaba uno de los 90 puestos y luego no se operaba."""
+    cfg = config(tmp_path, max_picks=2)
+    names = ["NVDA", "A", "B"]
+    src = FakeCandidates([cand("NVDA", momentum=0.9), cand("A", momentum=0.5), cand("B", momentum=0.4)])
+    before = DailyScanner(cfg, [("fake", FakeSymbols(names))], src)
+    assert "NVDA" in {p.instrument.symbol for p in before.today(NOW)}
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(names))], src)  # al actualizar la app, con la lista de hoy guardada
+    sc.exclude(["nvda"])
+    assert "NVDA" not in {p.instrument.symbol for p in sc.today(NOW)}
+    assert {p.instrument.symbol for p in sc.today(NOW + timedelta(days=1))} == {"A", "B"}
+
+
+def test_la_rotacion_tampoco_mete_un_simbolo_ignorado(tmp_path: Path) -> None:
+    _, _, today, sc = _rotating(tmp_path)
+    sc.exclude(["N"])
+    sc.today(NOW)
+    assert "N" not in {p.instrument.symbol for p in sc.today(NOW + timedelta(hours=4))}

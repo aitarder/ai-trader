@@ -18,7 +18,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | El bot no decide nada y no hay ningún error, o avisa de que no llegan velas | `engine/bar_watch.py` (yfinance se traga los fallos y devuelve una tabla vacía) | `engine/live.py` (`_late_bars`), `product_api/funcional.py` (Salud), `tests/test_engine_bar_watch.py` |
 | Cripto: velas o precio en vivo | `data/sources/ccxt_source.py`, `data/sources/binance_public.py` | `execution/public_prices.py` |
 | `LookAheadError` | `engine/clock.py` (`GuardedReader`) | `data/store.py`, quien leyó (estrategia / director) |
-| Splits, dividendos, precio ajustado mal | `data/corporate_actions.py` | `AdjustedReader` (mismo archivo), `engine/runner.py`, `backtest_and_sim/sim_broker.py` |
+| Splits, dividendos, precio ajustado mal; «no opera hasta que IBKR lo aplique»; un valor sin velas nuevas por «precios de antes del split» | `engine/live_splits.py` (velas en vivo y qué splits se han visto), `execution/splits.py` y `IbkrBroker._detect_splits` (posición y stop), `data/corporate_actions.py` (los del CSV) | `Engine._apply_broker_splits` y `_apply_corporate_actions` en `engine/runner.py`, `engine_state/splits.json`, `backtest_and_sim/sim_broker.py`; `tests/test_engine_live_splits.py`, `tests/test_execution_splits.py` |
 | Valor deslistado, universo | `data/universe.py`, `data/delisting.py` | `engine/delisting.py`, `data/listing_free.py` |
 | Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | `core/market_calendar.py` |
 | Festivos y cierres a las 13:00 de EE. UU.: entra con la bolsa cerrada, informe en festivo | `core/market_calendar.py` | `portfolio/trade_plan.py` (`AvoidOpenConfig`), `engine/live.py` (`market_open`), `events/live/briefing.py` |
@@ -69,7 +69,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
 | Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR), `tools/estudio_noticias.py` (si los BRFUPDN anticipan algo), `tools/estudio_directivos.py` (si lo hacen las compras de directivos) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
-| Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
+| Claude falla, gasta mucho o «presupuesto del mes agotado» (chat, laboratorio, y noticias e informes del motor) | `engine_ai/client.py` (`SpendLedger`, `EngineSpendMeter`), `engine_ai/lab.py` | `config/engine_ai.example.yaml`; `engine_state/engine_ai_spend.json` (app) y `engine_ai_spend.motor.json` (motor): el límite suma los dos |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
 | Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3); sus tests en `app/tests/` (`npm test` dentro de `app/`) |
 | La app en blanco, «La app ha tenido un fallo» o «Esta pantalla ha tenido un fallo» | `app/src/Root.tsx`, `app/src/components/ErrorBoundary.tsx` | `app/src/lib/settings.tsx` (ajustes guardados), `app/tests/app.test.tsx` |

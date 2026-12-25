@@ -16,6 +16,7 @@ Se guarda en JSON con escritura atómica (archivo temporal + renombrado).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -128,6 +129,10 @@ class EngineState:
     actions_checked_at: datetime | None = None
     known_positions: dict[Instrument, tuple[float, float]] = field(default_factory=dict)
     action_blocked: dict[Instrument, str] = field(default_factory=dict)  # activo → día UTC (AAAA-MM-DD)
+    # Splits con broker real: el último de cada activo que ya se apuntó, y los que se conocen por los datos pero el
+    # broker aún no ha aplicado a la posición (activo → desde cuándo se espera).
+    broker_splits: dict[Instrument, datetime] = field(default_factory=dict)
+    split_waiting: dict[Instrument, datetime] = field(default_factory=dict)
     delisted: dict[Instrument, datetime] = field(default_factory=dict)  # deslistados ya liquidados (S13)
     # S36: operaciones cerradas netas de costes (para el presupuesto diario del director) y contador del techo diario de
     # entradas de risk/ (``DailyEntryLimit.to_dict``). Vacíos = estado guardado por una versión anterior.
@@ -168,7 +173,9 @@ class EngineState:
                 for i, (q, a) in self.known_positions.items()
             ],
             "action_blocked": [{"instrument": instrument_to_dict(i), "day": d} for i, d in self.action_blocked.items()],
-            "delisted": [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in self.delisted.items()],
+            "broker_splits": _times_out(self.broker_splits),
+            "split_waiting": _times_out(self.split_waiting),
+            "delisted": _times_out(self.delisted),
             "ledger": self.ledger,
             "entry_limit": self.entry_limit,
             "partials": [{"instrument": instrument_to_dict(i), **v} for i, v in self.partials.items()],
@@ -216,6 +223,8 @@ class EngineState:
                 instrument_from_dict(e["instrument"]): {k: v for k, v in e.items() if k != "instrument"}
                 for e in data.get("partials", [])
             },
+            broker_splits=_times_in(data.get("broker_splits", [])),
+            split_waiting=_times_in(data.get("split_waiting", [])),
             stopped_out={
                 instrument_from_dict(e["instrument"]): (parse_dt(e["at"]), Direction(e["direction"]))
                 for e in data.get("stopped_out", [])
@@ -238,6 +247,14 @@ def _pending_out(instrument: Instrument, p: PendingOrder) -> dict[str, Any]:
         "partials": p.partials,
         "filled": p.filled,
     }
+
+
+def _times_out(times: Mapping[Instrument, datetime]) -> list[dict[str, Any]]:
+    return [{"instrument": instrument_to_dict(i), "at": t.isoformat()} for i, t in times.items()]
+
+
+def _times_in(raw: Iterable[dict[str, Any]]) -> dict[Instrument, datetime]:
+    return {instrument_from_dict(e["instrument"]): parse_dt(e["at"]) for e in raw}
 
 
 def _pending_in(e: dict[str, Any]) -> tuple[Instrument, PendingOrder]:
