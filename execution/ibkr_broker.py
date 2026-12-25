@@ -32,7 +32,7 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
 - S31 · ejecución barata (``order_style``, apagado por defecto): en acciones, ETF e índices la orden puede ir
   ``LMT`` (precio conocido × (1 ∓ margen), al tick y nunca peor que ese nivel; si no se llena en
   ``timeout_minutes`` se cancela o el resto pasa a ``MKT`` según ``on_timeout``), ``MOC`` o ``LOC`` (solo con
-  decisiones diarias si ``daily_only``). Cripto sigue con su LMT IOC marcable. Sin precio conocido, a mercado.
+  decisiones diarias si ``daily_only``). Cripto sigue con su LMT IOC marcable. Sin un precio de ahora mismo, a mercado.
   Cada orden de ese estilo deja al terminar un ``ExecutionRecord`` (``take_execution_records``) con su precio
   medio frente al precio conocido al enviarla; el motor lo apunta en el diario (informe semanal de S32).
 - S38 · salidas parciales (``submit_partial``): cierra solo una parte. Antes se REDIMENSIONA el stop del broker:
@@ -115,6 +115,8 @@ _PROTECTIVE_TIF = "GTC"  # el stop sobrevive a la sesión (si no, caduca cada ta
 
 # IBKR usa Double.MAX_VALUE como "sin valor" en comisiones y precios.
 _IB_UNSET = 1e300
+# Fuentes de precio que no son de ahora mismo (nombres de ``ib_async_client``): no valen para poner un precio límite.
+_STALE_SOURCES = frozenset({"ibkr_ultimo_cierre", "ibkr_diferido", "ibkr_diferido_congelado", "ibkr_congelado"})
 
 
 class ReconciliationError(BrokerError):
@@ -1667,17 +1669,21 @@ class IbkrBroker:
         return min(pos.quantity, theirs, key=abs)
 
     def _plan_style(self, instrument: Instrument, contract: ContractSpec, is_exit: bool) -> tuple[str, float | None]:
-        """S31: estilo de la orden y precio de referencia (el último conocido). Cripto y sin precio: mercado."""
+        """S31: estilo de la orden y precio de referencia. Cripto y sin precio de ahora mismo: mercado.
+
+        Sin datos de EE. UU. en la cuenta, IBKR solo da el cierre de ayer (o un precio con 15 min de retraso): una
+        limitada a ese precio no se llenaría justo en los valores que ya se han movido a favor."""
         if not self._style.enabled or contract.sec_type is SecType.CRYPTO:
             return MARKET, None
         style = self._style.plan(instrument, is_exit=is_exit)
         if style == MARKET:
             return MARKET, None
-        try:
-            return style, self._last_known_price(contract)
-        except BrokerError:
-            log.warning("%s: sin precio conocido, la orden va a mercado", instrument.symbol)
+        price = self._client.market_price(contract)
+        source = self._client.price_source(contract)
+        if price is None or not _valid_number(price) or price <= 0 or source in _STALE_SOURCES:
+            log.warning("%s: sin precio de ahora mismo (%s), la orden va a mercado", instrument.symbol, source)
             return MARKET, None
+        return style, price
 
     def _build_request(
         self,
