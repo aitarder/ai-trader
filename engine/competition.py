@@ -1,4 +1,4 @@
-"""Competición de bots: varias versiones con dinero simulado, los mismos valores y los mismos precios (decisión #55).
+"""Competición de bots: varias versiones con dinero simulado, los mismos valores y los mismos precios (decisión #57).
 
 Una vez al día, con la bolsa cerrada, cada perfil de ``config/paper_twin`` repasa la sesión vela a vela con el mismo
 motor, el mismo ``risk/`` y los mismos costes que el paper de IBKR, y con ``SimBroker`` en vez de IBKR. No toca la
@@ -220,7 +220,8 @@ class PriceBook:
         self.data_config = data_config
         self._source_factory = source_factory
         self._splits_of = splits_of
-        self._backends = {f: ParquetBackend(root / f"velas_{f}") for f in FRAMES}
+        # Sin caché: cada sesión lee una vez lo que necesita (PreloadedReader) y la Surface va justa de memoria.
+        self._backends = {f: ParquetBackend(root / f"velas_{f}", cache_bars=0) for f in FRAMES}
         self.stores = {f: BarStore(backend) for f, backend in self._backends.items()}
         self._splits_path = root / "splits.json"
         # marco → símbolo → [[ex-date, ratio]]: solo de velas guardadas ANTES del split (lo bajado después ya viene

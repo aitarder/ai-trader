@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 from engine.competition import CompetitionConfig
 from engine.paper_twin import PaperTwinError, TwinProfile
-from product_api.competicion import CompetitionRunner, add_routes
+from product_api import recursos
+from product_api.competicion import START_MB, STOP_MB, CompetitionRunner, add_routes, machine_problem
 from tests.helpers_competition import write_record
 
 FRIDAY = date(2026, 12, 18)
@@ -43,6 +44,7 @@ class FakeProc:
 class World:
     def __init__(self, tmp: Path) -> None:
         self.now, self.active, self.config = NIGHT, True, CONFIG
+        self.machine: dict[int, str | None] = {}
         self.procs: list[FakeProc] = []
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
         write_record(tmp / "lista.json", FRIDAY)
@@ -53,6 +55,7 @@ class World:
             record_path=lambda: tmp / "lista.json",
             popen=self.popen,
             now=lambda: self.now,
+            machine=lambda needed: self.machine.get(needed),
         )
 
     def popen(self, command: list[str], **kwargs: Any) -> FakeProc:
@@ -98,6 +101,42 @@ def test_si_falla_espera_una_hora(world: World) -> None:
     assert not world.runner.tick()
     world.now += timedelta(minutes=2)
     assert world.runner.tick() and len(world.calls) == 2
+
+
+def test_no_empieza_si_el_ordenador_no_puede(world: World) -> None:
+    world.machine = {START_MB: "En pausa: poca memoria"}
+    assert not world.runner.tick() and world.runner.estado()["problema"] == "En pausa: poca memoria"
+    world.machine = {}
+    assert world.runner.tick() and world.runner.problem is None  # en cuanto puede, sin esperar una hora
+
+
+@pytest.mark.parametrize("why", ["memoria", "abre la bolsa"])
+def test_se_para_a_medias_si_estorba(world: World, why: str) -> None:
+    world.runner.tick()
+    world.runner.tick()
+    assert world.runner.running
+    if why == "memoria":
+        world.machine = {STOP_MB: "En pausa: poca memoria"}
+    else:
+        world.now = datetime(2026, 12, 21, 13, 46, tzinfo=UTC)  # lunes, 08:46 en Nueva York
+    world.runner.tick()
+    assert world.procs[0].terminated and not world.runner.running and "En pausa" in str(world.runner.problem)
+
+
+def test_que_problemas_tiene_el_ordenador(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recursos, "on_battery", lambda: None)
+    monkeypatch.setattr(recursos, "free_memory_mb", lambda: 500)
+    assert machine_problem(300) is None and "500 MB" in str(machine_problem(900))
+    monkeypatch.setattr(recursos, "free_memory_mb", lambda: None)
+    assert machine_problem(900) is None  # lo que no se sabe no frena
+    monkeypatch.setattr(recursos, "on_battery", lambda: True)
+    assert "sin enchufar" in str(machine_problem(300))
+
+
+def test_memoria_real_de_este_ordenador() -> None:
+    free = recursos.free_memory_mb()
+    assert free is None or free > 0
+    assert recursos.on_battery() in (True, False, None)
 
 
 def _not_the_bot(world: World) -> None:

@@ -1,8 +1,11 @@
 """Competición de bots simulados en la app: la lanza sola cada noche en el ordenador del bot y enseña quién va ganando.
 
-La simulación (``engine.competition``) corre en un proceso aparte, con prioridad baja y solo con la bolsa cerrada: no
-comparte nada con el motor de verdad. Aquí solo se decide cuándo lanzarla, se guarda la lista del día (el motor la
-sobrescribe cada sesión) y se lee su resultado.
+La simulación (``engine.competition``) corre en un proceso aparte, con prioridad baja, solo con la bolsa cerrada, el
+ordenador enchufado y memoria libre de sobra; si algo de eso deja de cumplirse, se para y ese día se repite después. No
+comparte nada con el motor de verdad: ni candado, ni órdenes, ni avisos al móvil.
+
+Aquí solo se decide cuándo lanzarla, se guarda la lista del día (el motor la sobrescribe cada sesión) y se lee su
+resultado.
 
 Ruta: ``GET /competicion``.
 """
@@ -24,11 +27,24 @@ from fastapi import FastAPI
 from core.files import read_text
 from core.market_calendar import UsMarketCalendar
 from engine.competition import Checkpoint, CompetitionConfig, capture_list, market_closed, pending_days
+from product_api import recursos
 from product_api.bot_local import default_popen, terminate_tree, utf8_env
 
-EVERY_S = 300.0
+EVERY_S = 60.0
 RETRY = timedelta(hours=1)
 MAX_LOG = 1_000_000
+START_MB = 900  # memoria libre para empezar (una noche con 90 valores llega a ocupar unos 550)
+STOP_MB = 300  # por debajo se para: la app, el motor e IB Gateway la necesitan antes
+
+
+def machine_problem(needed_mb: int) -> str | None:
+    """Por qué este ordenador no está para trabajo extra, o ``None`` si puede."""
+    if recursos.on_battery():
+        return "En pausa: el ordenador está sin enchufar."
+    free = recursos.free_memory_mb()
+    if free is not None and free < needed_mb:
+        return f"En pausa: queda poca memoria libre ({free} MB)."
+    return None
 
 
 def command() -> list[str]:
@@ -57,6 +73,7 @@ class CompetitionRunner:
         record_path: Callable[[], Path] | None = None,
         popen: Callable[..., Any] = default_popen,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        machine: Callable[[int], str | None] = machine_problem,
     ) -> None:
         self.home = home
         self.root = home / "engine_state" / "paper"
@@ -66,6 +83,7 @@ class CompetitionRunner:
         self._record_path = record_path or self._live_record
         self._popen = popen
         self._now = now
+        self._machine = machine
         self._calendar = UsMarketCalendar()
         self._proc: Any = None
         self._next_try: datetime | None = None
@@ -89,9 +107,12 @@ class CompetitionRunner:
     def tick(self) -> bool:
         """Una vuelta. ``True`` si ha lanzado la simulación."""
         with self._lock:
-            if self._stop.is_set() or self.running:
+            if self._stop.is_set():
                 return False
             now = self._now()
+            if self.running:
+                self._watch(now)
+                return False
             if self._proc is not None:  # acaba de terminar
                 code, self._proc = self._proc.poll(), None
                 self.problem = None if code == 0 else "La última simulación no terminó. Se reintenta sola."
@@ -106,8 +127,21 @@ class CompetitionRunner:
                 return False
             if not market_closed(now, self._calendar) or not self._pending(config, now):
                 return False
+            self.problem = self._machine(START_MB)
+            if self.problem is not None:
+                return False
             self._launch(now)
             return True
+
+    def _watch(self, now: datetime) -> None:
+        """Con la simulación en marcha: la para si va a empezar el día del motor o el ordenador ya no puede."""
+        reason = self._machine(STOP_MB)
+        if reason is None and market_closed(now, self._calendar):
+            return
+        terminate_tree(self._proc)
+        self._proc = None
+        self.problem = reason or "En pausa hasta el cierre de la bolsa."
+        self._next_try = now + RETRY
 
     def _launch(self, now: datetime) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
