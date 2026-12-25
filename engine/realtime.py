@@ -205,6 +205,9 @@ class RealtimeUniverse:
         self.ignore = frozenset(s.upper() for s in ignore)
         self.fixed = tuple(fixed)
         self.scanner = scanner
+        exclude = getattr(scanner, "exclude", None)
+        if callable(exclude):  # que no gasten un puesto de la lista del día (``plan_lines`` los quitaría después)
+            exclude(self.ignore)
         self.calendar = calendar or UsMarketCalendar()
         self._day: str | None = None
         self._plan: LinePlan | None = None
