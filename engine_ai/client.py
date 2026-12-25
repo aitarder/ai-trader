@@ -11,7 +11,9 @@ LM Studio o llama.cpp. Con ``local`` no hace falta clave ni se gasta dinero (pre
 
 ``SpendLedger`` lleva el gasto del mes en disco y corta antes de pasar ``monthly_budget_usd``: si la API falla o se
 acaba el presupuesto, el laboratorio no hace nada y el motor sigue igual (ARQUITECTURA: "si Claude falla, el sistema
-sigue operando").
+sigue operando"). Lo que gasta el motor (clasificar noticias e informes, ``EngineSpendMeter``) cuenta en el mismo
+límite, pero va en su propio archivo (``engine_ai_spend.motor.json``): el motor y la app son dos programas y,
+escribiendo los dos en el mismo, uno podría borrar lo que acaba de apuntar el otro.
 """
 
 from __future__ import annotations
@@ -21,9 +23,9 @@ import http.client
 import json
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -125,8 +127,15 @@ class LabConfig:
     def cost(self, reply: ClaudeReply) -> float:
         if self.provider == "local":
             return 0.0
-        price_in, price_out = self.price_per_mtok.get(reply.model, self.price_per_mtok[self.model])
-        return (reply.input_tokens * price_in + reply.output_tokens * price_out) / 1_000_000
+        return self.api_cost(reply.model, reply.input_tokens, reply.output_tokens)
+
+    def api_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
+        """Dólares de una llamada a la API de Claude. La API puede contestar con el nombre del modelo y su fecha
+        (``claude-haiku-5-5-20261001``). Uno sin precio se cuenta al más caro de la lista: mejor de más que de menos."""
+        prices = self.price_per_mtok
+        name = max((m for m in prices if model == m or model.startswith(f"{m}-")), key=len, default=None)
+        price_in, price_out = prices[name] if name is not None else max(prices.values(), key=lambda p: p[1])
+        return (input_tokens * price_in + output_tokens * price_out) / 1_000_000
 
 
 _SPEND_LOCK = threading.Lock()
@@ -146,21 +155,29 @@ def _read_months(path: Path) -> dict[str, float]:
 
 @dataclass(slots=True)
 class SpendLedger:
-    """Gasto por mes (``AAAA-MM`` → dólares) en un JSON que comparten todas las preguntas a Claude."""
+    """Gasto por mes (``AAAA-MM`` → dólares). Cada programa apunta en su JSON (``path``) y ``spent`` suma también el del
+    otro (``other``)."""
 
     path: Path
     months: dict[str, float] = field(default_factory=dict)
+    other: Path | None = None
+    other_months: dict[str, float] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, path: Path) -> SpendLedger:
-        return cls(path, _read_months(path))
+    def load(cls, path: Path, *, engine: bool = False) -> SpendLedger:
+        """``path``: el de la config (``spend_path``), que es el de la app; ``engine``: apunta en el del motor."""
+        motor = path.with_name(f"{path.stem}.motor{path.suffix}")
+        own, other = (motor, path) if engine else (path, motor)
+        return cls(own, _read_months(own), other, _read_months(other))
 
     def spent(self, now: datetime) -> float:
-        return self.months.get(f"{now:%Y-%m}", 0.0)
+        key = f"{now:%Y-%m}"
+        return self.months.get(key, 0.0) + self.other_months.get(key, 0.0)
 
     def reload(self) -> None:
         with _SPEND_LOCK:
             self.months = _read_months(self.path)
+            self.other_months = _read_months(self.other) if self.other is not None else {}
 
     def add(self, now: datetime, usd: float) -> None:
         """Suma sobre lo que hay ahora en el disco: entre la pregunta y la respuesta (hasta minutos) otra ha podido
@@ -188,6 +205,23 @@ class BudgetedClient:
         reply = self._inner.complete(system, prompt, max_tokens=max_tokens)
         self._ledger.add(self._now, self._config.cost(reply))
         return reply
+
+
+class EngineSpendMeter:
+    """Límite mensual para lo que el motor le pide a Claude (cumple ``events.news.classifier.SpendMeter``)."""
+
+    def __init__(self, config: LabConfig, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._config, self._clock = config, clock
+        self._ledger = SpendLedger.load(config.spend_path, engine=True)
+
+    def exhausted(self) -> str | None:
+        """Motivo para no llamar, o ``None`` si queda presupuesto."""
+        self._ledger.reload()
+        spent, budget = self._ledger.spent(self._clock()), self._config.monthly_budget_usd
+        return f"presupuesto del mes agotado ({spent:.2f} $ de {budget:.2f} $)" if spent >= budget else None
+
+    def add(self, model: str, input_tokens: int, output_tokens: int) -> None:
+        self._ledger.add(self._clock(), self._config.api_cost(model, input_tokens, output_tokens))
 
 
 class AnthropicClient:

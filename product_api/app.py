@@ -97,6 +97,7 @@ from product_api import (
     analisis_grafico,
     aprendizaje,
     bot_local_routes,
+    competicion,
     conexiones,
     conexiones_routes,
     config_bot,
@@ -478,9 +479,10 @@ def _strategies() -> list[dict[str, Any]]:
     params = load_config("strategies")
     weights: dict[str, float] = {}
     try:
-        from portfolio.ml_weights import MLConfig, ModelStore
+        from engine.ml_train import ml_config
+        from portfolio.ml_weights import ModelStore
 
-        cfg = MLConfig.from_config()
+        cfg = ml_config()
         model = ModelStore.load(cfg.model_path).active if cfg.enabled else None
         weights = dict(model.weights) if model is not None else {}
     except (ImportError, ValueError, OSError):
@@ -944,6 +946,7 @@ def create_app(
     app.state.bot_local = hub
     notifier.health = lambda: _bot_health(hub)  # avisos urgentes: motor parado, IBKR sin responder...
     bot_local_routes.add_routes(app, hub, deps, note)
+    competicion.add_routes(app, hub.competition, deps)
 
     def _restart_engine_if_running() -> bool:  # S40 + S39: aplicar la configuración reiniciando el motor si corre
         if hub.service.motor_status().get("pid") is None:

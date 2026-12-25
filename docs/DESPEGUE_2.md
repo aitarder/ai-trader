@@ -33,9 +33,10 @@ español llano, un paso cada vez; pide captura si algo no cuadra. **No cambies d
    - Al guardar, la app reinicia el bot sola. Si no, *Reiniciar* en la tarjeta del bot.
 3. **Avisos.** *Configuración del bot → Avisos*: activar los urgentes y el horario de clase si aplica; comprobar que
    llega un aviso de prueba a ntfy en el móvil.
-4. **Comprobar que opera** (en horario de bolsa, 15:30–22:00 en Canarias):
+4. **Comprobar que opera** (en horario de bolsa, 14:30–21:00 en Canarias):
    - **Salud** en verde (motor, IB Gateway, datos).
-   - **Mercado en vivo**: votos y decisiones cada hora; **Diario**: entradas con stop en IBKR.
+   - **Mercado en vivo**: votos y decisiones una vez al día, poco después de las 22:00 de Canarias (velas de 1 día,
+     decisión #56). La orden entra en la apertura siguiente. **Diario**: entradas con stop en IBKR.
    - **Riesgo**: el riesgo por operación de las nuevas entradas debería rondar 0,5–1,5 %.
    - **Paper y real → «¿Listo para dinero real?»**: saldrá casi todo ✗ (es normal: faltan días y operaciones).
    - Si en 2–3 sesiones no abre ninguna operación, mira `docs/MAPA_MODULOS.md` y los motivos de «no entrar» del

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from product_api import importar, tailscale_app
 from product_api.bot_local import BotLocalService
+from product_api.competicion import CompetitionRunner
 from product_api.conexiones import ConexionesService
 from product_api.gateway_local import GatewayError, GatewayManager
 from product_api.instalar_app import Installer
@@ -48,6 +49,7 @@ class BotLocalHub:
         self.listener = listener or tailscale_app.TeamListener()
         self._tailscale = tailscale
         self.tailscale_installer = tailscale_installer or tailscale_app.tailscale_installer(home)
+        self.competition = CompetitionRunner(home, lambda: self.service.config.activo)
         self.port = 8765
         self._panel_wake = threading.Event()
         self._panel_stop = threading.Event()
@@ -118,6 +120,7 @@ class BotLocalHub:
     def shutdown(self) -> None:
         self._panel_stop.set()
         self._panel_wake.set()
+        self.competition.shutdown()
         self.listener.stop()
         self.gateway.supervisor.stop(timeout=10)
         self.service.shutdown()

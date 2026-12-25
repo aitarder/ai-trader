@@ -1,42 +1,41 @@
-"""Paper interno con precios reales, en paralelo al paper de IBKR (bloque S32, «paper doble»).
+"""Versiones del bot con dinero simulado y precios reales (bloque S32, «paper doble»).
 
 Cada **perfil** de ``config/paper_twin.example.yaml`` es una versión del bot que opera con el ``SimBroker`` (mismos
-costes, stops, estilo de órdenes de S31 y salidas parciales de S38) sobre las MISMAS velas que el paper de IBKR
-(``store_path`` de ``config/live``). Así se comparan a la vez: IBKR paper (ejecución real) frente a interno
-(ejecución simulada), y varias versiones del bot entre sí, sin pisarse:
+costes, stops, estilo de órdenes de S31 y salidas parciales de S38). Aquí se define y se monta un perfil; quien los
+hace competir cada noche con los mismos precios es ``engine.competition``.
 
-- Cada perfil tiene su carpeta ``engine_state/paper/<nombre>/`` (estado, diario, candado y ``status.json``).
+- Cada perfil tiene su carpeta ``engine_state/paper/<nombre>/`` (diario, foto y punto de guardado).
 - Un perfil nunca envía órdenes a IBKR: solo usa el simulador. No hay forma de pasarle un broker real.
-- Los perfiles pueden cambiar el capital y usar o no el modelo de ML aprobado; el resto sale de la config común.
-- No descarga datos por su cuenta: lee el almacén que actualiza ``engine.live`` (``--actualizar`` para hacerlo él).
-
-Uso: ``python -m engine.paper_twin --una-vez`` (todos los perfiles encendidos) o ``--bucle``. El informe semanal
-(``engine.weekly_report``) lee sus diarios.
+- Cambia lo que diga su perfil (estrategias, velas, cortos, ML y, para imitar una cuenta pequeña, capital y tarifa); el
+  riesgo, los costes y el resto salen de la config común, igual que en el paper de IBKR.
 """
 
 from __future__ import annotations
 
-import argparse
+import math
 import re
-import time as time_module
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from backtest_and_sim.sim_broker import SimBroker
 from core.config import load_config
-from core.interfaces import CostEstimator
-from data.config import DataConfig, load_data_config
-from data.corporate_actions import AdjustedReader, MemoryCorporateActions
+from core.contracts import Instrument
+from core.interfaces import BarReader, CostEstimator
+from data.config import DataConfig
+from data.corporate_actions import AdjustedReader, CorporateActionSource, MemoryCorporateActions
 from data.store import BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.clock import GuardedReader, require_utc
 from engine.control import write_status
+from engine.earnings_dates import EarningsDates
 from engine.journal import EngineJournal, JsonlJournal
 from engine.narrator import sync_notices
-from engine.runner import Engine, EngineConfig, StepResult
+from engine.runner import Engine, EngineConfig, EntryCalendar, StepResult
+from engine.strategy_roster import BUILDERS, CORE_IDS, build_strategy
+from engine.timeframes import frame_for_symbol
 from execution.order_style import OrderStyle
 from portfolio.director import VotingDirector
 from portfolio.ml_weights import apply_weights
@@ -47,9 +46,11 @@ from risk.kill_switch import KillSwitch
 from risk.limits import RiskLimits, load_risk_limits
 from risk.risk_engine import RiskEngine
 from risk.vol_target import PortfolioVolTarget
+from strategies.base_strategy import BaseStrategy
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 ROOT = Path("engine_state/paper")
+FRAMES = ("15m", "30m", "1h", "1d")  # velas que puede usar un perfil
 
 
 class PaperTwinError(ValueError):
@@ -62,17 +63,89 @@ class TwinProfile:
 
     name: str
     enabled: bool = True
-    capital: float | None = None  # None = el mismo capital que el paper de IBKR
+    capital: float | None = None  # None = el mismo para todos (el de la competición o el del paper de IBKR)
     use_ml: bool = True  # usar el modelo de ML aprobado (si hay)
+    label: str = ""  # nombre para la app
+    about: str = ""  # qué cambia frente al bot de hoy, en una frase
+    strategies: tuple[str, ...] = ()  # vacío = las que votan en el paper de IBKR
+    frames: tuple[str, ...] = ()  # vacío = las velas con las que opera cada valor en el paper de IBKR
+    allow_short: bool = True  # False = solo compra (nunca abre cortos aunque ``risk_limits`` los permita)
+    cash_account: bool = False  # True = como una cuenta pequeña de IBKR (menos de 2.000 $): ni cortos ni margen
+    commission_per_share: float | None = None  # otra tarifa de IBKR para acciones y ETF; None = la de ``risk_limits``
+    commission_min: float | None = None
 
     def __post_init__(self) -> None:
         if not _NAME.match(self.name):
             raise PaperTwinError(f"perfil {self.name!r}: solo minúsculas, números, '-' y '_' (máx. 32)")
         if self.capital is not None and not self.capital > 0:
             raise PaperTwinError(f"perfil {self.name}: el capital debe ser positivo")
+        if any(c is not None and not 0 <= c < math.inf for c in (self.commission_per_share, self.commission_min)):
+            raise PaperTwinError(f"perfil {self.name}: las comisiones no pueden ser negativas")
+        known = {*CORE_IDS, *BUILDERS}
+        if unknown := [s for s in self.strategies if s not in known]:
+            raise PaperTwinError(f"perfil {self.name}: estrategias desconocidas {unknown} (hay {sorted(known)})")
+        if unknown := [f for f in self.frames if f not in FRAMES]:
+            raise PaperTwinError(f"perfil {self.name}: velas no soportadas {unknown} (usa {list(FRAMES)})")
+        for field_name, values in (("strategies", self.strategies), ("frames", self.frames)):
+            if len(set(values)) != len(values):
+                raise PaperTwinError(f"perfil {self.name}: {field_name} tiene repetidos")
+
+    @property
+    def like_paper(self) -> bool:
+        """¿Son las mismas estrategias y velas que el paper de IBKR? (Entonces también comparte banquillo y pesos.)"""
+        return not self.strategies and not self.frames
+
+    def frame_for(self, symbol: str, paper_frame: str) -> str:
+        """Velas de ``symbol`` en este perfil; ``paper_frame``, las que usa en el paper de IBKR."""
+        return frame_for_symbol(symbol, self.frames) if self.frames else paper_frame
+
+    def build_strategies(self, reader: BarReader, universe: Sequence[Instrument]) -> list[BaseStrategy]:
+        """Las estrategias que votan en este perfil."""
+        if not self.strategies:
+            return default_strategies(reader, universe)
+        built = (build_strategy(sid, reader, universe) for sid in self.strategies)
+        return [s for s in built if s is not None]
+
+    def limits(self, base: RiskLimits) -> RiskLimits:
+        """Los límites comunes con lo que cambia este perfil."""
+        if self.cash_account or not self.allow_short:
+            base = replace(base, allow_short=False)
+        if self.cash_account:
+            base = replace(base, max_gross_exposure=min(1.0, base.max_gross_exposure))
+        return base
+
+    def costs(self) -> CostModel:
+        """Los costes comunes, con la tarifa de este perfil si tiene otra."""
+        table = dict(load_config("risk_limits")["costs"])
+        changes = {"commission_per_unit": self.commission_per_share, "commission_min": self.commission_min}
+        own = {k: v for k, v in changes.items() if v is not None}
+        for kind in {"stock", "etf"} & table.keys():
+            table[kind] = {**table[kind], **own}
+        return CostModel.from_dict(table)
 
     def folder(self, root: Path = ROOT) -> Path:
         return root / self.name
+
+
+def _names(item: Mapping[str, Any], key: str) -> tuple[str, ...]:
+    raw = item.get(key) or []
+    if not isinstance(raw, list):
+        raise PaperTwinError(f"paper_twin: {key} debe ser una lista, recibido {raw!r}")
+    return tuple(str(x) for x in raw)
+
+
+def _number(item: Mapping[str, Any], key: str) -> float | None:
+    value = item.get(key)
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
+        raise PaperTwinError(f"paper_twin: {key} debe ser un número, recibido {value!r}")
+    return None if value is None else float(value)
+
+
+def _flag(item: Mapping[str, Any], key: str, default: bool = True) -> bool:
+    value = item.get(key, default)
+    if not isinstance(value, bool):  # «no» entre comillas contaría como sí
+        raise PaperTwinError(f"paper_twin: {key} debe ser true o false, recibido {value!r}")
+    return value
 
 
 def profiles_from_dict(raw: Mapping[str, Any]) -> list[TwinProfile]:
@@ -88,21 +161,23 @@ def profiles_from_dict(raw: Mapping[str, Any]) -> list[TwinProfile]:
         out.append(
             TwinProfile(
                 str(item["name"]),
-                bool(item.get("enabled", True)),
+                _flag(item, "enabled"),
                 None if cap is None else float(cap),
-                bool(item.get("use_ml", True)),
+                _flag(item, "use_ml"),
+                str(item.get("label") or item["name"]),
+                str(item.get("about") or ""),
+                _names(item, "strategies"),
+                _names(item, "frames"),
+                _flag(item, "allow_short"),
+                _flag(item, "cash_account", False),
+                _number(item, "commission_per_share"),
+                _number(item, "commission_min"),
             )
         )
     names = [p.name for p in out]
     if len(names) != len(set(names)):
         raise PaperTwinError("paper_twin.profiles: nombres repetidos (cada perfil necesita su carpeta)")
     return out
-
-
-def load_profiles() -> tuple[bool, list[TwinProfile]]:
-    """``(encendido, perfiles)`` de ``config/paper_twin(.example).yaml``."""
-    raw = load_config("paper_twin")
-    return bool(raw.get("enabled", False)), profiles_from_dict(raw)
 
 
 @dataclass
@@ -116,7 +191,7 @@ class TwinSession:
     folder: Path
 
     def run_once(self, now: datetime) -> StepResult:
-        """Un paso del perfil (las velas ya las ha puesto el paper de IBKR en el almacén)."""
+        """Un paso del perfil con las velas que haya en su almacén."""
         require_utc("now", now)
         from engine.live import process_lock  # import local: engine.live importa mucho (IBKR)
 
@@ -133,8 +208,9 @@ class TwinSession:
 def build_twin(
     profile: TwinProfile,
     *,
-    store: BarStore,
-    universe: Sequence[Any],
+    store: BarStore | None = None,
+    raw_reader: BarReader | None = None,
+    universe: Sequence[Instrument],
     data_config: DataConfig,
     journal: EngineJournal | None = None,
     root: Path = ROOT,
@@ -143,30 +219,53 @@ def build_twin(
     engine_config: EngineConfig | None = None,
     capital: float | None = None,
     ml_model: Any = None,
+    actions: CorporateActionSource | None = None,
+    calendar: EntryCalendar | None = None,
+    earnings: EarningsDates | None = None,
+    bench_path: Path | None = None,
+    strategy_state_path: Path | None = None,
+    daily: Collection[Instrument] = (),
 ) -> TwinSession:
-    """Monta un perfil: mismas piezas que ``engine.live.build_session`` pero con ``SimBroker`` y su carpeta."""
+    """Monta un perfil: mismas piezas que ``engine.live.build_session`` pero con ``SimBroker`` y su carpeta.
+
+    Las velas salen de ``store`` o de ``raw_reader`` (precios sin ajustar). ``calendar``, ``earnings``, ``bench_path``
+    y ``strategy_state_path`` son los del paper de IBKR: eventos, días de resultados, banquillo y pesos. ``daily``: los
+    valores que van con velas de 1 día (estilo de órdenes de S31)."""
+    if (store is None) == (raw_reader is None):
+        raise ValueError("build_twin necesita store o raw_reader (uno de los dos)")
     folder = profile.folder(root)
     folder.mkdir(parents=True, exist_ok=True)
-    limits = limits or load_risk_limits()
-    costs = costs or CostModel.from_config()
+    limits = profile.limits(limits or load_risk_limits())
+    costs = costs or profile.costs()
     base = engine_config or EngineConfig.from_config()
     engine_config = replace(base, state_path=folder / "engine_state.json", journal_path=folder / "journal.jsonl")
     journal = journal if journal is not None else JsonlJournal(folder / "journal.jsonl")
     allocated = profile.capital or capital or base.allocated_capital or limits.allocated_capital
-    actions = MemoryCorporateActions()
-    raw = PointInTimeReader(store)
+    actions = actions if actions is not None else MemoryCorporateActions()
+    raw: BarReader = raw_reader if raw_reader is not None else PointInTimeReader(store)  # type: ignore[arg-type]
     reader = GuardedReader(AdjustedReader(raw, actions))
     exec_reader = GuardedReader(raw)  # el simulador ejecuta a precios reales
     params = apply_weights(load_params(), ml_model if profile.use_ml else None)
     kill_switch = KillSwitch()
     broker = SimBroker(
-        exec_reader, costs, initial_cash=allocated, actions=actions, order_style=OrderStyle.from_config()
+        exec_reader,
+        costs,
+        initial_cash=allocated,
+        actions=actions,
+        order_style=OrderStyle.from_config().with_daily(daily),
     )
     engine = Engine(
         reader=reader,
         universe=list(universe),
-        strategies=default_strategies(reader, list(universe)),
-        director=VotingDirector(reader, costs, params, allow_short=limits.allow_short),
+        strategies=profile.build_strategies(reader, list(universe)),
+        director=VotingDirector(
+            reader,
+            costs,
+            params,
+            allow_short=limits.allow_short,
+            bench_path=bench_path,
+            strategy_state_path=strategy_state_path,
+        ),
         risk=RiskEngine(
             limits,
             costs,
@@ -182,45 +281,7 @@ def build_twin(
         config=engine_config,
         other_readers=(exec_reader,),
         sessions=data_config.sessions,
+        calendar=calendar,
+        earnings=earnings if base.earnings_blackout_days > 0 else None,
     )
     return TwinSession(profile, engine, broker, journal, folder)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Paper interno con precios reales (S32)")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--una-vez", action="store_true")
-    mode.add_argument("--bucle", action="store_true")
-    args = parser.parse_args(argv)
-    enabled, profiles = load_profiles()
-    active = [p for p in profiles if p.enabled]
-    if not enabled or not active:
-        print("paper interno apagado (config/paper_twin: enabled y algún perfil encendido)")
-        return 0
-    from engine.live import LiveConfig, _load_ml_model
-
-    live = LiveConfig.from_config()
-    data_config = load_data_config()
-    from engine.timeframes import TimeframeRoutedBackend
-
-    routes = TimeframeRoutedBackend(Path(live.store_path or data_config.store_path))  # #47
-    routes.set_assets(live.assets)
-    store = BarStore(routes)
-    ml = _load_ml_model()
-    sessions = [
-        build_twin(p, store=store, universe=live.universe, data_config=data_config, ml_model=ml) for p in active
-    ]
-    while True:
-        now = datetime.now(UTC)
-        for s in sessions:
-            try:
-                s.run_once(now)
-            except Exception as exc:  # un perfil que falla no para a los demás
-                print(f"perfil {s.profile.name}: {type(exc).__name__}: {exc}")
-        if args.una_vez:
-            return 0
-        time_module.sleep(max(60.0, live.interval_minutes * 60))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

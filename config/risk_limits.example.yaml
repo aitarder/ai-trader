@@ -28,6 +28,9 @@ max_gross_exposure: 1.5         # PROPUESTA (21 dic, pendiente de Carlos y Sebas
                                 # frente al margen de mantenimiento (sin margin call con caídas normales). NO cambia el riesgo por
                                 # operación ni el tope por activo; sí que más posiciones a la vez = más riesgo total si caen juntas
                                 # (lo vigila vol_target). Además Σ|posiciones| nunca pasa de 1,5 × la equity real
+min_trade_value: 0              # valor mínimo de una entrada, en dinero (0 = apagado). Las más pequeñas se saltan. Medido en 2012-2022
+                                # con velas de 1 día (decisión #59): con 1.000 se paga menos en costes, pero el resultado no mejora
+min_trade_capital_fraction: 0.10  # y nunca más que esta parte del capital asignado: con 10.000 $ son 1.000; con 230 $ (200 €), 23
 allow_short: true               # decisión #37 (14 dic): se permiten cortos
 
 # Volatilidad objetivo de la cartera (S10, ficha 10 de I4): una entrada nueva se recorta para que la volatilidad

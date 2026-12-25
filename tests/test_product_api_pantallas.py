@@ -180,7 +180,7 @@ def test_mercado_mira_el_almacen_una_vez_y_no_una_por_activo(tmp_path: Path, mon
     )
     rows = TestClient(create_app(st)).get("/mercado").json()["activos"]
     assert {r["simbolo"]: r["precio"] for r in rows} == {f"S{k:02d}": 11.0 + k / 100 for k in range(12)}
-    assert len(listed) == len(set(listed)) == 3  # la carpeta de 1 h, la de 30 min y la de 15 min
+    assert len(listed) == len(set(listed)) == 4  # la carpeta de 1 h, la de 30 min, la de 15 min y la de 1 día
 
 
 def test_paper_frente_a_real_con_perfil_interno_y_real_apagado(tmp_path: Path) -> None:

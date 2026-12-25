@@ -18,7 +18,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | El bot no decide nada y no hay ningún error, o avisa de que no llegan velas | `engine/bar_watch.py` (yfinance se traga los fallos y devuelve una tabla vacía) | `engine/live.py` (`_late_bars`), `product_api/funcional.py` (Salud), `tests/test_engine_bar_watch.py` |
 | Cripto: velas o precio en vivo | `data/sources/ccxt_source.py`, `data/sources/binance_public.py` | `execution/public_prices.py` |
 | `LookAheadError` | `engine/clock.py` (`GuardedReader`) | `data/store.py`, quien leyó (estrategia / director) |
-| Splits, dividendos, precio ajustado mal | `data/corporate_actions.py` | `AdjustedReader` (mismo archivo), `engine/runner.py`, `backtest_and_sim/sim_broker.py` |
+| Splits, dividendos, precio ajustado mal; «no opera hasta que IBKR lo aplique»; un valor sin velas nuevas por «precios de antes del split» | `engine/live_splits.py` (velas en vivo y qué splits se han visto), `execution/splits.py` y `IbkrBroker._detect_splits` (posición y stop), `data/corporate_actions.py` (los del CSV) | `Engine._apply_broker_splits` y `_apply_corporate_actions` en `engine/runner.py`, `engine_state/splits.json`, `backtest_and_sim/sim_broker.py`; `tests/test_engine_live_splits.py`, `tests/test_execution_splits.py` |
 | Valor deslistado, universo | `data/universe.py`, `data/delisting.py` | `engine/delisting.py`, `data/listing_free.py` |
 | Fecha/hora de cierre o mercado mal | `data/sessions.py`, `data/exchanges.py` | `core/market_calendar.py` |
 | Festivos y cierres a las 13:00 de EE. UU.: entra con la bolsa cerrada, informe en festivo | `core/market_calendar.py` | `portfolio/trade_plan.py` (`AvoidOpenConfig`), `engine/live.py` (`market_open`), `events/live/briefing.py` |
@@ -34,6 +34,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Operación bloqueada o reducida por riesgo (tope por clase, rachas) | `risk/risk_engine.py` | `risk/limits.py` + `config/risk_limits.example.yaml` (`max_exposure_by_class`, `drawdown_scaling`) |
 | Costes, comisión, spread, slippage | `risk/costs.py` (única fuente de costes) | `data/exchanges.py`, `tools/estudio_costes.py` (cuánto se comen por marco) |
 | Cantidad redondeada, mínimo de lote | `risk/quantity.py` | `execution/ibkr_broker.py` |
+| «Entrada demasiado pequeña»: no abre por el valor mínimo | `risk/risk_engine.py` (`_size`) | `risk/limits.py` (`min_trade`) + `config/risk_limits.example.yaml` (`min_trade_value`, `min_trade_capital_fraction`) |
 | Tope de operaciones al día | `risk/trade_limit.py`, `portfolio/trade_budget.py` | — |
 | Volatilidad objetivo | `risk/vol_target.py` | `risk/daily_history.py` (días de velas que lee) |
 | Los filtros de tendencia, de mercado o de volatilidad no se aplican a un valor | `risk/entry_filters.py`, `risk/daily_history.py` | `core/bars.py` (marco de las velas), `tests/test_risk_primera_vela_del_dia.py` |
@@ -49,8 +50,12 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | La app no relanza el motor o IB Gateway, lanza dos, o no avisa | `product_api/bot_local.py` (`Supervisor`), `product_api/gateway_local.py` | `product_api/notificaciones.py` (`health_messages`), `tests/test_product_api_bot_local_reinicios.py` |
 | Archivo de estado vacío o a medias tras un corte de luz, «Acceso denegado» al guardar (Windows) | `core/files.py` (lo usan todos los que guardan estado) | `data/store.py` (velas dañadas → `*.parquet.roto`), `tests/test_core_files.py` |
 | Orden de un paso, pendientes, vela siguiente | `engine/runner.py` | `engine/state.py` |
+| Marcador «Camino al dinero real» (cuenta de 60, igual/mejor/peor que la historia) | `product_api/marcador.py`, `config/marcador.example.yaml` (lo esperado por operación) | `app/src/views/MarcadorReal.tsx`, `tests/test_product_api_marcador.py`; la puerta de verdad es `tools/listo_para_real.py` |
 | Panel semanal por estrategia (dinero mal repartido, estado o validación raros) | `product_api/panel_estrategias.py` | `app/src/views/PanelEstrategias.tsx`, `engine/strategy_roster.py` (`validation_results.json`), `tests/test_product_api_panel_estrategias.py` |
 | Estrategia aprobada que no vota / vetar una | `engine/strategy_roster.py` | `engine_state/strategies_approved.json`, `tools/validar_todo.py` (la aprueba), `config/engine.example.yaml` |
+| Competición de bots simulados: no avanza, un perfil no opera, resultado raro, split | `engine/competition.py` (velas, splits, reanudar, un día), `engine/paper_twin.py` (montar un perfil) | `engine_state/logs/competicion.log`, `engine_state/paper/<perfil>/punto.json`, `backtest_and_sim/sim_state.py`, `config/paper_twin.example.yaml`, `tests/test_engine_competition.py` |
+| Competición: el puesto, el veredicto o las cuentas de la tabla | `engine/competition_score.py` | `engine_state/paper/clasificacion.json`, `tests/test_engine_competition_score.py` |
+| La competición no se lanza de noche, o sigue viva al cerrar la app | `product_api/competicion.py` | `engine_state/paper/_listas/`, `tests/test_product_api_competicion.py` |
 | Avisos en lenguaje llano, resumen diario | `engine/narrator.py` | `engine_state/avisos.jsonl`, `engine_state/informes/resumen_*.md`, `engine/paper_twin.py` |
 | No vuelve a entrar tras un stop (pausa por activo o por sentido) | `engine/runner.py` (`_cooling_down`, `_direction_paused`) | `config/engine.example.yaml` → `reentry_cooldown_hours`, `direction_pause_stops`, `engine/state.py` (`stopped_out`) |
 | No abre en días de resultados, o abre y no debía | `engine/runner.py` (`_earnings_blocks`), `engine/earnings_dates.py` (sin fecha de Yahoo no bloquea) | `config/engine.example.yaml` → `earnings_blackout_days`, `tests/test_engine_stop_rules.py` |
@@ -58,10 +63,11 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | «El ordenador del bot no da señal» (latido), avisos al móvil | `product_api/notificaciones.py` (`beat`) | `tests/test_product_api_red_notificaciones.py`, `engine_state/notificaciones.json` |
 | Validar estrategias en GitHub, sin la Surface | `.github/workflows/validar.yml` | `config/validation_universe_acciones.example.yaml`, `tools/validar_todo.py` |
-| Las velas (15 min, 30 min, 1 h) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
+| Con velas de 1 día: no decide tras el cierre, repite pasos con la bolsa cerrada o la orden de la apertura va sin stop | `engine/live.py` (`LiveSession.wants_daily_step`, `opening_pause`), `engine/runner.py` (`last_decided`, `_late_reason`, `_entry_at`) | `config/live.example.yaml` → `realtime.scanner_timeframes`, `engine/bar_watch.py`, `tests/test_engine_live.py`, `tests/test_engine_late_candle_calendar.py` |
+| Las velas (15 min, 30 min, 1 h, 1 día) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío; la app va más lenta cuanto más crece | `engine/journal.py` (`JournalReader`), `product_api/diario.py` (un solo lector para toda la app) | `engine_state/journal.jsonl`, `tests/test_engine_journal_reader.py` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
-| El ML no reentrena o no aprende de un activo | `engine/ml_train.py`, `engine/live.py` (`journal_reader`: velas de lo que ya salió de la lista) | `portfolio/ml_weights.py`, `engine_state/ml_model.json`, `config/ml.example.yaml` |
+| El ML no reentrena o no aprende de un activo, o su cuenta volvió a cero al cambiar de velas | `engine/ml_train.py` (`ml_config`, `learns_from`: cada tipo de velas, su modelo y sus operaciones), `engine/live.py` (`journal_reader`: velas de lo que ya salió de la lista) | `portfolio/ml_weights.py`, `engine_state/ml_model.json` (`ml_model_1d.json` con velas de 1 día), `config/ml.example.yaml` |
 | Backtest falla o da resultados raros | `engine/backtest.py`, `backtest_and_sim/sim_broker.py` | `engine/runner.py`, `config/engine.example.yaml` |
 | Validación (walk-forward, CPCV, Sharpe deflactado) | `validation/report.py`, `validation/walk_forward.py` | `validation/cpcv.py`, `validation/deflated_sharpe.py`, `validation/robustness.py`, `tools/validar_todo.py` |
 | VIX, miedo, put/call, régimen | `events/fear.py`, `events/put_call.py`, `events/crypto_fear.py`, `events/regime.py` | `events/_cache.py` |
@@ -69,7 +75,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Resultados empresariales (Finnhub) | `events/earnings.py` | `strategies/earnings.py` |
 | Noticias en directo, clasificador | `events/news/`, `events/live/poller.py` | `events/live/rules.py`, `engine/live_pro.py`, `tools/probar_noticias_ibkr.py` (qué noticias da IBKR), `tools/estudio_noticias.py` (si los BRFUPDN anticipan algo), `tools/estudio_directivos.py` (si lo hacen las compras de directivos) |
 | Informe antes/después de la sesión | `events/live/briefing.py`, `engine/live_pro.py` | `engine_state/informes/` |
-| Claude del laboratorio falla o gasta mucho | `engine_ai/client.py`, `engine_ai/lab.py` | `config/engine_ai.example.yaml`, `engine_state/engine_ai_spend.json` |
+| Claude falla, gasta mucho o «presupuesto del mes agotado» (chat, laboratorio, y noticias e informes del motor) | `engine_ai/client.py` (`SpendLedger`, `EngineSpendMeter`), `engine_ai/lab.py` | `config/engine_ai.example.yaml`; `engine_state/engine_ai_spend.json` (app) y `engine_ai_spend.motor.json` (motor): el límite suma los dos |
 | La API no arranca / error 4xx-5xx | `product_api/app.py` (rutas en su docstring) | `product_api/__main__.py`, `engine_state/panel.log` |
 | Una pantalla de la app sale mal | `app/src/views/<Pantalla>.tsx` | `app/src/lib/api.ts` → ruta de la API (tabla 3); sus tests en `app/tests/` (`npm test` dentro de `app/`) |
 | La app en blanco, «La app ha tenido un fallo» o «Esta pantalla ha tenido un fallo» | `app/src/Root.tsx`, `app/src/components/ErrorBoundary.tsx` | `app/src/lib/settings.tsx` (ajustes guardados), `app/tests/app.test.tsx` |
@@ -102,9 +108,11 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 | Pantalla (`app/src/views/`) | Ruta | Módulo de `product_api/` |
 | --- | --- | --- |
 | `Panel`, `Posiciones`, `Diario`, `Graficos` | `/estado`, `/posiciones`, `/diario`, `/curva`, `/velas` | `app.py`, `charts.py` |
+| `MarcadorReal` (en el Panel) | `/marcador` | `marcador.py` |
 | `Estadisticas` | `/estadisticas` | `stats.py` |
 | `MonteCarlo` | `/montecarlo`, `/montecarlo/activo` | `charts.py` |
 | `Backtests`, `Comparar` | `/backtests`, `/backtests/comparar` | `app.py`, `funcional_routes.py` |
+| `Competicion` | `/competicion` | `competicion.py` → `engine/competition.py` |
 | `Validacion` | `/validacion` | `validacion.py` → `tools/validar_todo.py` |
 | `Estrategias` | `/estrategias`, `/estrategias/semanal` | `app.py`, `panel_estrategias.py` |
 | `Aprendizaje` | `/aprendizaje*` | `aprendizaje.py` |
@@ -117,8 +125,8 @@ Otros servidores (Linux/Docker): `servidor/GUIA_SERVIDOR.md`, `docker-compose.ym
 ## 4. Archivos de estado (no están en git; `engine_state/` bajo `AI_TRADER_HOME` o el repo)
 
 `journal.jsonl` (diario) · `engine_state.json` (estado tras reinicio) · `status.json` (foto para la API) ·
-`commands.jsonl` / `commands.aplicando` (órdenes de la API al motor) · `live.lock` · `ml_model.json` · `trial_registry.jsonl` ·
-`lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
+`commands.jsonl` / `commands.aplicando` (órdenes de la API al motor) · `live.lock` · `ml_model.json` / `ml_model_1d.json` ·
+`trial_registry.jsonl` · `lab/proposals.jsonl` · `engine_ai_spend.json` · `informes/` · `motor.log` / `panel.log` (Windows).
 
 ## 5. Dueños
 

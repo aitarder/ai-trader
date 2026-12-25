@@ -111,6 +111,20 @@ def test_bucle_con_calendario_no_da_pasos_en_festivos_y_respeta_el_medio_dia() -
     assert market_open(viernes_santo, [SPY, BTC], cfg, grace=grace, calendar=CAL)  # cripto: siempre
 
 
+def test_con_velas_diarias_hay_un_paso_al_cierre_normal_de_un_medio_dia() -> None:
+    cfg = load_data_config()
+    grace = timedelta(minutes=10)
+
+    def steps(at: datetime, *, daily: bool = True) -> bool:
+        return market_open(at, [SPY], cfg, grace=grace, calendar=CAL, daily=daily)
+
+    ready = datetime(2026, 11, 27, 21, 0, tzinfo=UTC) + cfg.delay_for(SPY.asset_class)  # 16:00 NY + retraso
+    assert steps(ready), "la vela diaria se fecha a las 16:00 aunque la bolsa cierre a las 13:00"
+    assert not steps(ready, daily=False), "sin velas diarias no hace falta ningún paso esa tarde"
+    assert not steps(ready + timedelta(minutes=11)) and not steps(datetime(2026, 11, 27, 20, 30, tzinfo=UTC))
+    assert not steps(datetime(2026, 11, 26, 21, 30, tzinfo=UTC)), "Acción de Gracias: cerrado"
+
+
 # --- reparto de líneas
 
 
@@ -375,6 +389,15 @@ def test_un_corte_de_yahoo_a_medianoche_con_el_escaner_de_verdad(tmp_path: Path)
     source.fail, source.cands = False, [cand("B"), cand("A", price=1.0)]  # A ya no pasa el filtro
     assert rt.assets(tomorrow + timedelta(minutes=30), []).instruments == (SPY, stock("B"))
     assert _recorded(tmp_path) == []
+
+
+def test_ibkr_ignorar_llega_al_escaner(tmp_path: Path) -> None:
+    source = FakeCandidates([cand("NVDA", momentum=0.9), cand("A", momentum=0.5)])
+    scanner = DailyScanner(scanner_config(tmp_path, max_picks=1), [("fake", FakeSymbols(["NVDA", "A"]))], source)
+    rt = RealtimeUniverse(
+        RealtimeConfig(enabled=True, record_path=tmp_path / "u.json"), [(SPY, "yahoo:1h")], scanner, ignore=("NVDA",)
+    )
+    assert rt.assets(datetime(2026, 12, 14, 5, 5, tzinfo=UTC), []).instruments == (SPY, stock("A"))
 
 
 # --- cortos en IBKR

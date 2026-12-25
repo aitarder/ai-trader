@@ -57,6 +57,15 @@ class RiskLimits:
     # Bajar el riesgo en las rachas malas sin cerrar nada: ``((0.05, 0.5), (0.075, 0.25))`` = con un drawdown >= 5 %
     # las entradas nuevas arriesgan la mitad y con >= 7,5 % un cuarto. Vacío = no se aplica.
     drawdown_scaling: tuple[tuple[float, float], ...] = ()
+    # Valor mínimo de una entrada, en dinero (0 = sin mínimo): por debajo, la comisión mínima fija pesa demasiado. Con
+    # poco capital manda ``min_trade_capital_fraction`` × capital, para que un mínimo pensado para 10.000 $ no deje sin
+    # operar una cuenta de 200 €. Nunca sube una entrada: solo la salta.
+    min_trade_value: float = 0.0
+    min_trade_capital_fraction: float = 0.10
+
+    def min_trade(self, capital: float) -> float:
+        """Valor mínimo de una entrada nueva con ese capital asignado (0 = sin mínimo)."""
+        return min(self.min_trade_value, self.min_trade_capital_fraction * capital)
 
     @property
     def leverage(self) -> float:
@@ -110,6 +119,14 @@ class RiskLimits:
             if not isinstance(step, Mapping):
                 raise ValueError(f"'drawdown_scaling': cada paso es {{at, scale}}, recibido {step!r}")
             steps.append((_fraction(step, "at"), _fraction(step, "scale")))
+        min_value = data.get("min_trade_value", 0.0)
+        if (
+            isinstance(min_value, bool)
+            or not isinstance(min_value, int | float)
+            or not (math.isfinite(min_value) and min_value >= 0)
+        ):
+            raise ValueError(f"'min_trade_value' debe ser un número >= 0, recibido {min_value!r}")
+        by_capital = {"min_trade_capital_fraction": 0.10, **data}
         return cls(
             allocated_capital=float(capital),
             risk_per_trade=_fraction(data, "risk_per_trade"),
@@ -122,6 +139,8 @@ class RiskLimits:
             kill_switch_auto=auto,
             max_exposure_by_class=by_class,
             drawdown_scaling=tuple(sorted(steps)),
+            min_trade_value=float(min_value),
+            min_trade_capital_fraction=_fraction(by_capital, "min_trade_capital_fraction"),
         )
 
 

@@ -67,8 +67,8 @@ function StopDialog({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   return (
     <Dialog title="¿Parar todo?" onClose={onClose}>
       <p>
-        El motor dejará de abrir posiciones y cerrará las abiertas en la próxima vela. Seguirá así hasta que alguien
-        lo reanude.
+        El motor dejará de abrir posiciones y cerrará las abiertas enseguida (con la bolsa cerrada, en cuanto abra).
+        Seguirá así hasta que alguien lo reanude.
       </p>
       <form
         onSubmit={(e) => {
