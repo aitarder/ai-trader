@@ -1,4 +1,4 @@
-"""Competición de bots: varias versiones con dinero simulado, los mismos valores y los mismos precios (decisión #55).
+"""Competición de bots: varias versiones con dinero simulado, los mismos valores y los mismos precios (decisión #57).
 
 Una vez al día, con la bolsa cerrada, cada perfil de ``config/paper_twin`` repasa la sesión vela a vela con el mismo
 motor, el mismo ``risk/`` y los mismos costes que el paper de IBKR, y con ``SimBroker`` en vez de IBKR. No toca la
