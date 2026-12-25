@@ -17,8 +17,8 @@ interface Props {
   reference?: number; // línea horizontal (p. ej. 100 = punto de partida)
 }
 
-const COLORS = ["var(--series-1)", "var(--series-2)", "#2f9e6f", "#d98a1c", "#8a5cd6", "#6b7280"];
-const DASHES = ["", "7 4", "2 3", "10 3 2 3", "5 2", "1 3"];
+const COLORS = ["var(--series-1)", "var(--series-2)", "#2f9e6f", "#d98a1c", "#8a5cd6", "#6b7280", "#3fa7c4", "#c56fa8"];
+const DASHES = ["", "7 4", "2 3", "10 3 2 3", "5 2", "1 3", "12 4", "8 2 2 2 2 2"];
 const M = { top: 12, right: 16, bottom: 26, left: 52 };
 
 function ticks(lo: number, hi: number, n = 4): number[] {
