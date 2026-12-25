@@ -13,6 +13,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Síntoma | Mira primero | Luego |
 | --- | --- | --- |
 | Faltan velas, precios raros, Yahoo falla o devuelve vacío | `data/sources/yahoo.py`, `data/ingest.py` | `data/cleaning.py`, `data/store.py`, `engine/live.py` (`source: yahoo:1h`, retoques de Yahoo) |
+| Velas en directo de Finnhub: no arrancan, se cortan, «no cuadran con Yahoo», volumen raro | `engine/live_bars.py` (cuándo se usa cada vela), `execution/finnhub_stream.py` (conexión) | `config/live` → `live_bars`, `engine_state/velas_directo.json` (lo comprobado con Yahoo), notas «velas en directo» del diario, `tests/test_engine_live_bars.py` |
 | Velas de 1 h de bolsa / histórico IBKR | `data/intraday.py`, `data/sources/ibkr_history.py` | `data/sessions.py` |
 | El bot no decide nada y no hay ningún error, o avisa de que no llegan velas | `engine/bar_watch.py` (yfinance se traga los fallos y devuelve una tabla vacía) | `engine/live.py` (`_late_bars`), `product_api/funcional.py` (Salud), `tests/test_engine_bar_watch.py` |
 | Cripto: velas o precio en vivo | `data/sources/ccxt_source.py`, `data/sources/binance_public.py` | `execution/public_prices.py` |
