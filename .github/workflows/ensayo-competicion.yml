@@ -16,7 +16,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[data,sources]"
       - run: |
-          mkdir casa && cd casa && export AI_TRADER_HOME="$PWD"
+          mkdir casa && cp -r config casa/ && cd casa && export AI_TRADER_HOME="$PWD"
           python - <<'PY'
           import json, pathlib
           from core.config import load_config
