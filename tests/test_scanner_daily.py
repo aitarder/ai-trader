@@ -178,6 +178,22 @@ def test_rotacion_cambia_flojos_por_mejores_sin_pasar_del_tope_ni_soltar_posicio
     assert last["event"] == "rotation" and last["swaps"]
 
 
+@pytest.mark.parametrize(
+    ("day", "rotates"),
+    [(date(2026, 12, 23), True), (date(2026, 12, 24), False), (date(2026, 12, 25), False), (date(2026, 12, 26), False)],
+)
+def test_solo_se_rota_con_la_bolsa_abierta(tmp_path: Path, day: date, rotates: bool) -> None:
+    """A las 13:30 de Nueva York: el 24-12 ya ha cerrado y el 25 es festivo. Descargaba toda la lista para nada."""
+    morning = datetime(day.year, day.month, day.day, 13, 0, tzinfo=UTC)
+    cands = [cand(name, as_of=morning - timedelta(hours=16)) for name in ("A", "B")]
+    today = FakeCandidates(cands)
+    cfg = config(tmp_path, rotation={"enabled": True, "every_hours": 3})
+    sc = DailyScanner(cfg, [("fake", FakeSymbols(["A", "B"]))], FakeCandidates(cands), rotation_candidates=today)
+    sc.today(morning)
+    sc.today(morning + timedelta(hours=5, minutes=30))
+    assert today.calls == int(rotates)
+
+
 def test_sin_rotacion_la_lista_no_cambia_en_el_dia(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     src = FakeCandidates([cand("A"), cand("B")])

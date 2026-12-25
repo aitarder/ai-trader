@@ -7,67 +7,36 @@ diario, el estado, los informes y lo que tendría IBKR.
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
-import subprocess
-import sys
 from collections import Counter
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any
 
 import pytest
 
-from tests.helpers_dia_completo import EARNINGS, END, FIXED, FOREIGN, JUMP, NEWS, RESTART, START, UNKNOWN
+from tests.helpers_dia_completo import (
+    EARNINGS,
+    END,
+    FIXED,
+    FOREIGN,
+    JUMP,
+    NEWS,
+    RESTART,
+    START,
+    UNKNOWN,
+    Day,
+    live_through,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
 OPENINGS = [START + timedelta(minutes=90), START + timedelta(days=1, minutes=90)]
-
-
-@dataclass(frozen=True)
-class Day:
-    home: Path
-    out: str
-    err: str
-    journal: list[dict[str, Any]]
-    ibkr: dict[str, Any]
-
-    def notes(self, text: str) -> list[tuple[datetime, str | None, str]]:
-        """(hora, símbolo, texto) de las notas del diario que contienen ``text``."""
-        rows = [r for r in self.journal if r["type"] == "note" and text in r["message"]]
-        return [(datetime.fromisoformat(r["at"]), (r["instrument"] or {}).get("symbol"), r["message"]) for r in rows]
 
 
 @pytest.fixture(scope="module")
 def day(tmp_path_factory: pytest.TempPathFactory) -> Day:
-    home = tmp_path_factory.mktemp("surface")
-    (home / "config").mkdir()
-    for example in (ROOT / "config").glob("*.example.yaml"):
-        shutil.copy(example, home / "config")
-    keys = ("IBKR_", "ANTHROPIC_", "FINNHUB_", "NTFY_")  # las de quien lanza los tests no pintan nada aquí
-    env = {k: v for k, v in os.environ.items() if not k.startswith(keys)}
-    env |= {"AI_TRADER_HOME": str(home), "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
-    done = subprocess.run(
-        [sys.executable, "-m", "tests.helpers_dia_completo"],
-        cwd=home,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=600,
-    )
-    assert done.returncode == 0, done.stderr[-3000:]
-    journal = (home / "engine_state" / "journal.jsonl").read_text(encoding="utf-8").splitlines()
-    ibkr = json.loads((home / "ibkr.json").read_text(encoding="utf-8"))
-    return Day(home, done.stdout, done.stderr, [json.loads(line) for line in journal], ibkr)
+    return live_through(tmp_path_factory.mktemp("surface"), "intradia")
 
 
 def test_ni_un_error_en_todo_el_dia(day: Day) -> None:
-    assert not [line for line in day.err.splitlines() if "rror" in line or "AVISO" in line or "Traceback" in line]
-    for bad in ("rror", "fallid", "no se pudo", "descuadre", "AVISO", "sin stop"):
-        assert day.notes(bad) == []
+    day.check_clean()
     times = [datetime.fromisoformat(r["at"]) for r in day.journal]
     assert min(times) >= START and max(times) <= END
     steps = {r["at"] for r in day.journal if r["type"] == "equity"}

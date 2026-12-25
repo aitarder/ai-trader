@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Instrument, LookAheadError
 from core.files import append_lines, read_text, write_text
+from core.market_calendar import UsMarketCalendar
 from data.models import DataSourceUnavailableError
 from scanner.model import (
     PICK_HELD,
@@ -288,7 +289,8 @@ class DailyScanner:
     def _rotation_due(self, state: Mapping[str, Any], now: datetime) -> bool:
         last = datetime.fromisoformat(str(state.get("last_rotation_at") or state["as_of"]))
         local = now.astimezone(NY)
-        if local.weekday() >= 5 or not ROTATION_FROM <= local.time() <= ROTATION_UNTIL:
+        hours = UsMarketCalendar().session(local.date())  # en festivo, o tras cerrar a las 13:00, no hay nada que rotar
+        if hours is None or now >= hours[1] or not ROTATION_FROM <= local.time() <= ROTATION_UNTIL:
             return False
         return now - last >= timedelta(hours=self._config.rotation_every_hours)
 

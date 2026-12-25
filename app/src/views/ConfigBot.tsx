@@ -31,7 +31,7 @@ interface Datos {
 interface Guardado { avisos: string[]; mensaje: string; guardados: unknown[] }
 
 const CLAVES: { nombre: string; etiqueta: string; ayuda: string; secreto: boolean }[] = [
-  { nombre: "FINNHUB_API_KEY", etiqueta: "Finnhub (noticias y calendario)", ayuda: "Gratis en finnhub.io.", secreto: true },
+  { nombre: "FINNHUB_API_KEY", etiqueta: "Finnhub (velas en directo, noticias y calendario)", ayuda: "Gratis en finnhub.io.", secreto: true },
   { nombre: "ALPHAVANTAGE_API_KEY", etiqueta: "Alpha Vantage (datos)", ayuda: "Gratis en alphavantage.co.", secreto: true },
   { nombre: "ANTHROPIC_API_KEY", etiqueta: "Claude (explicaciones)", ayuda: "Claude explica; nunca da órdenes.", secreto: true },
   { nombre: "IBKR_USUARIO", etiqueta: "Usuario de IBKR paper", ayuda: "Solo cuentas paper (empiezan por DU o DF en IBKR).", secreto: false },

@@ -58,6 +58,7 @@ from data.corporate_actions import (
 )
 from data.exchanges import canonical_exchange
 from data.ingest import build_source, ingest
+from data.intraday import SESSION_TIMEFRAMES
 from data.models import DataSourceUnavailableError
 from data.sources.base import DataSource
 from data.sources.yahoo import HUNG_S
@@ -66,10 +67,11 @@ from engine.backtest import default_strategies
 from engine.bar_watch import BarWatch, bar_late
 from engine.clock import GuardedReader, require_utc
 from engine.control import KILL_SWITCH_DONE, CommandInbox, take_commands, write_status
-from engine.daily_report import DailyReportRunner
+from engine.daily_report import AFTER_DAILY_BARS, DEFAULT_AFTER, DailyReportRunner
 from engine.earnings_dates import CachedEarningsDates
 from engine.journal import EngineJournal, JsonlJournal, Note
 from engine.live_analysis import ImportantNewsSource, LiveAnalysis, LiveAnalysisConfig, Trigger
+from engine.live_bars import CheckedSource, LiveBars, LiveBarsConfig, start_live_bars
 from engine.live_pro import BriefingRunner, LiveProConfig, NewsRecorder, build_pro
 from engine.realtime import LinePlan, RealtimeConfig, RealtimeUniverse, WatchlistSource, us_market_open
 from engine.runner import Engine, EngineConfig, StepResult
@@ -133,6 +135,7 @@ class LiveConfig:
     analysis: LiveAnalysisConfig = field(default_factory=LiveAnalysisConfig)  # S34: apagado por defecto
     pro: LiveProConfig = field(default_factory=LiveProConfig)  # S36: noticias C29, calendario, informes (apagado)
     realtime: RealtimeConfig = field(default_factory=RealtimeConfig)  # S29: escáner + calendario real (apagado)
+    live_bars: LiveBarsConfig = field(default_factory=LiveBarsConfig)  # velas en directo de Finnhub (con clave)
     daily_report: bool = True  # informe diario tras el cierre (engine.daily_report); encendido si no se dice
 
     def __post_init__(self) -> None:
@@ -195,6 +198,7 @@ class LiveConfig:
             analysis=LiveAnalysisConfig.from_dict(data.get("live_analysis")),
             pro=LiveProConfig.from_dict(data.get("live_pro")),
             realtime=RealtimeConfig.from_dict(data.get("realtime")),
+            live_bars=LiveBarsConfig.from_dict(data.get("live_bars")),
             daily_report=_flag(data.get("daily_report", True), "daily_report"),
         )
 
@@ -439,6 +443,12 @@ def process_lock(path: Path, now: datetime) -> Iterator[None]:
 YAHOO_WORKERS = 4
 YAHOO_SILENCE_S = 60.0  # si en este tiempo no ha contestado a nadie, no se le pide nada más en este paso
 YAHOO_MAX_S = 480.0  # y aunque conteste, lo que falte tras esto se deja para el siguiente (el vigilante da 20 min)
+DAILY_RETRY = timedelta(minutes=30)  # con la bolsa cerrada, cada cuánto se reintenta la decisión diaria pendiente
+DAILY_TRIES = 3  # pasos completos que se le dan a un valor que no consigue su vela (uno suspendido no la va a tener)
+# Órdenes que esperan a la apertura (velas de 1 día): un paso nada más abrir y otro cada poco, hasta que se ejecuten.
+OPEN_LOOK = timedelta(seconds=10)
+QUEUED_POLL = timedelta(seconds=20)
+OPENING = timedelta(minutes=10)  # después, el ritmo de siempre: un valor suspendido puede no abrir en todo el día
 # Tras cada múltiplo de ``interval_minutes`` (reloj de pared) el paso espera esto: las velas de 15/30/60 min cierran en
 # esos múltiplos y se pueden leer a partir de su cierre + ``intraday_margin``; así se recogen en cuanto salen.
 STEP_OFFSET = timedelta(seconds=20)
@@ -483,6 +493,32 @@ def bar_due(
     return now >= last_close + spacing
 
 
+def session_bar_due(
+    instrument: Instrument, frame: str, last_close: datetime | None, now: datetime, data_config: DataConfig
+) -> bool:
+    """Lo mismo que :func:`bar_due` para velas de bolsa de 15 min a 1 h, con el horario real de su sesión.
+
+    Una vela no se guarda hasta ``intraday_margin`` después de cerrar (la última del día, hasta su retraso diario):
+    bajarla antes es tiempo perdido justo cuando el paso tiene que decidir con las velas en directo recién cerradas."""
+    session = data_config.sessions.close_for(instrument)
+    if last_close is None or session.open_time is None:
+        return True
+    calendar = UsMarketCalendar() if session.timezone == NEW_YORK else None
+    closing_delay = max(data_config.intraday_margin, data_config.delay_for(instrument.asset_class))
+    zone = ZoneInfo(session.timezone)
+    day, oldest = now.astimezone(zone).date(), last_close.astimezone(zone).date()
+    while day >= oldest:
+        real = calendar.session(day) if calendar is not None else None
+        for start, close in session.hour_bars(day, SESSION_TIMEFRAMES[frame]):
+            if calendar is not None and (real is None or start >= real[1]):
+                continue  # festivo o tras un cierre a las 13:00: esa vela no existe
+            delay = closing_delay if session.is_session_close(close) else data_config.intraday_margin
+            if close > last_close and close + delay <= now:
+                return True
+        day -= timedelta(days=1)
+    return False
+
+
 def _parallel_kind(spec: str) -> bool:
     """Fuentes que se pueden descargar a la vez (cada hilo con su propia fuente). IBKR no: una conexión por paso."""
     return spec.partition(":")[0] == "yahoo"
@@ -519,6 +555,7 @@ def refresh_bars(
     reported_failures: set[str] | None = None,
     workers: int = YAHOO_WORKERS,
     clock: Callable[[], float] = time_module.monotonic,
+    live: LiveBars | None = None,
 ) -> list[str]:
     """Descarga las velas recientes de cada activo. Devuelve los avisos (un activo que falla no para a los demás).
 
@@ -536,6 +573,9 @@ def refresh_bars(
     resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
     conflictos nuevos, no en cada paso de 5 min.
 
+    Con ``live`` (velas en directo de Finnhub) primero se guardan las hechas y de fiar; esos valores no
+    se piden a Yahoo salvo, de vez en cuando, para comprobar que siguen cuadrando. Los demás van por Yahoo como siempre.
+
     Los fallos de descarga van en UN aviso, no uno por activo. Con ``reported_failures`` (símbolos ya avisados, lo
     guarda el motor en bucle) solo se avisa de los que empiezan a fallar y, una vez, cuando se recuperan todos: si
     Yahoo se cae toda la tarde, antes salían ~90 notas cada paso y vaciaban el cupo de avisos del móvil.
@@ -543,16 +583,24 @@ def refresh_bars(
     notes: list[str] = []
     conflicts: dict[str, int] = {}
     known = set(store.instruments())
+    margin, recent = data_config.intraday_margin, now - timedelta(days=refresh_days)
+    if live is not None:
+        fresh = [a.instrument for a in assets if a.instrument in known]
+        store.write([bar for i in fresh for bar in live.ready(i, store.last_timestamp(i), now)])
     due: list[tuple[LiveAsset, datetime]] = []
     for asset in assets:
         if asset.instrument in known:
-            spacing = source_timeframe(asset.source)
-            daily = spacing is not None and spacing >= DAILY_SPACING
-            daily_close = last_daily_close(asset.instrument, now, data_config) if daily else None
-            last, start = store.last_timestamp(asset.instrument), now - timedelta(days=refresh_days)
-            if not bar_due(last, spacing, now, daily_close):
+            last, frame = store.last_timestamp(asset.instrument), source_frame(asset.source)
+            if frame is not None and frame in SESSION_TIMEFRAMES:
+                expected = session_bar_due(asset.instrument, frame, last, now, data_config)
+            else:
+                spacing = source_timeframe(asset.source)
+                daily = spacing is not None and spacing >= DAILY_SPACING
+                daily_close = last_daily_close(asset.instrument, now, data_config) if daily else None
+                expected = bar_due(last, spacing, now, daily_close)
+            if not expected and not (live is not None and live.wants_check(asset.instrument, now, margin)):
                 continue
-            due.append((asset, start if last is None else min(start, last)))
+            due.append((asset, recent if last is None else min(recent, last)))
         else:
             due.append((asset, history_start))
 
@@ -563,6 +611,8 @@ def refresh_bars(
 
     def one(source: DataSource, asset: LiveAsset, start: datetime) -> None:
         try:
+            if live is not None and source_frame(asset.source) in SESSION_TIMEFRAMES:
+                source = CheckedSource(source, live, store._all_bars(asset.instrument), now, margin)  # mantenimiento
             report = ingest(source, asset.instrument, start, now, store, data_config, retrieved_at=now)
         except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
             failed[asset.instrument] = f"{type(exc).__name__}: {exc}"
@@ -635,6 +685,22 @@ def next_step_pause(now: datetime, interval: timedelta, offset: timedelta = STEP
     phase = (now.timestamp() - offset.total_seconds()) % span
     wait = span - phase
     return timedelta(seconds=min(span, max(5.0, wait)))
+
+
+def opening_pause(session: LiveSession, now: datetime, pause: timedelta) -> timedelta:
+    """``pause`` hasta el siguiente paso, o menos si hay órdenes esperando a que abra la bolsa.
+
+    Con velas de 1 día las entradas se ejecutan todas al abrir, y su stop sale en el paso que las ve ejecutadas: con la
+    pausa de siempre la posición podía pasar 5 minutos sin stop en IBKR, justo los más movidos del día."""
+    engine = getattr(session, "engine", None)
+    if engine is None:
+        return pause
+    opens, _ = UsMarketCalendar().next_session(now)
+    if not any(i.asset_class in _SESSION_CLASSES and o.submitted_at < opens for i, o in engine.pending.items()):
+        return pause
+    if now < opens:
+        return min(pause, opens - now + OPEN_LOOK)
+    return min(pause, QUEUED_POLL) if now - opens < OPENING else pause
 
 
 def stale_assets(
@@ -728,7 +794,10 @@ class LiveSession:
     briefing: BriefingRunner | None = None  # S36: informes de apertura y cierre (None = apagado)
     daily_report: DailyReportRunner | None = None  # informe diario tras el cierre de Nueva York (None = apagado)
     news_recorder: NewsRecorder | None = None  # noticias gratis de IBKR grabadas en sombra (None = apagado)
+    live_bars: LiveBars | None = None  # velas en directo de Finnhub (None = solo Yahoo)
     bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
+    daily_try: datetime | None = None  # último paso dado con la bolsa cerrada para decidir sobre las velas diarias
+    daily_tries: dict[tuple[Instrument, datetime], int] = field(default_factory=dict)  # sin decidir → pasos ya dados
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -744,10 +813,18 @@ class LiveSession:
         self.reported_conflicts = previous.reported_conflicts
         self.reported_failures = previous.reported_failures
         self.bar_watch = previous.bar_watch
+        self.daily_try, self.daily_tries = previous.daily_try, previous.daily_tries
+        if previous.live_bars is not None:
+            self.use_live_bars(previous.live_bars)
         if self.engine.earnings is not None and previous.engine.earnings is not None:
             self.engine.earnings = previous.engine.earnings  # si no, a media sesión se volvían a pedir una a una
         if self.analysis is not None and previous.analysis is not None:
             self.analysis.continue_from(previous.analysis)
+
+    def use_live_bars(self, live: LiveBars) -> None:
+        """Las velas en directo pasan a seguir los valores de esta sesión, sin cortar la conexión."""
+        self.live_bars = live
+        live.set_assets((a.instrument, source_frame(a.source)) for a in self.config.assets)
 
     def run_once(self, now: datetime) -> StepResult:
         """Un paso completo (con candado). Los errores quedan en el diario y se relanzan."""
@@ -770,7 +847,10 @@ class LiveSession:
                     source_factory=self.source_factory,
                     reported_conflicts=self.reported_conflicts,
                     reported_failures=self.reported_failures,
+                    live=self.live_bars,
                 )
+                if self.live_bars is not None:
+                    notes += self.live_bars.notes(now)
             closes = self._daily_closes(now)
             stale = stale_assets(self.raw_reader, self.config.universe, now, self.config.max_bar_age, closes)
             if stale:
@@ -781,6 +861,7 @@ class LiveSession:
             for text in notes:
                 self.journal.record_note(Note(now, text), self.engine.mode)
             result = self.engine.step(now)
+            self.daily_tries = {left: self.daily_tries.get(left, 0) + 1 for left in self._undecided(now)}
             self._note_price_sources(now)
             self._note_missing_earnings(now)
             if self.state_dir is not None:
@@ -797,6 +878,28 @@ class LiveSession:
         """De los activos con velas diarias: el último cierre cuya vela ya se puede tener en ``now``."""
         found = ((i, last_daily_close(i, now, self.data_config)) for i in daily_assets(self.config.assets))
         return {instrument: close for instrument, close in found if close is not None}
+
+    def _undecided(self, now: datetime) -> list[tuple[Instrument, datetime]]:
+        """Activos con velas diarias sin decidir sobre la del último cierre, cada uno con la fecha de ese cierre."""
+        found = ((i, close, self.engine.last_decided(i)) for i, close in self._daily_closes(now).items())
+        return [(i, close) for i, close, seen in found if seen is None or seen < close]
+
+    def wants_daily_step(self, now: datetime) -> bool:
+        """Con la bolsa cerrada: ¿toca un paso para decidir sobre las velas diarias del último cierre?
+
+        Se decide una vez al día y hay tiempo hasta la apertura siguiente, pero el bucle solo da pasos unos minutos tras
+        el cierre. Con el equipo apagado, Yahoo o IBKR caídos en ese rato, o un valor que entra en la lista por la
+        noche, al abrir ya era tarde y se perdía la decisión del día. Se reintenta cada ``DAILY_RETRY``: por cada valor,
+        ``DAILY_TRIES`` veces; si les pasa a la mitad o más no es cosa de ellos, y se sigue hasta que abra.
+        """
+        left = self._undecided(now)
+        tired = all(self.daily_tries.get(one, 0) >= DAILY_TRIES for one in left)
+        if not left or (tired and 2 * len(left) < len(daily_assets(self.config.assets))):
+            return False
+        if self.daily_try is not None and now - self.daily_try < DAILY_RETRY:
+            return False
+        self.daily_try = now
+        return True
 
     def _late_bars(self, now: datetime) -> dict[str, bool]:
         """Símbolo → si le falta la vela que ya debería tener, de los activos en los que se puede saber ahora."""
@@ -1275,7 +1378,8 @@ def _open_session(
     )
     path = getattr(journal, "path", None)
     if config.daily_report and isinstance(path, Path):  # informe diario: resultado, operaciones y qué filtro frena
-        session.daily_report = DailyReportRunner(path, path.parent / "informes", journal, mode)
+        after = AFTER_DAILY_BARS if daily_assets(config.assets) else DEFAULT_AFTER
+        session.daily_report = DailyReportRunner(path, path.parent / "informes", journal, mode, after)
     news: ImportantNewsSource | None = None
     if config.pro.any:  # S36: calendario, noticias de C29 e informes (todo apagado por defecto)
         parts = build_pro(
@@ -1537,6 +1641,7 @@ def main(
         return 1
 
     watchdog: Watchdog | None = None
+    live_bars: LiveBars | None = None
 
     def beat() -> None:
         if watchdog is not None:
@@ -1551,6 +1656,14 @@ def main(
             # Si un paso se cuelga (p. ej. una descarga tras suspender el equipo), sale y el lanzador lo relanza.
             watchdog = Watchdog(watchdog_timeout(interval))
             watchdog.start()
+            # Una sola conexión por clave: solo el bucle de paper. El motor real, si algún día va a la vez, usa Yahoo.
+            if real is None and config.refresh_data:
+                memory = engine_config.state_path.parent / "velas_directo.json" if engine_config.state_path else None
+                live_bars = start_live_bars(
+                    config.live_bars, data_config.sessions, os.environ.get("FINNHUB_API_KEY", ""), memory
+                )
+                if live_bars is not None:
+                    session.use_live_bars(live_bars)
         while True:
             beat()
             now = clock()
@@ -1578,6 +1691,7 @@ def main(
                         print(f"Universo del día no aplicado (sigue el anterior): {exc}", file=sys.stderr)
             if args.bucle:
                 _safe_report(session, now)  # S36: informes de apertura y cierre (también con los mercados cerrados)
+            daily = bool(daily_assets(config.assets))
             if (
                 args.bucle
                 and not session.has_commands()
@@ -1587,8 +1701,9 @@ def main(
                     data_config,
                     grace=2 * interval,
                     calendar=calendar,
-                    daily=bool(daily_assets(config.assets)),
+                    daily=daily,
                 )
+                and not (daily and session.wants_daily_step(now))
             ):
                 if not idle_logged:
                     print(f"{now.isoformat(timespec='minutes')}: mercados cerrados, esperando", flush=True)
@@ -1605,7 +1720,7 @@ def main(
                     _safe_selection(session, journal_path, now)
                 _safe_warm_earnings(session, now, beat)
                 _safe_record_news(session, now)
-                _wait(session, interval, sleep, beat)
+                _wait(session, opening_pause(session, clock(), interval), sleep, beat)
                 continue
             idle_logged = False
             try:
@@ -1641,10 +1756,14 @@ def main(
             steps += 1
             if args.una_vez or (args.pasos is not None and steps >= args.pasos):
                 return 0
-            _wait(session, next_step_pause(clock(), interval), sleep, beat, *_analysis_tick(session, config, clock))
+            at = clock()
+            pause = opening_pause(session, at, next_step_pause(at, interval))
+            _wait(session, pause, sleep, beat, *_analysis_tick(session, config, clock))
     finally:
         if watchdog is not None:
             watchdog.stop()
+        if live_bars is not None:
+            live_bars.close()
         _close_session(session)
         if isinstance(journal, JsonlJournal):
             journal.close()

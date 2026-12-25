@@ -13,6 +13,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Síntoma | Mira primero | Luego |
 | --- | --- | --- |
 | Faltan velas, precios raros, Yahoo falla o devuelve vacío | `data/sources/yahoo.py`, `data/ingest.py` | `data/cleaning.py`, `data/store.py`, `engine/live.py` (`source: yahoo:1h`, retoques de Yahoo) |
+| Velas en directo de Finnhub: no arrancan, se cortan, «no cuadran con Yahoo», volumen raro | `engine/live_bars.py` (cuándo se usa cada vela), `execution/finnhub_stream.py` (conexión) | `config/live` → `live_bars`, `engine_state/velas_directo.json` (lo comprobado con Yahoo), notas «velas en directo» del diario, `tests/test_engine_live_bars.py` |
 | Velas de 1 h de bolsa / histórico IBKR | `data/intraday.py`, `data/sources/ibkr_history.py` | `data/sessions.py` |
 | El bot no decide nada y no hay ningún error, o avisa de que no llegan velas | `engine/bar_watch.py` (yfinance se traga los fallos y devuelve una tabla vacía) | `engine/live.py` (`_late_bars`), `product_api/funcional.py` (Salud), `tests/test_engine_bar_watch.py` |
 | Cripto: velas o precio en vivo | `data/sources/ccxt_source.py`, `data/sources/binance_public.py` | `execution/public_prices.py` |
@@ -57,6 +58,7 @@ Orden de una decisión (para saber qué va antes): `data/` → `strategies/` (vo
 | Informe diario (resultado, operaciones, qué filtro frena más) | `engine/daily_report.py` | `engine/live.py` (`LiveSession.report`), `engine/runner.py` (`descarte del director`), `engine_state/informes/informe_diario_*.md`, `product_api/notificaciones.py` |
 | «El ordenador del bot no da señal» (latido), avisos al móvil | `product_api/notificaciones.py` (`beat`) | `tests/test_product_api_red_notificaciones.py`, `engine_state/notificaciones.json` |
 | Validar estrategias en GitHub, sin la Surface | `.github/workflows/validar.yml` | `config/validation_universe_acciones.example.yaml`, `tools/validar_todo.py` |
+| Con velas de 1 día: no decide tras el cierre, repite pasos con la bolsa cerrada o la orden de la apertura va sin stop | `engine/live.py` (`LiveSession.wants_daily_step`, `opening_pause`), `engine/runner.py` (`last_decided`, `_late_reason`, `_entry_at`) | `config/live.example.yaml` → `realtime.scanner_timeframes`, `engine/bar_watch.py`, `tests/test_engine_live.py`, `tests/test_engine_late_candle_calendar.py` |
 | Las velas (15 min, 30 min, 1 h, 1 día) de una operación faltan o salen mal | `product_api/velas.py`, `engine/journal.py` (`velas`, `frame_at`) | `engine/live.py` (`LiveConfig.source_of`), `engine/timeframes.py`, `app/src/components/ui.tsx` (`VelasPill`), `tests/test_product_api_velas.py` |
 | Diario mal o vacío; la app va más lenta cuanto más crece | `engine/journal.py` (`JournalReader`), `product_api/diario.py` (un solo lector para toda la app) | `engine_state/journal.jsonl`, `tests/test_engine_journal_reader.py` |
 | Operaciones cerradas / resultado neto | `engine/trade_ledger.py` | `product_api/stats.py` |
