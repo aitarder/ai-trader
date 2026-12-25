@@ -1,9 +1,11 @@
 # Marcador «Camino al dinero real» del Panel (product_api/marcador.py). Solo informa: no cambia cómo opera el bot.
 objetivo_operaciones: 60    # operaciones cerradas para decidir con sentido
 minimo_para_comparar: 20    # con menos, no se dice si va mejor o peor: es casi todo suerte
-origen: "PROVISIONAL"
+
+# Lo que dio la historia POR OPERACIÓN CERRADA, neto de los costes medidos en IBKR. r = resultado neto / riesgo asumido;
+# neto_pct = resultado neto / dinero de la entrada (0.01 = 1 %). Un marco que no esté aquí no cuenta en el marcador.
+# Sesgo conocido: el estudio acaba cada año con posiciones abiertas, sobre todo ganadoras (+1.868 $ frente a -923 $ de
+# las cerradas), que aquí no entran. Lo esperado sale por eso algo peor de lo que sería sin ese corte.
+origen: "el bot probado de 2012 a 2022 con los costes de IBKR"
 historia:
-  "15m": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
-  "30m": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
-  "1h": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
-  "1d": {operaciones: 100, acierto: 0.4, r_medio: 0.0, r_desviacion: 1.0, neto_pct: 0.0, neto_pct_desviacion: 0.05}
+  "1d": {operaciones: 699, acierto: 0.3705, r_medio: -0.0397, r_desviacion: 0.9571, neto_pct: -0.003218, neto_pct_desviacion: 0.10756}

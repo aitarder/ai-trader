@@ -98,7 +98,7 @@ def test_operacion_sin_decision_cuenta_pero_sin_r(tmp_path: Path) -> None:
 
 def test_config_de_fabrica_y_config_mala() -> None:
     cfg = ScoreConfig.from_config()
-    assert cfg.target == 60 and {"15m", "30m", "1h", "1d"} <= set(cfg.references)
+    assert cfg.target == 60 and "1d" in cfg.references
     with pytest.raises(ValueError, match="acierto"):
         Reference(1, 44.0, 0.1, 1.0, 0.1, 1.0)
     with pytest.raises(ValueError, match="minimo"):
