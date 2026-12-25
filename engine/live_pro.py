@@ -37,6 +37,7 @@ from core.contracts import AssetClass, Instrument
 from core.files import write_text
 from engine.journal import EngineJournal, Note
 from engine.live_analysis import ImportantNews
+from engine_ai.client import EngineSpendMeter, LabConfig
 from events.live.briefing import BriefingData, build_briefing, due_report, generate_briefing
 from events.live.calendar import EventCalendar, FinnhubEarningsCalendar, ScheduledEvent, macro_events
 from events.live.important import important_news
@@ -446,10 +447,13 @@ def build_pro(
 
 
 def _claude() -> LLMClient | None:
-    """Cliente de Claude, o ``None`` sin clave o si falta el paquete: se sigue con reglas y texto plano, no se para."""
+    """Cliente de Claude, o ``None`` sin clave o si falta el paquete: se sigue con reglas y texto plano, no se para.
+
+    Lo que gasta cuenta en el límite mensual de ``config/engine_ai``, junto con lo de la app. Si esa config no vale, no
+    se sabe cuál es el límite: no se gasta."""
     try:
-        return make_anthropic_llm()
-    except ClassificationUnavailableError as exc:
+        return make_anthropic_llm(meter=EngineSpendMeter(LabConfig.from_config()))
+    except (ClassificationUnavailableError, ValueError, TypeError, OSError) as exc:
         print(f"Claude no está disponible ({exc}): noticias con reglas e informes en texto plano.", file=sys.stderr)
         return None
 
