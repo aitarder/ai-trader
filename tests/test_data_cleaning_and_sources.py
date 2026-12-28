@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
@@ -9,9 +11,13 @@ import pytest
 
 from core.contracts import AssetClass, Instrument
 from data.cleaning import clean, to_bars
+from data.config import EXAMPLE_CONFIG, load_data_config
+from data.ingest import ingest
 from data.models import RawBar
 from data.sessions import SessionCalendar, SessionClose
-from data.sources import CsvSource, ccxt_rows_to_raw, daily_rows_to_raw
+from data.sources import CsvSource, YahooSource, ccxt_rows_to_raw, daily_rows_to_raw
+from data.store import BarStore, MemoryBackend, PointInTimeReader
+from tests.helpers_yahoo import Table
 
 SPY = Instrument("SPY", AssetClass.ETF, exchange="ARCA")
 T0 = datetime(2024, 1, 2, 21, 0, tzinfo=UTC)
@@ -72,6 +78,47 @@ def test_daily_bar_is_dated_at_real_market_close_with_dst() -> None:
     summer = daily_rows_to_raw([(date(2024, 7, 2), 1, 2, 1, 2, 5)], NY_CLOSE)[0]
     assert winter.timestamp == datetime(2024, 1, 2, 21, 0, tzinfo=UTC)
     assert summer.timestamp == datetime(2024, 7, 2, 20, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("prices", "stored"),  # apertura, máximo, mínimo y cierre
+    [
+        ((32.89, 33.84, 32.895, 33.69), (32.89, 33.84, 32.89, 33.69)),  # NKE: la apertura, por debajo del mínimo
+        ((141.59, 140.79, 138.455, 138.5), (141.59, 141.59, 138.455, 138.5)),  # LDOS: por encima del máximo
+        ((100.0, 101.0, 99.0, 98.9), (100.0, 101.0, 98.9, 98.9)),  # el cierre
+        ((100.0, 101.0, 99.0, 100.5), (100.0, 101.0, 99.0, 100.5)),  # una normal no se toca
+        ((103.0, 101.0, 99.0, 100.5), None),  # un 2 % fuera ya no es ese defecto
+        ((0.0, 30.99, 30.94, 30.95), None),  # WBD, 5-10-2026: sin apertura
+        ((float("nan"), 101.0, 99.0, 100.5), None),
+    ],
+)
+def test_la_vela_de_hoy_de_yahoo_no_se_pierde_por_un_pelo(
+    monkeypatch: pytest.MonkeyPatch,
+    prices: tuple[float, float, float, float],
+    stored: tuple[float, float, float, float] | None,
+) -> None:
+    """La misma tarde, Yahoo da alguna vela diaria con la apertura o el cierre algo fuera del rango. Se tiraba por
+    incoherente, y ese valor se quedaba sin decidir ese día (NKE, 28-12-2026)."""
+    at = datetime(2026, 12, 28, 5, 0, tzinfo=UTC)  # Yahoo fecha la vela a las 00:00 de Nueva York
+    row = dict(zip(("Open", "High", "Low", "Close"), prices, strict=True)) | {"Volume": 1.9e7}
+
+    class Ticker:
+        def __init__(self, symbol: str) -> None:
+            self.symbol = symbol
+
+        def history(self, **_: object) -> Table:
+            return Table([(at, row)])
+
+    yahoo = types.ModuleType("yfinance")
+    yahoo.__dict__["Ticker"] = Ticker
+    monkeypatch.setitem(sys.modules, "yfinance", yahoo)
+    config, store = load_data_config(EXAMPLE_CONFIG), BarStore(MemoryBackend())
+    nke = Instrument("NKE", AssetClass.STOCK)
+    now = datetime(2026, 12, 28, 22, 0, 20, tzinfo=UTC)
+    report = ingest(YahooSource(config.sessions), nke, now - timedelta(days=5), now, store, config, retrieved_at=now)
+    bars = [(b.open, b.high, b.low, b.close) for b in PointInTimeReader(store).latest(nke, as_of=now, count=5)]
+    assert bars == ([] if stored is None else [stored])
+    assert bool(report.cleaning.invalid_examples) is (stored is None), "lo que se tira queda contado con su motivo"
 
 
 def test_calendar_uses_exchange_or_default() -> None:

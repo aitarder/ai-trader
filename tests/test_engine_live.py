@@ -163,6 +163,34 @@ def test_refresh_descarga_historia_la_primera_vez_y_luego_solo_lo_reciente(tmp_p
     assert source.calls[-1][0] == now - timedelta(days=10)
 
 
+def test_refresh_dice_en_el_registro_que_vela_ha_descartado(capsys: pytest.CaptureFixture[str]) -> None:
+    """Se tiraba sin decir nada: NKE salía en «datos viejos, hoy no operan» y su vela estaba en Yahoo."""
+
+    class Broken(FakeSource):
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            *good, last = super().fetch(instrument, start, end)
+            return [*good, RawBar(last.timestamp, 0.0, last.high, last.low, last.close, last.volume)]
+
+    store, now = BarStore(MemoryBackend()), day(10) + timedelta(hours=2)
+    assets = (LiveAsset(SPY, "yahoo:1d"),)
+
+    def refresh(source: FakeSource) -> str:
+        refresh_bars(
+            assets,
+            store,
+            load_data_config(),
+            now,
+            refresh_days=5,
+            history_start=START - timedelta(days=1),
+            source_factory=lambda spec, cfg: source,
+        )
+        return capsys.readouterr().err
+
+    assert "velas descartadas de SPY: " in refresh(Broken())
+    assert store.last_timestamp(SPY) == day(9)
+    assert refresh(FakeSource()) == "" and store.last_timestamp(SPY) == day(10)
+
+
 def test_refresh_usa_una_sola_fuente_por_tipo_y_la_cierra(tmp_path: Path) -> None:
     """Una fuente de IBKR por activo abría varias conexiones con el mismo clientId: «Error 326» en la Surface."""
     made: list[FakeSource] = []
@@ -361,6 +389,13 @@ def test_un_paso_que_falla_no_cuenta_como_decidido(tmp_path: Path, monkeypatch: 
     assert s.engine.last_decided(SPY) == day(403)
 
 
+def _step(session: LiveSession) -> bool:
+    """El paso que acaba de pedir ``wants_daily_step``, a la misma hora (como hace el bucle)."""
+    assert session.daily_try is not None
+    session.run_once(session.daily_try)
+    return True
+
+
 def test_un_valor_sin_vela_no_tiene_al_motor_dando_pasos_toda_la_noche(tmp_path: Path) -> None:
     """Un valor suspendido no va a tener vela. Uno que entra en la lista de noche, sí: se decide antes de que abra."""
     names = [Instrument(n, AssetClass.ETF) for n in ("QQQ", "IWM", "DIA")]
@@ -375,10 +410,11 @@ def test_un_valor_sin_vela_no_tiene_al_motor_dando_pasos_toda_la_noche(tmp_path:
     first, _, _, _ = session(tmp_path, Partial(), assets=assets(SPY, names[0], names[2]))
     assert isinstance(first, LiveSession)
     evening = day(403) + timedelta(minutes=61)
-    for minutes in (0, 5, 10):
+    for minutes in (0, 5, 10):  # los pasos de justo tras el cierre van seguidos: no gastan los reintentos
         first.run_once(evening + timedelta(minutes=minutes))
-    assert list(first.daily_tries.values()) == [DAILY_TRIES]
-    assert not first.wants_daily_step(evening + timedelta(hours=1))
+    assert first.daily_tries == {}
+    asked = [m for m in range(15, 300, 5) if first.wants_daily_step(evening + timedelta(minutes=m)) and _step(first)]
+    assert asked == [15, 45, 75] and list(first.daily_tries.values()) == [DAILY_TRIES]
 
     second, _, _, _ = session(tmp_path, Partial(), assets=assets(SPY, *names))
     assert isinstance(second, LiveSession)
@@ -388,6 +424,29 @@ def test_un_valor_sin_vela_no_tiene_al_motor_dando_pasos_toda_la_noche(tmp_path:
     second.run_once(night)
     assert second.engine.last_decided(names[1]) == day(403) and second.engine.last_decided(names[2]) is None
     assert not second.wants_daily_step(night + timedelta(hours=1))
+
+
+def test_un_valor_con_la_vela_retrasada_decide_esa_misma_noche(tmp_path: Path) -> None:
+    """Yahoo tarda media hora con un valor. Los pasos de las 17:00, 17:05 y 17:10 de Nueva York gastaban los tres
+    intentos y ese valor ya no decidía hasta el día siguiente."""
+    late = Instrument("QQQ", AssetClass.ETF)
+    others = [SPY, Instrument("IWM", AssetClass.ETF)]
+    evening = day(403) + timedelta(minutes=61)
+
+    class Slow(FakeSource):
+        def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
+            bars = super().fetch(instrument, start, end)
+            return bars if instrument != late or end >= evening + timedelta(minutes=30) else bars[:-1]
+
+    s, _, _, _ = session(tmp_path, Slow(), assets=tuple(LiveAsset(i, "yahoo:1d") for i in (*others, late)))
+    assert isinstance(s, LiveSession)
+    for minutes in (0, 5, 10):
+        s.run_once(evening + timedelta(minutes=minutes))
+    assert [s.engine.last_decided(i) for i in others] == [day(403)] * 2 and s.engine.last_decided(late) == day(402)
+    for minutes in range(15, 60, 5):
+        if s.wants_daily_step(evening + timedelta(minutes=minutes)):
+            s.run_once(evening + timedelta(minutes=minutes))
+    assert s.engine.last_decided(late) == day(403)
 
 
 def test_con_ordenes_en_cola_se_mira_a_menudo_nada_mas_abrir() -> None:

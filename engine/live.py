@@ -446,7 +446,7 @@ YAHOO_WORKERS = 4
 YAHOO_SILENCE_S = 60.0  # si en este tiempo no ha contestado a nadie, no se le pide nada más en este paso
 YAHOO_MAX_S = 480.0  # y aunque conteste, lo que falte tras esto se deja para el siguiente (el vigilante da 20 min)
 DAILY_RETRY = timedelta(minutes=30)  # con la bolsa cerrada, cada cuánto se reintenta la decisión diaria pendiente
-DAILY_TRIES = 3  # pasos completos que se le dan a un valor que no consigue su vela (uno suspendido no la va a tener)
+DAILY_TRIES = 3  # reintentos que se le dan a un valor que no consigue su vela (uno suspendido no la va a tener)
 # Órdenes que esperan a la apertura (velas de 1 día): un paso nada más abrir y otro cada poco, hasta que se ejecuten.
 OPEN_LOOK = timedelta(seconds=10)
 QUEUED_POLL = timedelta(seconds=20)
@@ -639,6 +639,9 @@ def refresh_bars(
         except Exception as exc:  # red, proveedor caído, símbolo mal escrito...
             failed[asset.instrument] = f"{type(exc).__name__}: {exc}"
             return
+        if report.cleaning.invalid_examples:  # si es la que toca, ese valor no decide: que el registro diga por qué
+            reasons = "; ".join(report.cleaning.invalid_examples)
+            print(f"velas descartadas de {asset.instrument.symbol}: {reasons}", file=sys.stderr, flush=True)
         if report.write.conflicts:
             retouched[asset.instrument] = report.write.conflicts
         if report.cleaning.received:
@@ -820,7 +823,7 @@ class LiveSession:
     live_bars: LiveBars | None = None  # velas en directo de Finnhub (None = solo Yahoo)
     bar_watch: BarWatch = field(default_factory=BarWatch)  # avisa si dejan de llegar velas con la bolsa abierta
     daily_try: datetime | None = None  # último paso dado con la bolsa cerrada para decidir sobre las velas diarias
-    daily_tries: dict[tuple[Instrument, datetime], int] = field(default_factory=dict)  # sin decidir → pasos ya dados
+    daily_tries: dict[tuple[Instrument, datetime], int] = field(default_factory=dict)  # sin decidir → reintentos dados
 
     @property
     def inbox(self) -> CommandInbox | None:
@@ -885,7 +888,8 @@ class LiveSession:
             for text in notes:
                 self.journal.record_note(Note(now, text), self.engine.mode)
             result = self.engine.step(now)
-            self.daily_tries = {left: self.daily_tries.get(left, 0) + 1 for left in self._undecided(now)}
+            if now == self.daily_try:  # los de justo tras el cierre no cuentan: gastaban los tres en 10 minutos
+                self.daily_tries = {left: self.daily_tries.get(left, 0) + 1 for left in self._undecided(now)}
             self._note_price_sources(now)
             self._note_missing_earnings(now)
             if self.state_dir is not None:

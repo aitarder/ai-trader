@@ -9,6 +9,7 @@ Decisiones:
   ``"15m"`` (``yahoo:30m``, ``yahoo:15m``, decisión #47) de 30 y 15 min: Yahoo las fecha por su APERTURA y solo guarda
   ~730 días de 1 h y ~60 días de 15/30 min; aquí se pasan a cierre y se descartan las que no son de la sesión (ver
   ``data/intraday.py``). Para más historia, ``ibkr:1h``.
+- El rango del día incluye siempre la apertura y el cierre (:func:`day_range`): la vela de hoy llega a veces sin eso.
 - Sesgo de supervivencia: Yahoo solo tiene los activos que existen hoy. Ver README de ``data/``.
 """
 
@@ -30,6 +31,7 @@ YAHOO_INTRADAY_MAX_DAYS = 727
 YAHOO_MAX_DAYS: dict[str, int] = {"1h": YAHOO_INTRADAY_MAX_DAYS, "30m": 57, "15m": 57}
 
 HUNG_S = 10.0  # lo que espera yfinance a cada petición: tardar eso y no traer nada es que Yahoo no contesta
+MAX_RANGE_GAP = 0.01  # lo más que puede salirse del rango del día la apertura o el cierre (se han visto hasta 0,6 %)
 
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
 
@@ -63,6 +65,21 @@ def daily_rows_to_raw(rows: Iterable[DailyRow], session: SessionClose) -> list[R
     return [RawBar(session.close_utc(day), o, h, low, c, v) for day, o, h, low, c, v in rows]
 
 
+def day_range(opened: float, high: float, low: float, closed: float) -> tuple[float, float]:
+    """Máximo y mínimo del día, estirados lo justo para que quepan la apertura y el cierre.
+
+    La tarde de la misma sesión, Yahoo da algunas velas diarias con la apertura o el cierre oficial algo fuera del rango
+    (28-12-2026: 8 de 445 valores, hasta un 0,6 %; NKE, apertura 32,890 y mínimo 32,895). La limpieza las tira por
+    incoherentes y ese valor se quedaba sin decidir hasta el día siguiente. En 952.000 velas de días anteriores no hay
+    ninguna así: Yahoo las corrige después. Los dos son precios a los que se negoció, así que estirar el rango no
+    inventa nada. Si se salen más de ``MAX_RANGE_GAP``, la vela está mal de verdad: va tal cual y la limpieza la tira.
+    """
+    top, bottom = max(high, opened, closed), min(low, opened, closed)
+    if top <= high * (1 + MAX_RANGE_GAP) and bottom >= low * (1 - MAX_RANGE_GAP):
+        return top, bottom
+    return high, low
+
+
 class YahooSource:
     """Descarga velas diarias con ``yfinance``."""
 
@@ -92,16 +109,9 @@ class YahooSource:
         )
         rows: list[DailyRow] = []
         for index, row in frame.iterrows():
-            rows.append(
-                (
-                    index.date(),
-                    float(row["Open"]),
-                    float(row["High"]),
-                    float(row["Low"]),
-                    float(row["Close"]),
-                    float(row["Volume"]),
-                )
-            )
+            opened, high, low, closed = (float(row[name]) for name in ("Open", "High", "Low", "Close"))
+            high, low = day_range(opened, high, low, closed)
+            rows.append((index.date(), opened, high, low, closed, float(row["Volume"])))
         bars = daily_rows_to_raw(rows, self._sessions.close_for(instrument))
         return [b for b in bars if start <= b.timestamp <= end]
 
