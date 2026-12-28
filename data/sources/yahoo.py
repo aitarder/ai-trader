@@ -105,6 +105,17 @@ class YahooSource:
         bars = daily_rows_to_raw(rows, self._sessions.close_for(instrument))
         return [b for b in bars if start <= b.timestamp <= end]
 
+    def splits(self, instrument: Instrument, since: datetime) -> list[tuple[date, float]]:
+        """Splits desde ``since``: (ex-date, acciones nuevas por cada antigua)."""
+        frame: Any = (
+            _yfinance()
+            .Ticker(instrument.symbol)
+            .history(start=since.astimezone(UTC).date(), interval="1d", auto_adjust=False, actions=True)
+        )
+        if "Stock Splits" not in getattr(frame, "columns", ()):
+            return []
+        return [(index.date(), float(ratio)) for index, ratio in frame["Stock Splits"].items() if ratio > 0]
+
     def _fetch_intraday(self, instrument: Instrument, start: datetime, end: datetime) -> list[RawBar]:
         yfinance = _yfinance()
         session = self._sessions.close_for(instrument)

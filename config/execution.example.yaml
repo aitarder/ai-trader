@@ -40,6 +40,9 @@ ibkr:
 
 # Bloque S31 · ejecución barata. APAGADO por defecto: apagado, todo sigue a mercado como hasta ahora.
 # Lo aplican el simulador (backtest y paper interno de S32) y el paper de IBKR (LMT, MOC, LOC; cripto sigue con LMT IOC).
+# Medido el 25-12 con 5.985 entradas (2018-2022, velas de 1 min): la limitada al último precio NO ahorra. El medio diferencial
+# es < 1 pb y lo que no se llena sale más caro (-2,4 pb por entrada, 0 de 5 años). Por eso sigue apagada.
+# En IBKR hace falta un precio de ahora mismo; con el cierre de ayer o un precio diferido, la orden va a mercado.
 # Cada orden deja en el diario lo que habría costado a mercado y el ahorro logrado (informe semanal de S32).
 order_style:
   limit:

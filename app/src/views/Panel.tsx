@@ -8,6 +8,7 @@ import { useSettings } from "../lib/settings";
 import type { Curve, Journal, Status } from "../lib/types";
 import type { EngineState } from "../lib/typesFuncional";
 import { entrySummary } from "./Diario";
+import { MarcadorReal } from "./MarcadorReal";
 import { Salud } from "./Salud";
 
 type Range = "1s" | "1m" | "3m" | "1a" | "todo";
@@ -118,6 +119,8 @@ export function Panel({ status, engine, goTo }: PanelProps) {
           onClick={() => goTo("posiciones")}
         />
       </div>
+
+      <MarcadorReal />
 
       <div className="grid-main-side">
         <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>

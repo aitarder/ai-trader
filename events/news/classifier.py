@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -21,6 +22,8 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from events.news.store import NewsClassification, NewsItem, NewsStore
+
+log = logging.getLogger(__name__)
 
 CATEGORIES = (
     "resultados",
@@ -73,8 +76,18 @@ class NewsClassifier(Protocol):
     def classify(self, item: NewsItem, *, classified_at: datetime) -> NewsClassification: ...
 
 
-def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | None:
-    """Cliente real de Anthropic. La clave sale SOLO de ``os.environ[api_key_env]``; sin clave devuelve ``None``."""
+class SpendMeter(Protocol):
+    """Control del gasto (``engine_ai.client.EngineSpendMeter``): este módulo no sabe de precios ni de límites."""
+
+    def exhausted(self) -> str | None: ...
+
+    def add(self, model: str, input_tokens: int, output_tokens: int) -> None: ...
+
+
+def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY", *, meter: SpendMeter | None = None) -> LLMClient | None:
+    """Cliente real de Anthropic. La clave sale SOLO de ``os.environ[api_key_env]``; sin clave devuelve ``None``.
+
+    ``meter``: apunta lo que cuesta cada llamada y, con el límite del mes gastado, no llama."""
     key = os.environ.get(api_key_env)
     if not key:
         return None
@@ -88,6 +101,9 @@ def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | No
 
     class _Anthropic:
         def complete(self, *, model_id: str, system: str, user: str, max_tokens: int) -> str:
+            spent = meter.exhausted() if meter is not None else None
+            if spent is not None:
+                raise ClassificationUnavailableError(spent)
             try:
                 message = client.messages.create(
                     model=model_id,
@@ -98,6 +114,11 @@ def make_anthropic_llm(api_key_env: str = "ANTHROPIC_API_KEY") -> LLMClient | No
                 )
             except anthropic.APIError as exc:
                 raise ClassificationUnavailableError(str(exc)) from exc
+            if meter is not None:  # una respuesta que luego no valga también se paga
+                try:
+                    meter.add(message.model, message.usage.input_tokens, message.usage.output_tokens)
+                except OSError as exc:  # sin poder apuntarlo (disco lleno), no se tira una respuesta ya pagada
+                    log.warning("gasto de Claude sin apuntar: %s", exc)
             return "".join(block.text for block in message.content if getattr(block, "type", "") == "text")
 
     return _Anthropic()

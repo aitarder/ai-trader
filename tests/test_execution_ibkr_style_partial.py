@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from core.contracts import Direction, RiskVerdict
-from execution.ibkr_broker import IbkrBroker
+from execution.ib_async_client import _IB_DATA_TYPES, SOURCE_HISTORY
+from execution.ibkr_broker import _STALE_SOURCES, IbkrBroker
 from execution.ibkr_client import BrokerConnectionError, BrokerError, OrderAction, OrderStatus
 from execution.order_style import OrderStyle
 from tests.helpers_execution import BTC, SPY, T0, FakeCosts, FakeIbkrClient, make_settings, verdict
@@ -69,6 +70,19 @@ def test_limit_entry_goes_below_the_known_price_and_measures_the_saving() -> Non
     assert record.kind == "limit" and record.ref_price == 100.0 and record.price == 99.9
     assert abs((record.saving or 0) - 1.0) < 1e-9
     assert broker.take_execution_records() == []
+
+
+@pytest.mark.parametrize("source", ["ibkr_ultimo_cierre", "ibkr_diferido", "ibkr_diferido_congelado", "ibkr_congelado"])
+def test_a_price_that_is_not_live_never_sets_the_limit(source: str) -> None:
+    broker, client = world(style())
+    client.price_sources["STK:SPY:USD"] = source  # sin datos de EE. UU. IBKR da el cierre de ayer
+    broker.submit(verdict(SPY, Direction.LONG, 10), T0)
+    assert (client.placed[-1].order_type, client.placed[-1].limit_price) == ("MKT", None)
+
+
+def test_the_stale_sources_are_the_ones_the_real_client_reports() -> None:
+    reported = {SOURCE_HISTORY, *(name for kind, name in _IB_DATA_TYPES.items() if kind != 1)}
+    assert reported == _STALE_SOURCES
 
 
 def test_an_unfilled_limit_is_cancelled_when_it_expires() -> None:

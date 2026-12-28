@@ -7,8 +7,8 @@ los datos pasaban de ``max_bar_age_hours`` (4 días).
 Aquí se mira el resultado, no la causa. Un activo va con retraso si, con su mercado abierto, le falta la vela que ya
 debería tener. Si le pasa a una parte del universo y dura ``PATIENCE``, sale UN aviso; cuando vuelven, otro.
 
-Solo mira velas de menos de un día (a las diarias les basta ``max_bar_age_hours``) de cripto y de las bolsas de Nueva
-York: de las demás no hay calendario de festivos y un festivo parecería un fallo.
+Solo mira cripto y las bolsas de Nueva York: de las demás no hay calendario de festivos y un festivo parecería un
+fallo. A una vela diaria le basta con llegar antes de la apertura siguiente, que es cuando entra su orden.
 """
 
 from __future__ import annotations
@@ -43,14 +43,17 @@ def bar_late(
     now: datetime,
     sessions: SessionCalendar,
     grace: timedelta,
+    daily_close: datetime | None = None,
 ) -> bool | None:
-    """¿Le falta la vela que ya debería tener? ``None`` si aún no se puede saber (cerrado, recién abierto, diarias).
+    """¿Le falta la vela que ya debería tener? ``None`` si aún no se puede saber (cerrado, recién abierto...).
 
     ``last``: cierre de su última vela (``None`` = ninguna). ``grace``: lo que tarda una vela en estar disponible y
-    descargada tras su cierre."""
-    if spacing is None or spacing >= DAILY_SPACING:
+    descargada tras su cierre. ``daily_close``, en velas diarias: el último cierre cuya vela ya debería tener."""
+    if spacing is None:
         return None
     opened = _opened(instrument, now, sessions)
+    if spacing >= DAILY_SPACING:
+        return None if opened is None or daily_close is None else last is None or last < daily_close
     due = spacing + grace
     if opened is None or now - opened <= due:
         return None

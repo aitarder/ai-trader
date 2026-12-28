@@ -2,7 +2,8 @@
 
 Fuentes (todas de solo lectura; la app no reentrena, no aprueba modelos ni cambia parámetros):
 
-- ``ml_model.json`` (S20, ``portfolio/ml_weights.py``): versiones del modelo de pesos, aprobadas o no.
+- ``ml_model.json`` (S20, ``portfolio/ml_weights.py``): versiones del modelo de pesos, aprobadas o no. Con el bot en
+  velas de 1 día, ``ml_model_1d.json``, y solo cuentan las operaciones hechas con ellas (``engine.ml_train``).
 - ``trial_registry.jsonl`` (``validation/trial_registry.py``): cada prueba hecha, para el Sharpe deflactado.
 - ``engine_state/lab/proposals.jsonl`` (S21, ``engine_ai/lab.py``): propuestas de Claude. El laboratorio solo escribe
   ``status: pendiente_validacion``; si alguien (o un bloque futuro) añade ``status: validada|rechazada`` y un campo
@@ -27,6 +28,8 @@ from typing import TYPE_CHECKING, Any
 from core.config import load_config
 from core.contracts import DecisionRecord, Direction, Fill
 from core.files import read_lines
+from engine.journal import MemoryJournal
+from engine.ml_train import learns_from, ml_config
 from engine.narrator import count
 from engine_ai.client import LabConfig
 from portfolio.ml_weights import MLConfig, ModelStore, WeightModel, trades_from_journal, trades_to_retrain
@@ -135,6 +138,8 @@ def next_retrain(cfg: MLConfig, models: dict[str, Any], closed_trades: int, now:
         closing = "se cierra" if new_trades == 1 else "se cierran"
         sooner = f", o antes si {closing} {count(new_trades, 'operación', 'operaciones')} más"
     lacking = f"falta{'' if missing == 1 else 'n'} {count(missing, 'operación cerrada', 'operaciones cerradas')}"
+    if cfg.daily:
+        lacking += " con velas de 1 día"
     if not cfg.enabled:
         text = "El ML está apagado (config/ml: enabled: false): el director vota con los pesos fijos."
     elif missing > 0 and time_ok:
@@ -399,7 +404,7 @@ class Sources:
 
 
 def _sources(settings: ApiSettings) -> Sources:
-    ml = settings.ml_config or MLConfig.from_config()
+    ml = settings.ml_config or ml_config()
     proposals = settings.proposals_path or LabConfig.from_config().proposals_path
     return Sources(ml, proposals)
 
@@ -411,18 +416,12 @@ def _current_params() -> dict[str, Any]:
         return {}
 
 
-def _journal_parts(path: Path) -> tuple[list[DecisionRecord], list[Fill]]:
-    if not path.exists():
-        return [], []
-    journal = read_journal(path)
-    return list(journal.decisions), list(journal.fills)
-
-
 def summary(src: Sources, journal_path: Path, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     models = models_info(src.ml)
-    decisions, fills = _journal_parts(journal_path)
-    closed = len([s for s in trades_from_journal(decisions, fills) if s.closed_at <= now])
+    journal = read_journal(journal_path) if journal_path.exists() else MemoryJournal()
+    learned = trades_from_journal(journal.decisions, journal.fills, learns_from(journal, src.ml))
+    closed = sum(s.closed_at <= now for s in learned)
     trials = trials_info(src.ml.registry_path)
     proposals = proposals_info(src.proposals_path, _current_params())
     in_use = next((v for v in models["versiones"] if v["en_uso"]), None)
@@ -439,7 +438,7 @@ def summary(src: Sources, journal_path: Path, now: datetime | None = None) -> di
         "versiones": len(models["versiones"]),
         "pesos": weights_info(models),
         "proximo_reentreno": next_retrain(src.ml, models, closed, now),
-        "acierto_mensual": monthly_accuracy(decisions, fills),
+        "acierto_mensual": monthly_accuracy(journal.decisions, journal.fills),
         "pruebas": {k: trials[k] for k in ("n_pruebas", "sharpe_deflactado", "sobreajuste", "avisos", "texto")},
         "propuestas": {k: proposals[k] for k in ("total", "pendiente", "validada", "rechazada")},
     }

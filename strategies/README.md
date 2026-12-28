@@ -58,3 +58,12 @@ a partir de las velas: `us_sessions.py`.
 | `pullback_trend.py` | `PullbackTrendStrategy(params=None)` | `pullback_trend_v1` | SHORT | RSI(2) <= 10 con el cierre sobre la media de 200 → LONG (y al revés SHORT); sale al recuperar la media de 5; stop a 2,5 ATR |
 | `opening_range.py` | `OpeningRangeStrategy(params=None)` | `opening_range_v1` | SHORT | Ruptura del rango de los primeros 30 min con volumen; solo velas intradía de EE. UU.; FLAT si vuelve a la mitad del rango o desde las 15:00 NY; stop en la mitad del rango |
 | `gap_drift.py` | `GapDriftStrategy(params=None)` | `gap_drift_v1` | SHORT | Salto de apertura >= 3 % con volumen x2 (resultados/noticias): sigue el salto 3 sesiones mientras el hueco no se cierre; stop en el cierre previo |
+
+## Baja volatilidad (25-12, decisión #58)
+
+**PROVISIONAL:** se quedó cerca de pasar el estudio de 2012-2022 (t 2,1; hacía falta 2,4). Compite con dinero simulado
+(perfil `tranquilas` de `config/paper_twin`) y solo votará en el paper de IBKR si pasa la validación.
+
+| Archivo | Clase | id | Horizonte | Idea |
+| --- | --- | --- | --- | --- |
+| `low_volatility.py` | `LowVolatilityStrategy(reader, universe, params=None)` | `low_volatility_v1` | LONG | El 10 % de acciones con menos volatilidad en 252 sesiones → LONG; se revisa con cada cierre de mes; solo velas de 1 día, nunca SHORT |

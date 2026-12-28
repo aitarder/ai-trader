@@ -170,6 +170,46 @@ def test_de_una_sola_operacion_se_habla_en_singular() -> None:
     assert "(1 descarte)" in report.markdown() and "(1 vez, 100 % de los descartes)" in report.markdown()
 
 
+def test_una_entrada_decidida_tras_el_cierre_cuenta_el_dia_en_que_se_ejecuta() -> None:
+    """Con velas de 1 día, el resumen de las 22:20 daba por abierto hoy lo que entraba mañana."""
+    trend = ["JPM cierra por encima de su media de 50 días: un corto iría contra su tendencia"]
+    lines = [
+        _decision("2026-12-17T22:00:00+00:00", "AAPL", "long", "approve", []),
+        _fill("2026-12-18T14:30:01+00:00", "AAPL", 6, 100.0),
+        _fill("2026-12-18T14:30:02+00:00", "AAPL", 4, 100.0),  # la misma orden, en dos trozos
+        _decision("2026-12-18T22:00:00+00:00", "XOM", "short", "approve", []),
+        _decision("2026-12-19T05:30:00+00:00", "UNH", "long", "approve", []),  # sábado: entró en la lista de noche
+        _decision("2026-12-19T05:30:00+00:00", "JPM", "short", "block", trend),
+        _fill("2026-12-21T14:30:01+00:00", "XOM", -10, 90.0),
+        _fill("2026-12-21T14:30:01+00:00", "UNH", 10, 300.0),
+    ]
+
+    def symbols(texts: list[str]) -> list[str]:
+        return [s for text in texts for s in ("AAPL", "XOM", "UNH") if s in text]
+
+    thursday, friday, monday = (build_report(lines, date(2026, 12, d)) for d in (17, 18, 21))
+    assert (symbols(thursday.entries), symbols(thursday.queued)) == ([], ["AAPL"])
+    assert (symbols(friday.entries), symbols(friday.queued)) == (["AAPL"], ["XOM"])
+    assert (symbols(monday.entries), symbols(monday.queued)) == (["XOM", "UNH"], [])
+    assert [(d.symbol, d.label) for d in monday.discards] == [("JPM", "Filtro de tendencia del valor")]
+    assert friday.discards == []
+    assert "0 entradas, 0 cierres (+0 $ netos); 1 entrada para la próxima apertura; " in thursday.headline()
+    phone = friday.phone_text()
+    assert phone.index("Abiertas hoy (1):") < phone.index("Para la próxima apertura (1):") < phone.index("XOM")
+    assert "Para la próxima apertura:" in friday.markdown() and "Para la próxima apertura:" not in monday.markdown()
+
+
+def test_una_entrada_en_cola_que_no_llega_a_ejecutarse_no_se_cuenta() -> None:
+    lines = [
+        _decision("2026-12-17T22:00:00+00:00", "AAPL", "long", "approve", []),  # el bróker la rechaza
+        _decision("2026-12-18T15:00:00+00:00", "AAPL", "long", "approve", []),
+        _fill("2026-12-18T15:00:01+00:00", "AAPL", 10, 100.0),
+        _decision("2026-12-18T13:00:00+00:00", "XOM", "long", "approve", []),  # antes de abrir, y tampoco entra
+    ]
+    report = build_report(lines, DAY)
+    assert len(report.entries) == 1 and report.queued == []
+
+
 def test_dia_objetivo_tras_el_cierre_y_fin_de_semana() -> None:
     assert target_day(datetime(2026, 12, 18, 21, 0, tzinfo=UTC)) == date(2026, 12, 17)  # 16:00 NY: aún no
     assert target_day(datetime(2026, 12, 18, 21, 30, tzinfo=UTC)) == DAY  # 16:30 NY

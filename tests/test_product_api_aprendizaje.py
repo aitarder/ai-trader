@@ -54,9 +54,10 @@ def make(tmp: Path, *, min_trades: int = 40) -> Direct:
     return Direct(tmp, min_trades)
 
 
-def write_journal(tmp: Path, n: int) -> None:
-    decisions, fills = world(n)
-    j = JsonlJournal(tmp / "j.jsonl")
+def write_journal(tmp: Path, n: int, *, start: datetime = T0, frame: str | None = None) -> None:
+    """Añade al diario ``n`` operaciones cerradas, con sus velas apuntadas (``frame``) o sin ellas."""
+    decisions, fills = world(n, start=start)
+    j = JsonlJournal(tmp / "j.jsonl", frame_of=lambda _i: frame)
     for d in decisions:
         j.record(d)
     for f in fills:
@@ -126,6 +127,19 @@ def test_el_reentreno_tambien_llega_por_operaciones_nuevas(tmp_path: Path) -> No
     assert a_mano["toca_ya"] and "engine.ml_train" in a_mano["texto"]
     solo_dias = aprendizaje.next_retrain(replace(cfg, retrain_every_trades=0), models, 500, now)
     assert not solo_dias["toca_ya"] and "o antes" not in solo_dias["texto"]
+
+
+def test_con_velas_de_1_dia_solo_cuentan_las_operaciones_hechas_con_ellas(tmp_path: Path) -> None:
+    """Tras cambiar de velas, la pantalla decía que ya había operaciones de sobra y el motor no reentrenaba."""
+    write_journal(tmp_path, 60)  # las de antes, con velas cortas
+    write_journal(tmp_path, 3, start=T0 + timedelta(days=200), frame="1d")
+    c = make(tmp_path)
+    counted = {}
+    for daily in (None, False, True):
+        c.src = replace(c.src, ml=replace(c.src.ml, daily=daily))
+        counted[daily] = c.get("/aprendizaje").json()["proximo_reentreno"]
+    assert [counted[d]["operaciones_cerradas"] for d in (None, False, True)] == [63, 60, 3]
+    assert "faltan 37 operaciones cerradas con velas de 1 día (mínimo 40)" in counted[True]["texto"]
 
 
 def test_cuando_falta_una_sola_se_dice_en_singular(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ on:
       estrategias:
         description: "Ids separados por espacios"
         required: true
-        default: "trend_v2 mean_reversion_v2 momentum_v2 tsmom_v1 seasonality_v1 breakout_v1 multi_timeframe_v1 key_levels_v1 pullback_trend_v1 gap_drift_v1"
+        default: "trend_v2 mean_reversion_v2 momentum_v2 tsmom_v1 seasonality_v1 breakout_v1 multi_timeframe_v1 key_levels_v1 pullback_trend_v1 gap_drift_v1 low_volatility_v1"
       rapido:
         description: "Prueba corta (no vale como validación)"
         type: boolean

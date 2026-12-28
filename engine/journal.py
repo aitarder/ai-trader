@@ -22,8 +22,8 @@ import os
 import threading
 import time
 from bisect import bisect_right, insort
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -223,6 +223,9 @@ class Note:
     at: datetime
     message: str
     instrument: Instrument | None = None
+    # Split de una posición: (cantidad nueva / anterior, cuándo se vio). Las ejecuciones del activo anteriores a la nota
+    # se leen ya en las acciones nuevas (``_restate``): sin eso, comprar 10 y vender 40 no cuadraría.
+    split: tuple[float, datetime] | None = None
 
 
 class EngineJournal(Protocol):
@@ -366,15 +369,33 @@ class JsonlJournal:
         )
 
     def record_note(self, note: Note, mode: str) -> None:
-        self._append(
-            {
-                "type": "note",
-                "mode": mode,
-                "at": _dt(note.at),
-                "message": note.message,
-                "instrument": instrument_to_dict(note.instrument) if note.instrument else None,
-            }
-        )
+        entry: dict[str, Any] = {
+            "type": "note",
+            "mode": mode,
+            "at": _dt(note.at),
+            "message": note.message,
+            "instrument": instrument_to_dict(note.instrument) if note.instrument else None,
+        }
+        if note.split is not None:
+            entry["split"] = {"ratio": note.split[0], "at": _dt(note.split[1])}
+        self._append(entry)
+
+
+def split_of(entry: Mapping[str, Any]) -> tuple[float, datetime] | None:
+    """El split de una nota del diario ya descodificada (ver ``Note.split``)."""
+    raw = entry.get("split")
+    return (float(raw["ratio"]), parse_dt(raw["at"])) if isinstance(raw, dict) else None
+
+
+def _restate(journal: MemoryJournal, note: Note) -> None:
+    """Pasa las ejecuciones de antes de un split a las acciones nuevas. Una nota repetida (el motor cayó justo tras
+    escribirla y la ha vuelto a escribir) no cuenta dos veces."""
+    if note.split is None or any(n.split == note.split and n.instrument == note.instrument for n in journal.notes):
+        return
+    ratio = note.split[0]
+    for i, fill in enumerate(journal.fills):
+        if fill.instrument == note.instrument:
+            journal.fills[i] = replace(fill, quantity=fill.quantity * ratio, price=fill.price / ratio)
 
 
 def _add_entry(out: MemoryJournal, entry: dict[str, Any]) -> None:
@@ -401,7 +422,14 @@ def _add_entry(out: MemoryJournal, entry: dict[str, Any]) -> None:
         )
     elif kind == "note":
         raw = entry.get("instrument")
-        out.notes.append(Note(parse_dt(entry["at"]), str(entry["message"]), instrument_from_dict(raw) if raw else None))
+        note = Note(
+            parse_dt(entry["at"]),
+            str(entry["message"]),
+            instrument_from_dict(raw) if raw else None,
+            split_of(entry),
+        )
+        _restate(out, note)
+        out.notes.append(note)
     else:
         raise ValueError(f"tipo de entrada desconocido en el diario: {kind!r}")
 
@@ -528,10 +556,12 @@ class JournalReader:
             offset += len(raw)
             tail = (tail + raw)[-self._TAIL :]
         known.offset, known.tail = offset, tail
+        for note in new.notes:
+            _restate(known.journal, note)
+            known.journal.notes.append(note)
         known.journal.decisions += new.decisions
         known.journal.fills += new.fills
         known.journal.equity += new.equity
-        known.journal.notes += new.notes
         for symbol, noted in new.frames.items():
             for item in noted:
                 insort(known.journal.frames.setdefault(symbol, []), item)

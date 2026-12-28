@@ -1,6 +1,6 @@
 """Rutas de S7e (``/salud``, ``/exportar``, ``/diario/decision``, ``/backtests/comparar``, ``/informe-semanal``,
-``/estrategias/semanal``, ``/validacion``). La lógica está en ``funcional.py``, ``panel_estrategias.py`` y
-``validacion.py`` (se prueba sin FastAPI); aquí, el cableado."""
+``/estrategias/semanal``, ``/marcador``, ``/validacion``). La lógica está en ``funcional.py``,
+``panel_estrategias.py``, ``marcador.py`` y ``validacion.py`` (se prueba sin FastAPI); aquí, el cableado."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from product_api.funcional import (
     trades_csv,
     weekly_report,
 )
+from product_api.marcador import ScoreConfig, scoreboard
 from product_api.panel_estrategias import PanelInputs, default_until, weekly_panel
 from product_api.stats import agent_stats
 from product_api.validacion import ValidationProblem
@@ -135,6 +136,10 @@ def add_routes(
     def panel_semanal(hasta: date | None = None) -> dict[str, Any]:
         inputs = panel_inputs() if panel_inputs else PanelInputs.from_config()
         return weekly_panel(settings.journal_path, hasta or default_until(), inputs)
+
+    @app.get("/marcador", dependencies=guard)
+    def marcador() -> dict[str, Any]:
+        return scoreboard(settings.journal_path, ScoreConfig.from_config())
 
     @app.post("/informe-semanal/explicar", dependencies=guard)
     def explicar(body: ExplainIn, request: Request) -> dict[str, Any]:

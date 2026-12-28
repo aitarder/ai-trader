@@ -3,7 +3,8 @@
 Dos piezas:
 - ``BarStore``: guarda velas por instrumento. Es **solo de añadir**: una vela ya guardada no se sobrescribe.
   Si el proveedor la "revisa" después, se cuenta como conflicto y se conserva la original, porque es la que
-  se conocía en su momento. El formato en disco lo decide un *backend* (memoria para tests, Parquet para uso real).
+  se conocía en su momento (única excepción: ``rescale``, tras un split en vivo). El formato en disco lo decide un
+  *backend* (memoria para tests, Parquet para uso real).
 - ``PointInTimeReader``: la ÚNICA forma prevista de leer velas para investigar o simular. Exige un ``as_of``
   (el "ahora" de la simulación), da error si se pide un rango que termina después de ``as_of`` y nunca
   devuelve velas con ``available_at > as_of``. Con ``adjusted=True`` aplica splits y dividendos conocidos en
@@ -14,12 +15,13 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import re
 import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -286,6 +288,33 @@ class BarStore:
                 self._backend.save(instrument, sorted(existing.values(), key=lambda b: b.timestamp))
                 self._generation += 1
         return WriteResult(added=added, unchanged=unchanged, conflicts=conflicts)
+
+    def rescale(self, instrument: Instrument, ratio: float, *, before: datetime | None = None) -> int:
+        """Pasa las velas guardadas anteriores a ``before`` (``None`` = todas) a las acciones de después de un split:
+        precios ÷ ``ratio`` y volumen × ``ratio``. Devuelve cuántas.
+
+        Es la ÚNICA excepción a "solo añadir", y solo para velas en vivo cuya fuente ya ha reescalado su pasado
+        (``engine/live_splits.py``). No añade información del futuro: los rendimientos no cambian."""
+        if not (math.isfinite(ratio) and ratio > 0):
+            raise ValueError(f"ratio de split inválido: {ratio}")
+        bars = self._backend.load(instrument)
+        old = [b for b in bars if before is None or b.timestamp < before]
+        if not old:
+            return 0
+        scaled = [
+            replace(
+                b,
+                open=b.open / ratio,
+                high=b.high / ratio,
+                low=b.low / ratio,
+                close=b.close / ratio,
+                volume=b.volume * ratio,
+            )
+            for b in old
+        ]
+        self._backend.save(instrument, [*scaled, *bars[len(old) :]])
+        self._generation += 1
+        return len(scaled)
 
     def instruments(self) -> list[Instrument]:
         return self._backend.instruments()

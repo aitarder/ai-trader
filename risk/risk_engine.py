@@ -297,6 +297,13 @@ class RiskEngine:
                 room = max(0.0, min(asset_room, gross_room, cash_room * price))
                 reason = self._below_minimum(proposal, quantity, capital, risk_unit, "aprobada", price, room)
             return self._block(proposal, [*limited_by, reason], checks)
+        minimum = self.limits.min_trade(capital)
+        if approved * price < minimum - EPS:  # solo entradas: los cierres no pasan por aquí
+            reason = (
+                f"entrada demasiado pequeña: {approved * price:,.2f} de valor y el mínimo es {minimum:,.2f} "
+                f"(por debajo, la comisión mínima pesa demasiado)"
+            )
+            return self._block(proposal, [*limited_by, reason], checks)
 
         signed = approved if proposal.direction is Direction.LONG else -approved  # positiva = compra
         costs = self.costs.estimate(proposal.instrument, signed, price)

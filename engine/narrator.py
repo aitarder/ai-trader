@@ -13,7 +13,7 @@ incremental: guarda hasta qué línea del diario ha leído (``avisos_estado.json
 :func:`daily_summary` hace el resumen del día (entradas, salidas, descartes y por qué, resultado y posiciones).
 
 Uso: ``python -m engine.narrator [--diario engine_state/journal.jsonl] [--resumen AAAA-MM-DD]``.
-``engine.paper_twin`` lo llama solo tras cada paso.
+``engine.paper_twin.TwinSession.run_once`` lo llama solo tras cada paso.
 """
 
 from __future__ import annotations

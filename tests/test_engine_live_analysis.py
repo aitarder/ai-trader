@@ -14,7 +14,7 @@ from core.contracts import AssetClass, Bar, Direction, Instrument, TradeProposal
 from data.config import load_data_config
 from data.store import BarStore, MemoryBackend
 from engine.journal import MemoryJournal
-from engine.live import LiveAsset, LiveConfig, LiveSession, build_session
+from engine.live import LiveAsset, LiveConfig, LiveSession, _build_analysis, build_session
 from engine.live_analysis import (
     ImportantNews,
     LiveAnalysis,
@@ -209,6 +209,21 @@ def make_session(
     if feed is not None:
         session.analysis = LiveAnalysis(LiveAnalysisConfig(enabled=True, cooldown_minutes=30), feed)
     return session, client, bars
+
+
+def test_los_valores_con_velas_de_1_dia_no_tienen_decisiones_extra(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+
+    def build(*assets: LiveAsset) -> tuple[LiveAnalysis | None, MemoryJournal]:
+        journal = MemoryJournal()
+        config = LiveConfig(assets=assets, analysis=LiveAnalysisConfig(enabled=True, source="ibkr"))
+        return _build_analysis(FakeQuoteClient(), config, settings, journal, T0), journal
+
+    analysis, _ = build(LiveAsset(SPY, "yahoo:1h"), LiveAsset(QQQ, "yahoo:1d"))
+    assert analysis is not None and isinstance(analysis.feed, IbkrQuoteFeed)
+    assert list(analysis.feed.instruments) == [SPY]
+    analysis, journal = build(LiveAsset(QQQ, "yahoo:1d"))
+    assert analysis is None and "tras el cierre" in journal.notes[-1].message
 
 
 def test_sin_analisis_no_hace_nada(tmp_path: Path) -> None:

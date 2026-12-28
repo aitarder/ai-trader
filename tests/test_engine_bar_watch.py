@@ -39,7 +39,7 @@ SYMBOLS = ("AAPL", "MSFT", "AMZN", "JPM", "XOM")
         (HOUR, OPEN - 17 * HOUR, 60, None),
         (HOUR, OPEN + HOUR, 135, False),
         (HOUR, OPEN + HOUR, 141, True),
-        (timedelta(days=1), None, 300, None),  # diarias: de eso se ocupa max_bar_age_hours
+        (timedelta(days=1), None, 300, None),  # diaria sin saber cuál le toca
         (None, None, 300, None),
         (QUARTER, OPEN, 390, None),  # cerrada
         (QUARTER, OPEN, -60, None),
@@ -90,12 +90,12 @@ def test_un_valor_suspendido_no_es_un_fallo_de_la_fuente() -> None:
 
 
 class FakeYahoo:
-    """Velas de 15 minutos. ``down``: símbolos que Yahoo deja de dar (tabla vacía, sin error)."""
+    """Velas de 15 minutos o de 1 día. ``down``: símbolos que Yahoo deja de dar (tabla vacía, sin error)."""
 
     name = "yahoo"
-    session_timeframe = "15m"
 
-    def __init__(self) -> None:
+    def __init__(self, *, daily: bool = False) -> None:
+        self.session_timeframe = None if daily else "15m"
         self.down: set[str] = set()
 
     def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
@@ -106,21 +106,23 @@ class FakeYahoo:
             day = (end - timedelta(days=back)).date()
             if not UsMarketCalendar().is_trading_day(day):
                 continue
-            for _, close in SESSIONS.close_for(instrument).hour_bars(day, QUARTER):
+            hours = SESSIONS.close_for(instrument)
+            daily = self.session_timeframe is None
+            for close in [hours.close_utc(day)] if daily else [c for _, c in hours.hour_bars(day, QUARTER)]:
                 if start <= close <= end:
                     out.append(RawBar(close, 100.0, 100.5, 99.5, 100.0, 1e6))
         return out
 
 
-def live_session(tmp_path: Path, source: FakeYahoo) -> tuple[LiveSession, MemoryJournal]:
-    def factory(spec: str, config: DataConfig) -> FakeYahoo:
+def live_session(tmp_path: Path, source: FakeYahoo, spec: str = "yahoo:15m") -> tuple[LiveSession, MemoryJournal]:
+    def factory(_: str, config: DataConfig) -> FakeYahoo:
         return source
 
     journal = MemoryJournal()
     session = build_session(
         client=FakeIbkrClient(),
         config=LiveConfig(
-            assets=tuple(LiveAsset(Instrument(s, AssetClass.STOCK), "yahoo:15m") for s in SYMBOLS),
+            assets=tuple(LiveAsset(Instrument(s, AssetClass.STOCK), spec) for s in SYMBOLS),
             history_start=OPEN - timedelta(days=10),
             lock_path=tmp_path / "l.lock",
         ),
@@ -162,3 +164,29 @@ def test_un_dia_normal_no_avisa(tmp_path: Path) -> None:
     for k in range(78):
         session.run_once(OPEN + timedelta(minutes=5 * k, seconds=20))
     assert [n.message for n in journal.notes if n.message.startswith("datos")] == []
+
+
+def test_vela_diaria_que_no_llega_se_avisa_en_la_sesion_siguiente(tmp_path: Path) -> None:
+    source = FakeYahoo(daily=True)
+    session, journal = live_session(tmp_path, source, "yahoo:1d")
+    session.run_once(OPEN)
+    source.down = set(SYMBOLS)  # tras el cierre del lunes, Yahoo no da la vela
+    closed, tuesday = OPEN + timedelta(hours=6.5), OPEN + timedelta(days=1)
+    for now in (*(closed + timedelta(minutes=m) for m in (60, 65, 70)), *(tuesday + QUARTER * k for k in range(8))):
+        session.run_once(now + timedelta(seconds=20))
+    source.down = set()
+    session.run_once(tuesday + 2 * HOUR)
+    notes = [(n.at, n.message) for n in journal.notes if n.message.startswith("datos")]
+    assert ["de 5 de 5 activos" in notes[0][1], "vuelven a llegar" in notes[-1][1], len(notes)] == [True, True, 2]
+    assert tuesday + PATIENCE <= notes[0][0] < tuesday + PATIENCE + QUARTER, "antes, a los 4 días y sin llegar al móvil"
+
+
+def test_tras_un_puente_la_vela_diaria_no_es_vieja(tmp_path: Path) -> None:
+    source = FakeYahoo(daily=True)
+    session, journal = live_session(tmp_path, source, "yahoo:1d")
+    monday = datetime(2027, 1, 4, 21, 30, tzinfo=UTC)  # la última es del jueves 31: el viernes fue festivo
+    session.run_once(monday)
+    assert [n.message for n in journal.notes if "datos" in n.message] == [], "más de 96 h, pero es la que toca"
+    source.down = set(SYMBOLS)
+    session.run_once(monday + timedelta(hours=1))
+    assert [n.message for n in journal.notes if n.message.startswith("datos viejos")], "la del lunes ya debería estar"

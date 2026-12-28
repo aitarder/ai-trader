@@ -30,6 +30,7 @@ const PATHS = {
     "M5.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM1.5 13c0-2.2 1.8-4 4-4s4 1.8 4 4M11 7a1.7 1.7 0 1 0 0-3.4M11.5 9.2c1.8.3 3 1.8 3 3.8",
   nota: "M3 2.5h10v8l-3 3H3zM10 13.5v-3h3M5.5 6h5M5.5 8.5h3",
   noticias: "M2.5 3.5h9v9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1zM11.5 6h2v6.5a1 1 0 0 1-2 0M4.5 6h5M4.5 8.5h5M4.5 11h3",
+  competicion: "M5 2.5h6v4a3 3 0 0 1-6 0zM5 3.5H2.8c0 2 .8 3.2 2.4 3.4M11 3.5h2.2c0 2-.8 3.2-2.4 3.4M8 9.5v2.5M5.5 13.5h5M6.5 12h3",
 } as const;
 
 export type IconName = keyof typeof PATHS;

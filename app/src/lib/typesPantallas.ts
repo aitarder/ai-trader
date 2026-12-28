@@ -70,3 +70,30 @@ export interface ColumnaPaperReal {
     decisiones: Record<string, number>;
   } | null;
 }
+
+export type ComparadoCon = "pronto" | "igual" | "mejor" | "peor";
+
+export interface MedidaMarcador {
+  demo: number | null;
+  esperado: number | null;
+  resultado: ComparadoCon;
+}
+
+/** GET /marcador (product_api/marcador.py): operaciones de la demo y si va como la historia. */
+export interface Marcador {
+  operaciones: number;
+  objetivo: number;
+  minimo_para_comparar: number;
+  anteriores: number;
+  velas: string[];
+  neto: number | null;
+  costes: number | null;
+  medidas: Record<"r_medio" | "acierto" | "neto_pct", MedidaMarcador>;
+  resultado: ComparadoCon;
+  historia_gana: boolean | null;
+  veredicto: "pronto" | "bien" | "mal" | "sin_ventaja" | "listo";
+  titulo: string;
+  texto: string;
+  dias_restantes: number | null;
+  origen: string;
+}

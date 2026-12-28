@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from core.contracts import AssetClass, Direction, Fill, Instrument
+from engine import live_pro
 from engine.journal import MemoryJournal
 from engine.live import LiveConfig, LiveSession
 from engine.live_analysis import LiveAnalysis, LiveAnalysisConfig
@@ -18,6 +19,7 @@ from engine.live_pro import BriefingRunner, LiveProConfig, StoreNewsSource, buil
 from engine.runner import EngineConfig
 from engine.state import EngineState, load_state
 from engine.trade_ledger import TradeLedger
+from engine_ai.client import EngineSpendMeter
 from events.live.calendar import EntryCheck, EventCalendar, ScheduledEvent, macro_events
 from events.live.settings import MacroEventSpec, load_live_settings
 from events.news.classifier import ClassificationUnavailableError
@@ -558,7 +560,7 @@ def test_con_clave_de_claude_pero_sin_su_paquete_el_motor_arranca(
 ) -> None:
     """Claude solo explica: que falte el paquete ``anthropic`` no puede impedir que el motor opere."""
 
-    def missing() -> None:
+    def missing(**_: object) -> None:
         raise ClassificationUnavailableError("falta el paquete 'anthropic'")
 
     monkeypatch.setattr("engine.live_pro.make_anthropic_llm", missing)
@@ -576,6 +578,18 @@ def test_con_clave_de_claude_pero_sin_su_paquete_el_motor_arranca(
     assert "falta el paquete 'anthropic'" in capsys.readouterr().err
     parts.news.important_news(as_of=NOW)
     assert parts.news.errors == [], "las noticias se clasifican con reglas"
+
+
+def test_el_motor_pide_a_claude_con_el_limite_mensual(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr("engine.live_pro.make_anthropic_llm", lambda meter: seen.append(meter))
+    live_pro._claude()
+    assert isinstance(seen[0], EngineSpendMeter)
+    monkeypatch.setattr("engine_ai.client.load_config", lambda _: {"monthly_budget_usd": "mucho"})
+    assert live_pro._claude() is None and len(seen) == 1  # sin saber el límite no se gasta, y el motor sigue
+    assert capsys.readouterr().err
 
 
 def test_build_pro_monta_lo_pedido_con_objetos_falsos(tmp_path: Path) -> None:

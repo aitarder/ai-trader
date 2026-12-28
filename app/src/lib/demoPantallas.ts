@@ -1,5 +1,5 @@
 // Datos ficticios de las pantallas de S30 para el modo demostración.
-import type { ColumnaPaperReal, Escaner, Mercado, Riesgo } from "./typesPantallas";
+import type { ColumnaPaperReal, Escaner, Marcador, Mercado, Riesgo } from "./typesPantallas";
 
 const SYMBOLS: [string, number][] = [["SPY", 598.2], ["QQQ", 521.4], ["NVDA", 142.8], ["GLD", 248.1], ["TLT", 88.3], ["BTC/USD", 98_250]];
 const STRATS = ["trend_v1", "mean_reversion_v1", "breakout_v1", "momentum_v1"];
@@ -30,6 +30,30 @@ export function demoPantallasRequest(path: string, now: number): unknown {
           })),
         };
       }),
+    };
+    return data;
+  }
+  if (path === "/marcador") {
+    const data: Marcador = {
+      operaciones: 34,
+      objetivo: 60,
+      minimo_para_comparar: 20,
+      anteriores: 12,
+      velas: ["1d"],
+      neto: 212.4,
+      costes: 61.2,
+      medidas: {
+        r_medio: { demo: 0.14, esperado: 0.11, resultado: "igual" },
+        acierto: { demo: 0.47, esperado: 0.44, resultado: "igual" },
+        neto_pct: { demo: 0.0062, esperado: 0.0048, resultado: "igual" },
+      },
+      resultado: "igual",
+      historia_gana: true,
+      veredicto: "bien",
+      titulo: "De momento va igual que la historia",
+      texto: "Faltan 26 operaciones para poder decidir.",
+      dias_restantes: 118,
+      origen: "datos ficticios de la demostración",
     };
     return data;
   }

@@ -87,6 +87,13 @@ class TradeLedger:
                 )
         return done
 
+    def on_split(self, instrument: Instrument, ratio: float) -> None:
+        """Split de una operación abierta: las ejecuciones siguientes llegan en las acciones nuevas."""
+        trade = self._open.get(instrument)
+        if trade is not None:
+            trade.quantity *= ratio
+            trade.avg_price /= ratio
+
     # ------------------------------------------------------------------------------------------ persistencia
 
     def to_dict(self) -> dict[str, Any]:

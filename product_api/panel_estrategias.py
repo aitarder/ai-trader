@@ -11,8 +11,9 @@
   no se dice nada; ``t >= 2`` gana, ``t <= -2`` pierde y, entre medias, no hay ventaja clara.
 - **Validación**: último resultado de ``tools.validar_todo`` por marco (``validation_results.json``), aprobación y
   veto (``strategies_approved.json``) y banquillo (``strategy_bench.json``).
-- **Por marco** (15 min, 30 min, 1 h): resultado y comisiones en puntos básicos del dinero movido, con el marco que
-  apuntó el motor en el diario (``velas``) o, en operaciones anteriores, el que la config actual da a cada símbolo.
+- **Por marco** (15 min, 30 min, 1 h, 1 día): resultado y comisiones en puntos básicos del dinero movido, con el marco
+  que apuntó el motor en el diario (``velas``) o, en operaciones anteriores, el que tenía cada símbolo
+  (``product_api.velas``).
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from engine.strategy_roster import (
 from portfolio.voting import signal_vote
 from product_api.diario import read_journal
 from product_api.stats import EntryDecisions, _num
+from product_api.velas import configured_frame
 from validation.metrics import Trade, build_trade_book
 
 MIN_TRADES = 20  # con menos operaciones, el resultado de una estrategia es casi todo suerte
@@ -81,7 +83,7 @@ class _Tally:
 
 @dataclass(frozen=True, slots=True)
 class PanelInputs:
-    """De dónde salen el estado de cada estrategia y el marco de cada símbolo (los tests ponen los suyos)."""
+    """De dónde salen el estado de cada estrategia y el marco de las operaciones sin apunte."""
 
     approvals_path: Path
     veto_hours: float
@@ -93,19 +95,7 @@ class PanelInputs:
         from portfolio.strategy_bench import BenchConfig
 
         approvals, hours = roster_settings()
-        return cls(approvals, hours, BenchConfig.from_config().state_path, frame_from_config())
-
-
-def frame_from_config() -> FrameOf:
-    """Marco (``15m``, ``30m``, ``1h``) de cada símbolo según ``config/live``; sin config legible, ninguno."""
-    from engine.live import LiveConfig
-    from engine.timeframes import source_frame
-
-    try:
-        live = LiveConfig.from_config()
-    except (OSError, ValueError, KeyError):
-        return lambda _instrument: None
-    return lambda instrument: source_frame(live.source_of(instrument))
+        return cls(approvals, hours, BenchConfig.from_config().state_path, configured_frame(before_daily=True))
 
 
 def _shares(trade: Trade, entries: EntryDecisions) -> tuple[dict[str, float], float | None]:
@@ -257,7 +247,7 @@ def _opt(x: float | None) -> float | None:
 
 
 def _frame_key(frame: str) -> tuple[int, str]:
-    order = ("15m", "30m", "1h")
+    order = ("15m", "30m", "1h", "1d")
     return (order.index(frame) if frame in order else len(order), frame)
 
 
@@ -296,4 +286,4 @@ def default_until(now: datetime | None = None) -> date:
     return (now or datetime.now(UTC)).date()
 
 
-__all__ = ["PanelInputs", "weekly_panel", "frame_from_config", "default_until", "MIN_TRADES"]
+__all__ = ["PanelInputs", "weekly_panel", "default_until", "MIN_TRADES"]

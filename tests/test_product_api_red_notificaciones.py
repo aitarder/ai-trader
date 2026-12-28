@@ -526,3 +526,77 @@ def test_latido_va_a_ntfy_programado(monkeypatch: pytest.MonkeyPatch) -> None:
     assert seen[0].get_header("Delay") == str(int((now + timedelta(minutes=90)).timestamp()))
     nt.send_ntfy(CFG_ON, nt.Message("k", "t", "b"))
     assert seen[1].full_url == f"https://ntfy.sh/{CFG_ON.topic}" and seen[1].get_header("Delay") is None
+
+
+def test_los_fallos_de_yahoo_salen_juntos_como_mucho_cada_hora(tmp_path: Path) -> None:
+    """Yahoo falla a ratos: en cada paso caen valores distintos, el texto cambia y salía un aviso por paso."""
+    start = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)
+    now = [start]
+    data: list[dict[str, Any]] = []
+    sent: list[nt.Message] = []
+    down = [False]
+
+    def send(_c: nt.NtfyConfig, m: nt.Message) -> None:
+        if down[0]:
+            raise OSError("sin red")
+        sent.append(m)
+
+    def note(text: str) -> None:
+        data.append({"tipo": "note", "at": now[0].isoformat(), "simbolo": None, "mensaje": text})
+
+    def make() -> nt.Notifier:
+        return nt.Notifier(CFG_ON, lambda: data, tmp_path / "n.json", send, clock=lambda: now[0])
+
+    n = make()
+    n.prime()
+    for step in range(12):  # una hora, un paso cada 5 minutos
+        now[0] = start + timedelta(minutes=5 * step)
+        note(f"datos: no se pudo actualizar S{step}: ConnectionError: Yahoo no contesta")
+        if step == 3:
+            note("resultados: no se pudo saber qué día los presentan las empresas (Yahoo no da las fechas)")
+        if step == 5:
+            n = make()  # reiniciar el servidor no pierde los apartados
+        n.run_once()
+    assert [(m.title, m.priority) for m in sent] == [("Fallo al bajar datos", "high")] and "S0" in sent[0].body
+
+    # Lo importante no espera ni se mezcla: operaciones, stops y «el bot ha dejado de decidir».
+    urgent = (
+        "no se pudo poner el stop de AAPL en IBKR",
+        "datos: no se pudo bajar ninguna vela nueva de 9 de 9 activos",
+    )
+    for text in urgent:
+        note(text)
+    data.append(_fill(now[0].isoformat(), "FFF"))
+    assert n.run_once() == 3
+    assert {m.body for m in sent[1:]} >= set(urgent) and "Operación: Compra FFF" in {m.title for m in sent[1:]}
+    sent.clear()
+
+    now[0], down[0] = start + timedelta(minutes=60), True
+    assert n.run_once() == 0  # ntfy no responde: no se pierden
+    down[0] = False
+    assert n.run_once() == 1 and sent[0].title == "Fallo al bajar datos: 12 avisos juntos"
+    velas, fechas = sent[0].body.splitlines()
+    assert velas.startswith("• Velas: 11 fallos. Último: datos: no se pudo actualizar S11")
+    assert fechas.startswith("• Fechas de resultados: resultados: no se pudo saber")
+    now[0] += timedelta(hours=3)
+    assert n.run_once() == 0  # sin fallos nuevos no hay más avisos
+
+
+def test_los_fallos_de_yahoo_en_horas_de_silencio_ocupan_una_linea(tmp_path: Path) -> None:
+    quiet = nt.NtfyConfig.from_env({"NTFY_TEMA": "tema-largo-y-secreto", "NTFY_SILENCIO": "08:00-14:30"})
+    now = [datetime(2026, 12, 28, 10, 0, tzinfo=UTC)]
+    data: list[dict[str, Any]] = []
+    sent: list[nt.Message] = []
+    n = nt.Notifier(quiet, lambda: data, tmp_path / "n.json", lambda _c, m: sent.append(m), clock=lambda: now[0])
+    n.prime()
+    for step in range(20):
+        at = now[0].isoformat()
+        text = f"datos: no se pudo actualizar S{step}: ConnectionError"
+        data.append({"tipo": "note", "at": at, "simbolo": None, "mensaje": text})
+        n.run_once()
+        now[0] += timedelta(minutes=5)
+    data.append(_fill(now[0].isoformat(), "FFF"))
+    assert n.run_once() == 0 and sent == []
+    now[0] = datetime(2026, 12, 28, 14, 31, tzinfo=UTC)
+    assert n.run_once() == 1
+    assert sent[0].body.splitlines() == ["• Fallo al bajar datos: 20 avisos juntos", "• Operación: Compra FFF"]

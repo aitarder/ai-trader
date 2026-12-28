@@ -1,4 +1,4 @@
-"""Decisión #47: velas de 15 min, 30 min y 1 h a la vez (reparto del escáner y carpetas por marco)."""
+"""Decisión #47: velas de 15 min, 30 min, 1 h y 1 día a la vez (reparto del escáner y carpetas por marco)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 from core.contracts import AssetClass, Bar, Instrument
+from data.config import load_data_config
+from data.ingest import build_source
+from data.sources import YahooSource
 from data.store import BarStore, MemoryBackend, PointInTimeReader
 from engine.live import LiveAsset, check_store_timeframes, route_assets
 from engine.realtime import RealtimeConfig, plan_lines
@@ -58,8 +61,38 @@ def test_scanner_source_for() -> None:
     assert scanner_source_for(aapl, "ccxt:kraken:1h", FRAMES) == "ccxt:kraken:1h"
 
 
+def test_velas_de_1_dia_en_el_escaner() -> None:
+    aapl = stock("AAPL")
+    assert parse_timeframes(["1d"]) == ("1d",)
+    assert scanner_source_for(aapl, "yahoo:1h", ("1d",)) == "yahoo:1d"
+    assert scanner_source_for(aapl, "ibkr:1h", ("1d",)) == "yahoo:1d", "la fuente de IBKR no da velas diarias"
+    four = (*FRAMES, "1d")
+    symbols = [f"S{i}" for i in range(400)]
+    counts = {f: sum(scanner_source_for(stock(s), "yahoo:1h", four) == f"yahoo:{f}" for s in symbols) for f in four}
+    assert all(60 <= n <= 140 for n in counts.values()), counts
+    source = build_source("yahoo:1d", load_data_config())
+    assert isinstance(source, YahooSource) and source.session_timeframe is None  # la misma descarga diaria de siempre
+
+
+def test_las_diarias_del_escaner_no_se_mezclan_con_la_raiz(tmp_path: Path) -> None:
+    aapl = stock("AAPL")
+    routes = TimeframeRoutedBackend(tmp_path)
+    store = BarStore(routes)
+    store.write(bars(aapl, timedelta(hours=1), n=5))  # hasta ayer iba en 1 h
+    daily = [LiveAsset(aapl, "yahoo:1d")]
+    route_assets(routes, daily, store, tmp_path)
+    assert routes.frame_of(aapl) == "1d" and store.instruments() == []
+    store.write(bars(aapl, timedelta(days=1), n=4))
+    check_store_timeframes(daily, store, tmp_path)
+    assert (tmp_path / "marco_1d").is_dir()
+    assert AnyFrameBackend(tmp_path).load(aapl)[-1].timestamp == T0 + timedelta(days=3)  # la app ve las que opera
+    routes.set_assets([LiveAsset(aapl, "yahoo")])  # un activo fijo diario sigue en la raíz, con su historia
+    assert routes.frame_of(aapl) == ""
+
+
 def test_source_frame() -> None:
     assert source_frame("yahoo:15m") == "15m"
+    assert source_frame("yahoo:1d") == "1d"
     assert source_frame("ibkr") == "1h"
     assert source_frame("yahoo") is None
     assert source_frame("ccxt:kraken:15m") is None

@@ -14,6 +14,7 @@ from engine.journal import EquityPoint, JsonlJournal, MemoryJournal, Note, read_
 from engine.paper_twin import PaperTwinError, TwinProfile, build_twin, profiles_from_dict
 from engine.weekly_report import compare, main, period_stats, weekly_report
 from execution.order_style import ExecutionRecord
+from risk.limits import load_risk_limits
 from tests.helpers_engine import make_bars, random_walk, step_times, stock
 
 AAA = stock("AAA")
@@ -50,6 +51,38 @@ def test_twin_runs_with_the_simulator_in_its_own_folder(tmp_path: Path) -> None:
         assert (tmp_path / t.profile.name / "engine_state.json").exists()
         assert type(t.engine.broker).__name__ == "SimBroker"
     assert twins[0].folder != twins[1].folder
+
+
+def test_small_cash_account_profile() -> None:
+    """Un perfil de 200 € opera como la cuenta que tendría en IBKR: sin cortos, sin margen y con su tarifa."""
+    [small, normal] = profiles_from_dict(
+        {
+            "profiles": [
+                {
+                    "name": "chico",
+                    "capital": 230,
+                    "cash_account": True,
+                    "commission_per_share": 0.0035,
+                    "commission_min": 0.35,
+                },
+                {"name": "normal"},
+            ]
+        }
+    )
+    base = load_risk_limits()
+    limits = small.limits(base)
+    assert not limits.allow_short and limits.max_gross_exposure == 1.0
+    assert limits.risk_per_trade == base.risk_per_trade and limits.exposure_cap("etf") == base.exposure_cap("etf")
+    assert normal.limits(base) == base
+    fixed, tiered = normal.costs(), small.costs()
+    assert fixed.estimate(AAA, 2, 100.0) - tiered.estimate(AAA, 2, 100.0) == pytest.approx(0.65)  # 1 $ → 0,35 $
+    assert fixed.estimate(AAA, 1, 20.0) == pytest.approx(tiered.estimate(AAA, 1, 20.0))  # las dos: 1 % del valor
+
+
+@pytest.mark.parametrize("bad", [{"commission_min": -1}, {"commission_per_share": "0.0035"}, {"cash_account": "si"}])
+def test_small_account_profile_rejects_bad_values(bad: dict[str, object]) -> None:
+    with pytest.raises(PaperTwinError):
+        profiles_from_dict({"profiles": [{"name": "chico", **bad}]})
 
 
 def _decision(at: datetime, stop: float = 0.05) -> DecisionRecord:

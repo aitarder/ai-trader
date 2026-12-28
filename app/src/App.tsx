@@ -32,6 +32,7 @@ import { Mercado } from "./views/Mercado";
 import { Noticias } from "./views/Noticias";
 import { MonteCarlo } from "./views/MonteCarlo";
 import { Panel } from "./views/Panel";
+import { Competicion } from "./views/Competicion";
 import { PaperReal } from "./views/PaperReal";
 import { Posiciones } from "./views/Posiciones";
 import { PorQue } from "./views/PorQue";
@@ -48,6 +49,7 @@ type Section =
   | "escaner"
   | "riesgo"
   | "paperreal"
+  | "competicion"
   | "estadisticas"
   | "diario"
   | "porque"
@@ -78,6 +80,7 @@ const SECTIONS: { id: Section; group: Group; label: string; icon: IconName; titl
   { id: "montecarlo", group: "Análisis", label: "Monte Carlo", icon: "montecarlo", title: "Monte Carlo", subtitle: "Qué puede pasar: miles de futuros simulados con las operaciones y precios reales" },
   { id: "estrategias", group: "Análisis", label: "Estrategias", icon: "estrategias", title: "Estrategias", subtitle: "Quién vota y cuánto pesa su voto" },
   { id: "aprendizaje", group: "Análisis", label: "Aprendizaje", icon: "aprendizaje", title: "Aprendizaje", subtitle: "Cómo aprende el bot: versiones del modelo, pesos, pruebas y propuestas" },
+  { id: "competicion", group: "Análisis", label: "Competición", icon: "competicion", title: "Competición de bots", subtitle: "Varias versiones del bot con dinero ficticio y los mismos precios: quién va ganando" },
   { id: "backtests", group: "Análisis", label: "Backtests", icon: "backtests", title: "Backtests", subtitle: "Probar el sistema con datos del pasado" },
   { id: "agente", group: "Agente", label: "Preguntar al agente", icon: "chat", title: "Preguntar al agente", subtitle: "Pregúntale lo que quieras sobre la cuenta, las operaciones o el diario" },
   { id: "ajustes", group: "Sistema", label: "Ajustes", icon: "ajustes", title: "Ajustes", subtitle: "Conexión, capital, modo y preferencias" },
@@ -296,6 +299,7 @@ export function App() {
             {section === "posiciones" && <Posiciones status={status} />}
             {section === "riesgo" && <Riesgo />}
             {section === "paperreal" && <PaperReal />}
+            {section === "competicion" && <Competicion />}
             {section === "mercado" && <Mercado />}
             {section === "noticias" && <Noticias />}
             {section === "escaner" && <Escaner />}

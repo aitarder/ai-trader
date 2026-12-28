@@ -79,6 +79,9 @@ bars = ajustado.latest(instrument, as_of=ahora, count=200)  # listo para BaseStr
   acciones de antes del ex-date (Yahoo los da ya ajustados por splits posteriores: hay que deshacerlo). Fuente real
   pendiente de I2. Sin retenciones fiscales, spin-offs ni cambios de símbolo. Cripto, forex, futuros e índices no
   tienen acciones corporativas.
+- **Splits en vivo:** Yahoo reescala todo su pasado cuando un valor hace un split. El motor lo nota al comparar con lo
+  guardado y reescala esas velas (`BarStore.rescale`, única excepción a "solo añadir"; `engine/live_splits.py`). No hace
+  falta apuntarlos en el CSV. Los datos bajados con `data.ingest` para backtests no pasan por ahí.
 - **`available_at` estimado:** para datos históricos no sabemos cuándo los publicó el proveedor; usamos cierre +
   retraso conservador (`config/data.example.yaml`). Los días de cierre anticipado se fechan a la hora normal (lado seguro).
 - **Revisiones del proveedor:** se conserva la primera versión y se cuentan los conflictos.

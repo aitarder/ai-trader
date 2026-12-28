@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import math
 from bisect import bisect_left
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,7 +50,7 @@ from typing import Any
 
 from core.bars import usual_spacing
 from core.config import load_config
-from core.contracts import Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
+from core.contracts import AssetClass, Bar, DecisionRecord, Direction, Fill, Instrument, RiskDecision
 from core.files import write_text
 from core.interfaces import BarReader
 from portfolio.params import PortfolioParams
@@ -58,6 +58,9 @@ from portfolio.voting import signal_vote
 
 _SIGN = {Direction.LONG: 1.0, Direction.SHORT: -1.0}
 _MAX_MULTIPLIER = 10.0  # tope de PortfolioParams para los multiplicadores de estrategia
+_DAY = timedelta(days=1)
+_SESSION = timedelta(hours=6, minutes=30)  # de la apertura al cierre de Nueva York
+_SESSION_CLASSES = (AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +88,9 @@ class MLConfig:
     shadow_cost_fraction: float = 0.002  # costes de ida y vuelta (fracción del precio) restados a la sombra
     shadow_lookback_bars: int = 3000  # velas leídas por activo para etiquetar sombras
     auto_retrain: bool = False  # el motor en vivo intenta reentrenar una vez al día con los mercados cerrados
+    # Aprende solo de operaciones con velas de 1 día (True), solo de las de velas más cortas (False) o de todas (None).
+    # No va en ``config/ml``: lo pone ``engine.ml_train.ml_config`` según las velas del bot.
+    daily: bool | None = None
 
     def __post_init__(self) -> None:
         if self.min_trades < 10:
@@ -149,11 +155,16 @@ def _entry_decision(decisions: Sequence[DecisionRecord], before: datetime) -> De
     return best
 
 
-def trades_from_journal(decisions: Sequence[DecisionRecord], fills: Sequence[Fill]) -> list[TradeSample]:
+def trades_from_journal(
+    decisions: Sequence[DecisionRecord],
+    fills: Sequence[Fill],
+    counts: Callable[[DecisionRecord], bool] | None = None,
+) -> list[TradeSample]:
     """Operaciones cerradas del diario (de posición 0 a 0), con la decisión de entrada que las abrió.
 
     Una operación sin decisión de entrada reconocible (p. ej. posición adoptada de IBKR) se descarta: no hay votos
-    de los que aprender. Una operación aún abierta no cuenta (no tiene resultado).
+    de los que aprender. Una operación aún abierta no cuenta (no tiene resultado). Con ``counts``, solo salen las
+    operaciones cuya decisión de entrada lo cumple.
     """
     entries: dict[Instrument, list[DecisionRecord]] = {}
     for d in decisions:
@@ -177,7 +188,7 @@ def trades_from_journal(decisions: Sequence[DecisionRecord], fills: Sequence[Fil
             cash += -f.quantity * f.price - f.costs
             if abs(position) < 1e-9 and opened_at is not None:
                 decision = _entry_decision(entries.get(instrument, []), opened_at)
-                if decision is not None:
+                if decision is not None and (counts is None or counts(decision)):
                     proposal = decision.verdict.proposal
                     sign = _SIGN[proposal.direction]
                     votes = {s.strategy_id: sign * signal_vote(s) for s in proposal.contributing_signals}
@@ -214,8 +225,13 @@ def _bars_after(bars: Sequence[Bar], moment: datetime, spacing: timedelta | None
     """Velas que EMPIEZAN después de ``moment`` (la orden entraría en la apertura de la primera). Sin leer el futuro:
     una vela que ya estaba en curso al decidir se salta, porque su apertura es anterior a la decisión. ``bars`` va
     ordenada por cierre; ``spacing`` evita recalcular su duración en cada llamada. Con la separación mínima (la última
-    vela de la sesión de EE. UU. dura 30 min) una vela de 1 h ya empezada pasaba por posterior a la decisión."""
+    vela de la sesión de EE. UU. dura 30 min) una vela de 1 h ya empezada pasaba por posterior a la decisión.
+
+    Una vela diaria de bolsa empieza con la sesión, no 24 h antes de cerrar: si no, lo decidido a las 17:00 de Nueva
+    York entraba un día tarde, porque se saltaba la apertura en la que de verdad entra la orden."""
     gap = usual_spacing(bars) if spacing is None else spacing
+    if gap == _DAY and bars[0].instrument.asset_class in _SESSION_CLASSES:
+        gap = _SESSION
     return bars[bisect_left(bars, moment + gap, key=lambda b: b.timestamp) :]
 
 
@@ -228,9 +244,10 @@ def shadow_samples(
 ) -> list[TradeSample]:
     """Operaciones sombra: propuestas de entrada que no se operaron, etiquetadas con las velas posteriores.
 
-    Se descarta la propuesta si ya había (o hubo en el día siguiente) una operación real en ese activo: esa ya cuenta
-    como real. Una sola sombra abierta a la vez por activo (la misma idea repetida en cada paso cuenta una vez). Solo
-    se usan velas con ``available_at <= now`` (las da ``reader``); si aún no se sabe cómo acabaría, no se incluye.
+    Se descarta la propuesta si ya había (o hubo en el día siguiente, o en la primera vela posterior: la orden del
+    viernes entra el lunes) una operación real en ese activo: esa ya cuenta como real. Una sola sombra abierta a la
+    vez por activo (la misma idea repetida en cada paso cuenta una vez). Solo se usan velas con
+    ``available_at <= now`` (las da ``reader``); si aún no se sabe cómo acabaría, no se incluye.
     """
     if cfg.shadow_weight <= 0:
         return []
@@ -254,11 +271,13 @@ def shadow_samples(
         for d in records:
             if busy_until is not None and d.decided_at < busy_until:
                 continue
-            if any(o <= d.decided_at + timedelta(days=1) and c >= d.decided_at for o, c in trades):
+            after = _bars_after(bars, d.decided_at, spacing)
+            entered_by = max(d.decided_at + _DAY, after[0].timestamp) if after else d.decided_at + _DAY
+            if any(o <= entered_by and c >= d.decided_at for o, c in trades):
                 continue
             proposal = d.verdict.proposal
             result = triple_barrier(
-                _bars_after(bars, d.decided_at, spacing),
+                after,
                 proposal.direction,
                 proposal.stop_distance,
                 proposal.stop_distance * cfg.shadow_target_r,
@@ -501,14 +520,15 @@ def retrain(
     registry: Any | None = None,
     force: bool = False,
     shadows: Sequence[TradeSample] = (),
+    counts: Callable[[DecisionRecord], bool] | None = None,
 ) -> TrainResult:
     """Un ciclo de reentreno: solo si toca (``retrain_every_days`` o ``retrain_every_trades`` operaciones reales
     nuevas) y hay ``min_trades`` reales. ``shadows`` = operaciones sombra (``shadow_samples``), que se añaden al
-    ajuste con su peso. Guarda la versión nueva (aprobada o no) y la registra en ``validation.trial_registry`` si se
-    pasa ``registry``."""
+    ajuste con su peso. ``counts``: de qué operaciones aprende (:func:`trades_from_journal`). Guarda la versión nueva
+    (aprobada o no) y la registra en ``validation.trial_registry`` si se pasa ``registry``."""
     store = store if store is not None else ModelStore.load(cfg.model_path)
     last = store.last
-    real = [s for s in trades_from_journal(decisions, fills) if s.closed_at <= now]
+    real = [s for s in trades_from_journal(decisions, fills, counts) if s.closed_at <= now]
     if not force and last is not None and now < last.trained_at + timedelta(days=cfg.retrain_every_days):
         missing = trades_to_retrain(cfg, last.n_trades, len(real))
         if missing is None or missing > 0:
@@ -516,7 +536,8 @@ def retrain(
             extra = "" if missing is None else f" o hasta {missing} operaciones más"
             return TrainResult(None, f"no toca reentrenar hasta {until}{extra}")
     if len(real) < cfg.min_trades:
-        return TrainResult(None, f"solo {len(real)} operaciones cerradas (mínimo {cfg.min_trades})")
+        candles = " con velas de 1 día" if cfg.daily else ""
+        return TrainResult(None, f"solo {len(real)} operaciones cerradas{candles} (mínimo {cfg.min_trades})")
     extra_shadows = [s for s in shadows if s.closed_at <= now] if cfg.shadow_weight > 0 else []
     samples = sorted([*real, *extra_shadows], key=lambda s: s.closed_at)
     version = (last.version + 1) if last is not None else 1

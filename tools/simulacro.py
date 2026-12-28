@@ -454,7 +454,8 @@ class Simulacro:
     ) -> None:
         self.frame = frame
         self.capital = capital
-        self.live_cfg = LiveConfig.from_dict(load_config("live"))
+        cfg = LiveConfig.from_dict(load_config("live"))
+        self.live_cfg = replace(cfg, assets=tuple(replace(a, source=f"yahoo:{frame}") for a in cfg.assets))
         self.universe = self.live_cfg.universe
         if warmup_days is None:
             warmup_days = 50 if frame == "1h" else 330

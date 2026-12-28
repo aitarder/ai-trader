@@ -2689,3 +2689,88 @@ body {
     font-size: 16px;
   }
 }
+
+/* ---------------------------------------------------------------- marcador hacia el dinero real */
+
+.marcador {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.marcador-count {
+  color: var(--ink-2);
+}
+
+.marcador-count strong {
+  color: var(--accent-ink);
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.marcador-meter {
+  margin: 10px 0 16px;
+}
+
+.marcador-meter > span {
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.6s ease;
+}
+
+.marcador-meter .mark {
+  top: 0;
+  bottom: 0;
+  background: var(--silver);
+}
+
+.marcador .marcador-table :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.marcador .marcador-table :is(th, td):last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.marcador h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.marcador p {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.marcador p.muted {
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .marcador {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+
+@media (max-width: 760px) {
+  .marcador-table th,
+  .marcador-table td {
+    padding-left: 5px;
+    padding-right: 5px;
+    font-size: 12.5px;
+  }
+  .marcador-table td:first-child {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marcador-meter > span {
+    transition: none;
+  }
+}

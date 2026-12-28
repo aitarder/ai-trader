@@ -199,6 +199,62 @@ def test_auto_retrain_del_motor(tmp_path: Path) -> None:
     assert failed is not None and "reentreno fallido" in failed
 
 
+def test_el_motor_no_aprende_de_lo_decidido_con_otras_velas(tmp_path: Path) -> None:
+    """Con el bot en velas de 1 día: ni operaciones ni sombras de antes, que se etiquetarían con velas de 1 día."""
+    path = tmp_path / "journal.jsonl"
+    d, f = world(60)
+    old, new = JsonlJournal(path), JsonlJournal(path, frame_of=lambda _i: "1d")
+    for rec in [*d, blocked(T0 + timedelta(days=200), ["good"])]:
+        old.record(rec)
+    for fill in f:
+        old.record_fill(fill, "paper")
+    asked: list[datetime] = []
+
+    class Reader(FakeReader):
+        def latest(self, instrument: Instrument, *, as_of: datetime, count: int) -> list[Bar]:
+            asked.append(as_of)
+            return super().latest(instrument, as_of=as_of, count=count)
+
+    now = T0 + timedelta(days=400)
+    c = cfg(tmp_path, auto_retrain=True, shadow_weight=0.5, daily=True)
+    nothing = "ML: solo 0 operaciones cerradas con velas de 1 día (mínimo 40)"
+    assert auto_retrain(path, Reader([]), now, c) == nothing and asked == []
+    new.record(blocked(T0 + timedelta(days=300), ["good"]))
+    assert auto_retrain(path, Reader([]), now, c) == nothing and asked == [now]
+
+
+def weekdays(closes: list[float]) -> list[Bar]:
+    """Velas diarias de bolsa desde el lunes 8 de enero de 2024: cierran a las 21:00 y se conocen a las 22:00."""
+    out: list[Bar] = []
+    prev, day = closes[0], T0.replace(day=8, hour=21)
+    for c in closes:
+        out.append(Bar(SPY, day, day + HOUR, prev, max(prev, c), min(prev, c), c, 1000.0))
+        prev, day = c, day + timedelta(days=3 if day.weekday() == 4 else 1)
+    return out
+
+
+def test_con_velas_diarias_la_sombra_entra_en_la_apertura_siguiente() -> None:
+    """La vela diaria abre con la sesión, no 24 h antes de cerrar: lo decidido a las 22:00 entraba un día tarde."""
+    bars = weekdays([100, 100, 103, 103, 103, 103, 103, 103])  # el miércoles abre a 100 y sube a 103
+    tuesday = blocked(bars[1].available_at, ["good"])  # stop 1 %, objetivo 2 %
+    out = shadow_samples([tuesday], [], FakeReader(bars), shadow_cfg(), bars[-1].available_at)
+    assert [(s.won, s.closed_at) for s in out] == [(True, bars[2].available_at)]
+    during = blocked(bars[2].timestamp - 3 * HOUR, ["good"])  # con la sesión del miércoles ya empezada
+    late = shadow_samples([during], [], FakeReader(bars), shadow_cfg(), bars[-1].available_at)
+    assert [(s.won, s.closed_at) for s in late] == [(False, bars[7].available_at)]
+
+
+def test_lo_decidido_el_viernes_y_abierto_el_lunes_no_cuenta_dos_veces() -> None:
+    bars = weekdays([100, 100, 100, 100, 100, 103, 103, 103])
+    friday = blocked(bars[4].available_at, ["good"])
+    now = bars[-1].available_at
+    assert len(shadow_samples([friday], [], FakeReader(bars), shadow_cfg(), now)) == 1
+    monday = [Fill(SPY, bars[5].timestamp - 6.5 * HOUR, 1.0, 100.0, 0.0)]  # la orden, en la apertura
+    assert shadow_samples([friday], monday, FakeReader(bars), shadow_cfg(), now) == []
+    tuesday = [Fill(SPY, bars[6].timestamp - 6.5 * HOUR, 1.0, 103.0, 0.0)]  # otra idea, de otro día
+    assert len(shadow_samples([friday], tuesday, FakeReader(bars), shadow_cfg(), now)) == 1
+
+
 def test_ultima_vela_corta_de_la_sesion_no_deja_entrar_en_una_vela_ya_empezada() -> None:
     """La última vela de 1 h de la bolsa de EE. UU. dura 30 min: no puede fijar la duración de las demás."""
     day = T0.replace(hour=14, minute=30)
