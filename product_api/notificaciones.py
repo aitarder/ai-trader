@@ -16,7 +16,9 @@ Qué se avisa (lo que deja el motor en su diario): ejecuciones (operaciones), de
 kill-switch, avisos del motor que hablan de errores o paradas y el informe diario tras el cierre. Las decisiones
 bloqueadas van juntas: la primera sale al momento y las siguientes en un solo resumen como mucho cada
 :data:`BLOCK_SUMMARY_MINUTES` minutos, para no gastar el cupo diario de ntfy.sh (250 avisos, compartido con el
-vigilante de la Surface). Cada aviso se manda
+vigilante de la Surface). Los fallos al bajar datos (:data:`DATA_NOTES`, casi siempre Yahoo) van igual: el primero
+sale al momento y los demás, sea cual sea el valor, en un solo aviso como mucho cada :data:`DATA_SUMMARY_MINUTES`
+minutos. Cada aviso se manda
 una sola vez: el punto por el que va se guarda en ``engine_state/notificaciones.json`` (solo cuenta el último día del
 diario; lo anterior ya salió o caducó). Los avisos nunca incluyen
 claves ni tokens; solo símbolo, cantidad, precio y motivo. Un fallo de red nunca para nada: se reintenta
@@ -73,6 +75,16 @@ RATE_LIMIT_PAUSE_MINUTES = 15.0  # ntfy responde 429 (cupo diario de ntfy.sh o r
 # Bloqueos de risk/: como mucho un aviso cada tanto. El 23-12 salieron 62 sueltos (uno por propuesta frenada por el
 # tope por sentido, en cada paso) y, con los disparadores, gastaron el cupo de ntfy a las 18:46 UTC.
 BLOCK_SUMMARY_MINUTES = 60.0
+# Fallos al bajar datos, por tipo. Cuando Yahoo falla a ratos, en cada paso caen valores distintos: el texto cambia, no
+# cuenta como repetido y salía un aviso por paso. El de «no se pudo bajar ninguna vela nueva» (``engine.bar_watch``) no
+# está aquí a propósito: sale una vez por corte, dice que el bot ha dejado de decidir y va suelto.
+DATA_NOTES = {
+    "datos: no se pudo actualizar ": "Velas",
+    "análisis en directo: error ": "Precios en directo",
+    "resultados: no se pudo saber ": "Fechas de resultados",
+}
+DATA_SUMMARY_MINUTES = 60.0
+DATA_TITLE = "Fallo al bajar datos"
 HEARTBEAT_MINUTES = 30.0
 SILENT_ALERT_MINUTES = 90.0  # tres latidos: un corte corto de internet o un cambio de versión no dan falsa alarma
 HEARTBEAT_ID = "latido-ordenador"
@@ -301,6 +313,10 @@ def _repeated(message: Message) -> bool:
     return message.key.removeprefix(f"note:{message.at}:").startswith(REPEATED_NOTES)
 
 
+def _is_data(message: Message) -> bool:
+    return message.key.removeprefix(f"note:{message.at}:").startswith(tuple(DATA_NOTES))
+
+
 def _rejected_for_good(exc: Exception) -> bool:
     """ntfy rechaza ese aviso en concreto (4xx que no es 429): reintentarlo no sirve y atascaría a los demás."""
     return isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429
@@ -350,6 +366,20 @@ def blocks_summary(blocks: Sequence[Message]) -> Message:
         "shield",
         blocks[-1].at,
     )
+
+
+def data_summary(failures: Sequence[Message]) -> Message:
+    """Un solo aviso con los fallos al bajar datos: cuántos hubo de cada tipo y el último de cada uno."""
+    groups: dict[str, list[Message]] = {}
+    for m in failures:
+        kind = next((name for prefix, name in DATA_NOTES.items() if m.body.startswith(prefix)), "Otros")
+        groups.setdefault(kind, []).append(m)
+    lines = [
+        f"• {kind}: {ms[-1].body[:300]}" if len(ms) == 1 else f"• {kind}: {len(ms)} fallos. Último: {ms[-1].body[:300]}"
+        for kind, ms in groups.items()
+    ]
+    title = DATA_TITLE if len(failures) == 1 else f"{DATA_TITLE}: {len(failures)} avisos juntos"
+    return Message(f"fallos:{failures[-1].key}", title, "\n".join(lines), "high", "warning", failures[-1].at)
 
 
 def heartbeat_message(config: NtfyConfig, now: datetime) -> Message:
@@ -411,6 +441,9 @@ class Notifier:
         # Bloqueos guardados para el próximo resumen y hora del último aviso de bloqueos (se guardan en el cursor).
         self._blocks: list[Message] = []
         self._blocks_sent_at: datetime | None = None
+        # Lo mismo para los fallos al bajar datos.
+        self._data: list[Message] = []
+        self._data_sent_at: datetime | None = None
         self._told: dict[str, datetime] = {}  # texto de cada nota que se repite → cuándo salió por última vez
 
     def _load(self) -> dict[str, Any]:
@@ -461,6 +494,10 @@ class Notifier:
             data["bloqueos"] = rows(self._blocks)[-500:]
         if self._blocks_sent_at is not None:
             data["bloqueos_enviado"] = self._blocks_sent_at.isoformat()
+        if self._data:
+            data["fallos_datos"] = rows(self._data)[-500:]
+        if self._data_sent_at is not None:
+            data["fallos_datos_enviado"] = self._data_sent_at.isoformat()
         write_text(self.cursor_path, json.dumps(data))
 
     def prime(self) -> None:
@@ -537,6 +574,8 @@ class Notifier:
             horizon = _horizon(every)
             self._blocks = [m for m in self._held("bloqueos") if m.at and _in_window(m, horizon)]
             self._blocks_sent_at = _parse_at(str(self._load().get("bloqueos_enviado") or ""))
+            self._data = [m for m in self._held("fallos_datos") if m.at and _in_window(m, horizon)]
+            self._data_sent_at = _parse_at(str(self._load().get("fallos_datos_enviado") or ""))
             recent = [m for m in every if _in_window(m, horizon)]
             if not self._was_enabled:  # recién encendido: el diario anterior no se manda, la salud sí
                 seen.update(m.key for m in recent)
@@ -581,14 +620,27 @@ class Notifier:
             wanted = [m for m in wanted if not m.key.startswith(BLOCK_KEY)]
             seen.update(m.key for m in blocks)
             self._blocks = [*self._blocks, *blocks]
+            # Fallos al bajar datos: igual, en un solo aviso aunque cada uno sea de un valor distinto.
+            failures = [m for m in wanted if _is_data(m)]
+            wanted = [m for m in wanted if not _is_data(m)]
+            seen.update(m.key for m in failures)
+            self._remember(failures, now)
+            self._data = [*self._data, *failures]
             if held:
-                deliver(held_summary(held), ())
+                held_failures = [m for m in held if _is_data(m)]
+                together = [data_summary(held_failures)] if held_failures else []
+                deliver(held_summary([*(m for m in held if not _is_data(m)), *together]), ())
             for m in urgent:  # la salud y el resumen del día van siempre sueltos: nunca se esconden en un resumen
                 deliver(m, (m.key,))
             last = self._blocks_sent_at
             if self._blocks and (last is None or now - last >= timedelta(minutes=BLOCK_SUMMARY_MINUTES)):
                 summary = blocks_summary(self._blocks)
                 self._blocks, self._blocks_sent_at = [], now
+                deliver(summary, ())
+            last = self._data_sent_at
+            if self._data and (last is None or now - last >= timedelta(minutes=DATA_SUMMARY_MINUTES)):
+                summary = data_summary(self._data)
+                self._data, self._data_sent_at = [], now
                 deliver(summary, ())
             if len(wanted) > MAX_PER_ROUND:
                 summary = Message(
