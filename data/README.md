@@ -74,6 +74,9 @@ bars = ajustado.latest(instrument, as_of=ahora, count=200)  # listo para BaseStr
 - **Precios sin ajustar:** se guardan así a propósito (los ajustados "de hoy" filtran el futuro). El ajuste se hace
   al leer y solo con lo conocido en ese momento (`adjusted=True`, bloque C3): una acción se aplica cuando ya ocurrió
   (`effective_at`) y ya se sabía (`available_at`). Cada día del backtest ve la serie que habría visto ese día.
+- **La vela de hoy en Yahoo:** la misma tarde, unas 2 de cada 100 velas diarias llegan con la apertura o el cierre un
+  pelo fuera del rango del día, y Yahoo lo corrige después. La fuente estira el máximo o el mínimo lo justo (`day_range`,
+  hasta un 1 %) para que ese valor no se quede sin decidir. La limpieza sigue sin reparar nada: lo demás se descarta.
 - **Acciones corporativas:** de momento se cargan a mano (`config/data`: `corporate_actions_path`, un CSV con
   `symbol,ex_date,kind,value[,available_at]`). Sin `available_at` se usa el propio ex-date. Los dividendos van en
   acciones de antes del ex-date (Yahoo los da ya ajustados por splits posteriores: hay que deshacerlo). Fuente real
