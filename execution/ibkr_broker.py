@@ -109,6 +109,7 @@ _RECONCILE_CHECKS = 3  # veces que se repasa un descuadre al conectar antes de d
 _RECONCILE_WAIT_S = 2.0
 # Tras este rato sin pasos, antes de fiarse de is_connected() se lee la conexión (``_still_connected``)
 _IDLE_CHECK = timedelta(minutes=10)
+_IDLE_READS = 100  # lecturas seguidas para llegar al final de lo acumulado (cada una trae entre 64 y 256 KB)
 _PAST_DAYS = 7  # ejecuciones de otros días que se le piden a IBKR (es su máximo)
 _SPLIT_WINDOW = timedelta(days=5)  # lo que puede tardar la fuente de precios en ajustarse (con un fin de semana)
 _EXPECTED_SPLIT_WINDOW = timedelta(days=2)  # si IBKR no lo aplica en este tiempo, no era un split de la posición
@@ -824,18 +825,24 @@ class IbkrBroker:
         queda sin leer e ``is_connected()`` sigue diciendo que sí. El 29-12, el primer paso de la sesión falló por eso
         al pedir algo («Socket disconnect») y no reconectó hasta el siguiente. Leyendo antes, el cierre se nota y se
         reconecta aquí, con la comprobación completa. Si la lectura misma falla, también se da la conexión por rota.
+        El cierre va detrás de todo lo que mandó mientras tanto (los valores de la cuenta, cada pocos minutos) y cada
+        lectura trae solo una parte: medido con ib_async, 1 basta para 100 KB y 3 MB necesitan 5. Con la conexión viva,
+        las ``_IDLE_READS`` tardan unos milisegundos.
         """
         idle = self._used_at is None or now - self._used_at >= _IDLE_CHECK
         self._used_at = now
         if not idle:
             return True
         try:
-            self._client.pump()
+            for _ in range(_IDLE_READS):
+                self._client.pump()
+                if not self._client.is_connected():
+                    return False
         except (OSError, BrokerConnectionError) as exc:  # ConnectionError es un OSError
             log.warning("conexión con IBKR rota al leerla tras un rato sin pasos (%s)", exc)
             self._client.disconnect()
             return False
-        return self._client.is_connected()
+        return True
 
     def _ensure_ready(self, now: datetime) -> None:
         if self._ready and self._client.is_connected() and self._still_connected(now):

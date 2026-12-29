@@ -7,6 +7,7 @@ from datetime import timedelta
 
 import pytest
 
+from execution.ibkr_broker import _IDLE_READS
 from tests.helpers_execution import T0, FakeIbkrClient, make_broker
 
 
@@ -16,10 +17,12 @@ class SleepyIbkr(FakeIbkrClient):
 
     Hasta la siguiente lectura (``pump``), ``is_connected()`` sigue diciendo que sí; al leer se ve el cierre. Cualquier
     otra petición antes de eso falla como en la Surface. ``read_fails``: la lectura misma falla al ver el cierre.
+    ``backlog``: lecturas que hacen falta para pasar por los mensajes de la noche y llegar al cierre.
     """
 
     dead: bool = False
     read_fails: bool = False
+    backlog: int = 0
     pumps: int = 0
 
     def restart_gateway(self) -> None:
@@ -27,6 +30,9 @@ class SleepyIbkr(FakeIbkrClient):
 
     def pump(self) -> None:
         self.pumps += 1
+        if self.dead and self.backlog:
+            self.backlog -= 1
+            return
         if self.dead:
             self.dead = False
             if self.read_fails:
@@ -61,6 +67,16 @@ def test_reinicio_del_gateway_sin_pasos_se_nota_antes_del_primer_paso(caplog: py
     assert "conexión con IBKR perdida; reconectando" in caplog.text
 
 
+def test_el_cierre_se_nota_aunque_haya_una_noche_de_mensajes_sin_leer() -> None:
+    """Cada lectura trae solo una parte y el cierre va al final: con una sola, la conexión rota parecía viva."""
+    client = SleepyIbkr(backlog=30)
+    broker, _ = make_broker(client)
+    broker.state(T0)
+    client.restart_gateway()
+    broker.state(T0 + timedelta(hours=8))
+    assert client.connect_calls == 2
+
+
 def test_si_la_lectura_misma_falla_tambien_reconecta(caplog: pytest.LogCaptureFixture) -> None:
     client = SleepyIbkr(read_fails=True)
     broker, _ = make_broker(client)
@@ -82,7 +98,7 @@ def test_con_pasos_seguidos_no_lee_de_mas() -> None:
     per_step = client.pumps - before
     before = client.pumps
     broker.state(T0 + timedelta(minutes=30))
-    assert client.pumps - before == per_step + 1
+    assert client.pumps - before == per_step + _IDLE_READS
     assert client.connect_calls == 1  # con la conexión viva, leer no reconecta
 
 
