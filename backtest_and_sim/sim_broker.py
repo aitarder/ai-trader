@@ -88,6 +88,7 @@ from core.contracts import (
     StopKind,
 )
 from core.interfaces import BarReader, CostEstimator
+from core.stops import TrailTighten
 from data.corporate_actions import (
     ADJUSTABLE_CLASSES,
     ActionKind,
@@ -134,6 +135,7 @@ class _StopOrder:
     first_ts: datetime  # primera vela (inclusive) en la que puede saltar: la de la entrada
     last_checked: datetime | None = None
     breakeven: bool = False  # S38: tras la primera salida parcial el nivel no baja del precio medio (largo)
+    tighten: TrailTighten | None = None  # decisión #60: el trailing se acerca al ir ganando
 
 
 @dataclass(slots=True)
@@ -291,6 +293,12 @@ class SimBroker:
         stop.trailing = True
         stop.breakeven = True
         return True
+
+    def tighten_trail(self, instrument: Instrument, tighten: TrailTighten) -> None:
+        """Decisión #60: desde ahora el trailing de esta posición se acerca al precio según gana."""
+        stop = self._stops.get(instrument)
+        if stop is not None and stop.trailing and stop.tighten is None:
+            stop.tighten = tighten
 
     def take_execution_records(self) -> list[ExecutionRecord]:
         """Registros de ahorro de ejecución (S31) desde la última llamada; el motor los pasa al diario."""
@@ -658,7 +666,10 @@ class SimBroker:
             base = max(holding.avg_price, stop.extreme) if long else min(holding.avg_price, stop.extreme)
         else:
             base = holding.avg_price
-        level = base * (1 - stop.distance) if long else base * (1 + stop.distance)
+        distance = stop.distance
+        if stop.trailing and stop.tighten is not None:
+            distance = stop.tighten.distance(distance, base / holding.avg_price, long=long)
+        level = base * (1 - distance) if long else base * (1 + distance)
         if stop.breakeven:  # S38: tras la primera salida parcial, nunca peor que el precio medio
             level = max(level, holding.avg_price) if long else min(level, holding.avg_price)
         return level

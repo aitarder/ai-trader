@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from core.contracts import AssetClass, Direction, Instrument
 from core.market_calendar import EARLY_CLOSE, NEW_YORK, UsMarketCalendar
+from core.stops import TrailTighten
 
 _SESSION_CLASSES = frozenset({AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX})  # lo demás no tiene apertura diaria
 _US_CALENDAR = UsMarketCalendar()
@@ -112,6 +113,23 @@ class PartialLevel:
     close_fraction: float  # fracción de la posición que se cierra en ese nivel
 
 
+def _tighten(raw: Any) -> TrailTighten | None:
+    """Sección ``partial_exits.tighten`` (opcional; ``enabled: false`` la apaga)."""
+    w, d = "partial_exits.tighten", TrailTighten()
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{w} debe ser una sección")
+    if not _as_bool(raw, "enabled", w, False):
+        return None
+    return TrailTighten(
+        _as_number(raw, "start_r", w, d.start_r),
+        _as_number(raw, "end_r", w, d.end_r),
+        _as_number(raw, "end_fraction", w, d.end_fraction),
+        _as_number(raw, "min_distance", w, d.min_distance),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PartialExitConfig:
     """``partial_exits`` (opcional, desactivado por defecto)."""
@@ -122,6 +140,8 @@ class PartialExitConfig:
     # Decisión #50: tras la primera salida parcial, el stop del resto pasa a seguir al precio (trailing, misma
     # distancia) sin bajar nunca de la entrada. Así lo ganado no se devuelve entero.
     trail_after_first: bool = False
+    # Decisión #60: además, ese trailing se acerca al precio según crece la ganancia (``None`` = distancia fija).
+    tighten: TrailTighten | None = None
 
     def __post_init__(self) -> None:
         if any(lv.at_r <= 0 or not 0 < lv.close_fraction < 1 for lv in self.levels):
@@ -149,6 +169,7 @@ class PartialExitConfig:
             levels,
             _as_bool(data, "move_stop_to_breakeven", w, d.move_stop_to_breakeven),
             _as_bool(data, "trail_after_first", w, d.trail_after_first),
+            _tighten(data.get("tighten")),
         )
 
 

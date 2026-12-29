@@ -79,6 +79,7 @@ from engine.partial_exits import (
     SupportsPartialExit,
     SupportsTrailAfterPartial,
     SupportsTrailingBest,
+    SupportsTrailTighten,
     quantity_step,
 )
 from engine.state import EngineState, PendingOrder, StopInfo, load_state, save_state
@@ -1559,7 +1560,7 @@ class Engine:
             if held_stop is not None:  # el respaldo (y el nivel que enseña la app) lleva el mismo suelo que el broker
                 self._state.stops[instrument] = replace(held_stop, breakeven=True)
             notes.append("stop subido a la entrada tras la primera salida parcial")
-        if state.done == 0 and state.trail and self._trail_after_partial(instrument, close, position.avg_price):
+        if state.done == 0 and state.trail and self._trail_after_partial(instrument, close, position.avg_price, now):
             notes.append("tras la primera salida parcial el stop sigue al precio (nunca peor que la entrada)")
         self._save()
         self._submit(self.broker.submit_partial, verdict, now)
@@ -1567,7 +1568,7 @@ class Engine:
             self.journal.record_note(Note(now, note, instrument), self.mode)
         return record
 
-    def _trail_after_partial(self, instrument: Instrument, close: float, avg_price: float) -> bool:
+    def _trail_after_partial(self, instrument: Instrument, close: float, avg_price: float, now: datetime) -> bool:
         """Decisión #50: tras la primera salida parcial, el stop del resto sigue al precio (suelo en la entrada). El
         respaldo del motor pasa también a trailing desde este cierre. ``False`` si el broker no tiene stop que mover."""
         if not isinstance(self.broker, SupportsTrailAfterPartial) or not self.broker.trail_stop(instrument):
@@ -1580,7 +1581,24 @@ class Engine:
             stop = replace(stop, kind=StopKind.TRAILING, best_ratio=ratio)
         if stop is not None:
             self._state.stops[instrument] = replace(stop, breakeven=True)
+            self._tighten_trail(instrument, now)
         return True
+
+    def _tighten_trail(self, instrument: Instrument, now: datetime) -> None:
+        """Decisión #60: el trailing del resto (tras la primera parcial) se acerca al precio según gana.
+        Vale también para las posiciones que ya estaban así al encenderlo. Una vez puesto no se quita: el stop
+        retrocedería."""
+        cfg = getattr(getattr(self.director, "params", None), "partial_exits", None)
+        stop = self._state.stops.get(instrument)
+        if not isinstance(cfg, PartialExitConfig) or not cfg.trail_after_first or cfg.tighten is None or stop is None:
+            return
+        if stop.kind is not StopKind.TRAILING or not stop.breakeven or stop.tighten is not None:
+            return
+        if isinstance(self.broker, SupportsTrailTighten):
+            self.broker.tighten_trail(instrument, cfg.tighten)
+        self._state.stops[instrument] = replace(stop, tighten=cfg.tighten)
+        text = "a partir de aquí, cuanto más gane la posición, más cerca del precio irá su stop"
+        self.journal.record_note(Note(now, text, instrument), self.mode)
 
     def _stop_proposal(
         self, instrument: Instrument, now: datetime, position: Position | None, close: float
@@ -1596,6 +1614,8 @@ class Engine:
                     Note(now, "posición abierta sin stop conocido (no la abrió este motor)", instrument), self.mode
                 )
             return None
+        self._tighten_trail(instrument, now)
+        stop = self._state.stops[instrument]
         if not stop.hit(position.avg_price, close):
             advanced = stop.advanced(position.avg_price, close)  # trailing: el mejor cierre sube el nivel
             if advanced is not stop:
@@ -1614,7 +1634,7 @@ class Engine:
             contributing_signals=(),
             reason=(
                 f"stop: cierre {close:g} cruza {level:g} ({stop.kind.value}, precio medio {position.avg_price:g}, "
-                f"distancia {stop.stop_distance:.2%})"
+                f"distancia {stop.distance:.2%})"
             ),
         )
 

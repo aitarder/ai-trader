@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from core.contracts import Direction, StopKind
+from core.stops import TrailTighten
 from execution.ibkr_broker import IbkrBroker
 from execution.ibkr_client import BrokerError
 from tests.helpers_caos import STOPS, ChaoticIbkr, PowerCutError
@@ -82,6 +83,7 @@ class Session:
             self.broker.submit(verdict(SPY, side, rng.randint(1, 20), at=self.now, stop_kind=kind), self.now)
         elif action == "parcial" and abs(held) >= 2:
             self.broker.trail_stop(SPY)
+            self.broker.tighten_trail(SPY, TrailTighten())
             part = rng.randint(1, int(abs(held)) - 1)
             self.partials += 1
             self.broker.submit_partial(verdict(SPY, Direction.FLAT, part, at=self.now), self.now)

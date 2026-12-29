@@ -44,6 +44,7 @@ Mismo contrato que ``SimBroker`` (S3), con lo que cambia al ser un broker real:
   ya repone el stop. Un FLAT anula la parcial.
   ``trail_stop`` (decisión #50): ese stop redimensionado es un ``TRAIL`` con la misma distancia y nivel inicial en
   el precio medio, así sigue al precio y lo ganado no se devuelve entero (en cripto sigue fijo, con suelo).
+  ``tighten_trail`` (decisión #60): según crece la ganancia ese ``TRAIL`` se repone con menos distancia, a saltos.
 
 Seguridad: rechaza puertos y cuentas de dinero real; reconcilia posiciones al arrancar (descuadre → no arranca,
 salvo ``on_startup_mismatch: adopt``) y tras cada reconexión; nunca reenvía una orden por su cuenta; las
@@ -76,6 +77,7 @@ from core.contracts import (
     StopKind,
 )
 from core.interfaces import CostEstimator
+from core.stops import TrailTighten
 from execution.ibkr_client import (
     BrokerConnectionError,
     BrokerError,
@@ -103,6 +105,8 @@ log = logging.getLogger(__name__)
 _FILL_POLL_S = 0.25  # cada cuánto se mira si IBKR ya ejecutó la entrada o confirmó una cancelación
 _CANCEL_RETRY = timedelta(seconds=60)  # una cancelación sin confirmar en este tiempo se da por perdida y se repite
 _EXECUTIONS_LAG = timedelta(seconds=30)  # máximo que se esperan unas ejecuciones que IBKR ya da por hechas
+# Decisión #60: el TRAIL se repone si toca acercarlo al menos esta parte de la distancia inicial: 10 veces como mucho.
+_TRAIL_STEP = 0.05
 _STOP_RETRY = timedelta(seconds=60)  # tras un stop rechazado no se manda otro antes (IBKR limita los rechazos)
 _MISMATCH_MIN_AGE = timedelta(seconds=60)  # un descuadre más corto es una carrera entre avisos de IBKR
 _RECONCILE_CHECKS = 3  # veces que se repasa un descuadre al conectar antes de darlo por bueno
@@ -392,6 +396,15 @@ class IbkrBroker:
         self._advance_trailing(contract.key, position.last_price)
         self._save()
         return True
+
+    def tighten_trail(self, instrument: Instrument, tighten: TrailTighten) -> None:
+        """Decisión #60: desde ahora el trailing de esta posición se acerca al precio según gana. ``_manage_protective``
+        repone el ``TRAIL`` vivo cuando la distancia ha bajado lo bastante (``_TRAIL_STEP``)."""
+        key = self._contract(instrument).key
+        spec = self._ledger.stop_specs.get(key)
+        if spec is not None and spec.trailing and spec.tighten is None:
+            self._ledger.stop_specs[key] = replace(spec, tighten=tighten)
+            self._save()
 
     def _advance_trailing(self, key: str, price: float) -> None:
         """Apunta el mejor precio visto de un stop trailing, para que al reponerlo no retroceda."""
@@ -1261,9 +1274,12 @@ class IbkrBroker:
                 for o in protective
                 if o.action is action and abs(o.remaining - quantity) <= tol and not o.cancel_requested
             ][-1:]
+            why = "la posición cambió: se repone el stop"
+            if current and self._trail_too_wide(current[0], spec):
+                current, why = [], "la ganancia ha crecido: se repone el stop más cerca del precio"
             for order in protective:
                 if order not in current:
-                    self._request_cancel(order, "stop repetido" if current else "la posición cambió: se repone el stop")
+                    self._request_cancel(order, "stop repetido" if current else why)
             if current and key in self._unprotected and now > current[0].submitted_at:
                 self._unprotected.remove(key)  # IBKR ha tenido un paso para rechazarlo y sigue vivo
                 self._notes.append((position.instrument, "el stop vuelve a estar puesto en IBKR"))
@@ -1285,6 +1301,15 @@ class IbkrBroker:
             except BrokerError as exc:
                 log.error("stop de %s no enviado; se reintenta en la siguiente sincronización: %s", key, exc)
                 self._note_unprotected(position.instrument, key, str(exc))
+
+    @staticmethod
+    def _trail_too_wide(order: OrderRecord, spec: StopSpec) -> bool:
+        """El ``TRAIL`` vivo lleva más margen del que ya toca (decisión #60). A saltos y no a cada céntimo: cada
+        reposición deja la posición unas décimas de segundo sin stop."""
+        if spec.tighten is None or not spec.trailing or order.contract.sec_type is SecType.CRYPTO:
+            return False
+        sent = spec.distance if order.trail is None else order.trail
+        return spec.trail_distance(long=order.action is OrderAction.SELL) <= sent - _TRAIL_STEP * spec.distance + 1e-12
 
     def _note_unprotected(self, instrument: Instrument, key: str, reason: str) -> None:
         """Al diario y, de ahí, al móvil, una vez hasta que vuelva a tenerlo: sin el stop de IBKR, si el ordenador se
@@ -1341,7 +1366,7 @@ class IbkrBroker:
                 quantity,
                 "TRAIL",
                 _PROTECTIVE_TIF,
-                trailing_percent=round(spec.distance * 100, 6),
+                trailing_percent=round(spec.trail_distance(long=long) * 100, 6),
                 # Con suelo (S38/#50) o con recorrido ya hecho, arranca en ese nivel. Sin él (recién abierta), IBKR lo
                 # calcula desde el precio de mercado.
                 trail_stop_price=level if spec.breakeven or spec.best_ratio is not None else None,
@@ -1358,6 +1383,7 @@ class IbkrBroker:
             quantity=quantity,
             submitted_at=now,
             protective=True,
+            trail=spec.trail_distance(long=long) if request.order_type == "TRAIL" else None,
         )
         self._ledger.orders[ref] = record  # antes de enviar, como el resto (si cae a mitad se busca por order_ref)
         self._save()

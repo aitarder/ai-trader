@@ -24,6 +24,7 @@ from typing import Any
 
 from core.contracts import Direction, Instrument, StopKind
 from core.files import write_text
+from core.stops import TrailTighten
 from engine.journal import instrument_from_dict, instrument_to_dict, parse_dt
 
 
@@ -42,6 +43,14 @@ class StopInfo:
     kind: StopKind = StopKind.FIXED
     best_ratio: float | None = None
     breakeven: bool = False  # tras la primera salida parcial el stop no queda peor que el precio medio (como el broker)
+    tighten: TrailTighten | None = None  # decisión #60: tras la parcial, el trailing se acerca al ir ganando
+
+    @property
+    def distance(self) -> float:
+        """Distancia de ahora al mejor precio: la inicial, o menos si el trailing se va cerrando."""
+        if self.tighten is None or self.kind is not StopKind.TRAILING:
+            return self.stop_distance
+        return self.tighten.distance(self.stop_distance, self.best_ratio, long=self.direction is Direction.LONG)
 
     def level(self, avg_price: float) -> float:
         """Precio que dispara el stop."""
@@ -50,9 +59,9 @@ class StopInfo:
             ratio = max(1.0, self.best_ratio) if self.direction is Direction.LONG else min(1.0, self.best_ratio)
             base = avg_price * ratio
         if self.direction is Direction.LONG:
-            level = base * (1 - self.stop_distance)
+            level = base * (1 - self.distance)
             return max(level, avg_price) if self.breakeven else level
-        level = base * (1 + self.stop_distance)
+        level = base * (1 + self.distance)
         return min(level, avg_price) if self.breakeven else level
 
     def hit(self, avg_price: float, close: float) -> bool:
@@ -156,6 +165,7 @@ class EngineState:
                     "kind": s.kind.value,
                     "best_ratio": s.best_ratio,
                     "breakeven": s.breakeven,
+                    "tighten": None if s.tighten is None else s.tighten.to_dict(),
                 }
                 for i, s in self.stops.items()
             ],
@@ -199,6 +209,7 @@ class EngineState:
                     StopKind(e.get("kind", StopKind.FIXED.value)),
                     None if e.get("best_ratio") is None else float(e["best_ratio"]),
                     bool(e.get("breakeven", False)),
+                    TrailTighten.from_dict(e.get("tighten")),
                 )
                 for e in data["stops"]
             },
