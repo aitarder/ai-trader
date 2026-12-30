@@ -15,6 +15,7 @@ from typing import Any
 
 from backtest_and_sim.sim_broker import SimBroker, _Holding, _PendingOrder, _StopOrder
 from core.contracts import Bar
+from core.stops import TrailTighten
 from engine.journal import (
     fill_from_dict,
     fill_to_dict,
@@ -115,6 +116,7 @@ def broker_to_dict(broker: SimBroker) -> dict[str, Any]:
                 "first_ts": s.first_ts.isoformat(),
                 "last_checked": _iso(s.last_checked),
                 "breakeven": s.breakeven,
+                "tighten": None if s.tighten is None else s.tighten.to_dict(),
             }
             for i, s in broker._stops.items()
         ],
@@ -169,6 +171,7 @@ def restore_broker(broker: SimBroker, data: dict[str, Any]) -> None:
             first_ts=parse_dt(s["first_ts"]),
             last_checked=_moment(s["last_checked"]),
             breakeven=bool(s["breakeven"]),
+            tighten=TrailTighten.from_dict(s.get("tighten")),
         )
         for s in data["stops"]
     }

@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from core.contracts import AssetClass, Direction, Instrument, RiskVerdict
+from core.stops import TrailTighten
 from portfolio.trade_plan import TradePlan
 
 
@@ -47,6 +48,13 @@ class SupportsTrailingBest(Protocol):
     """Broker que admite el mejor precio que conoce el motor, para que su stop trailing no retroceda al reponerlo."""
 
     def note_trailing_best(self, instrument: Instrument, best_ratio: float) -> None: ...
+
+
+@runtime_checkable
+class SupportsTrailTighten(Protocol):
+    """Broker cuyo stop trailing sabe acercarse al precio según crece la ganancia (decisión #60)."""
+
+    def tighten_trail(self, instrument: Instrument, tighten: TrailTighten) -> None: ...
 
 
 def quantity_step(instrument: Instrument) -> float:
@@ -139,4 +147,11 @@ class PartialState:
         )
 
 
-__all__ = ["PartialState", "SupportsPartialExit", "SupportsTrailAfterPartial", "SupportsTrailingBest", "quantity_step"]
+__all__ = [
+    "PartialState",
+    "SupportsPartialExit",
+    "SupportsTrailAfterPartial",
+    "SupportsTrailTighten",
+    "SupportsTrailingBest",
+    "quantity_step",
+]

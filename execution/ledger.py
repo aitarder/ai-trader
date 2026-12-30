@@ -23,6 +23,7 @@ from typing import Any
 
 from core.contracts import AssetClass, Fill, Instrument
 from core.files import write_text
+from core.stops import TrailTighten
 from execution.ibkr_client import ContractSpec, OrderAction, OrderStatus, SecType
 
 LEDGER_VERSION = 1
@@ -76,6 +77,7 @@ class OrderRecord:
     # Lo que ejecutó hasta llevar esta cantidad ya está contado, a un precio estimado: si IBKR da luego el detalle,
     # sobra.
     inferred: float = 0.0
+    trail: float | None = None  # stop ``TRAIL``: distancia con la que se envió (``None`` = la inicial, libros antiguos)
 
     @property
     def remaining(self) -> float:
@@ -100,6 +102,13 @@ class StopSpec:
     # Trailing: mejor precio visto / precio medio (máximo en largos, mínimo en cortos). Si hay que reponer el TRAIL,
     # arranca desde el nivel ya alcanzado y no desde el precio de ese momento. Razón y no precio: aguanta un split.
     best_ratio: float | None = None
+    tighten: TrailTighten | None = None  # decisión #60: el trailing se acerca al ir ganando
+
+    def trail_distance(self, *, long: bool) -> float:
+        """Distancia de ahora al mejor precio: la inicial, o menos si el trailing se va cerrando."""
+        if self.tighten is None or not self.trailing:
+            return self.distance
+        return self.tighten.distance(self.distance, self.best_ratio, long=long)
 
     def advanced(self, ratio: float, *, long: bool) -> StopSpec:
         """La misma protección con el mejor precio actualizado (un stop fijo no cambia)."""
@@ -112,9 +121,9 @@ class StopSpec:
         """Precio del stop, sin redondear al tick. Un trailing nunca retrocede del nivel ya alcanzado."""
         best = 1.0 if not self.trailing or self.best_ratio is None else self.best_ratio
         if long:
-            level = avg_price * max(1.0, best) * (1 - self.distance)
+            level = avg_price * max(1.0, best) * (1 - self.trail_distance(long=True))
             return max(level, avg_price) if self.breakeven else level
-        level = avg_price * min(1.0, best) * (1 + self.distance)
+        level = avg_price * min(1.0, best) * (1 + self.trail_distance(long=False))
         return min(level, avg_price) if self.breakeven else level
 
 
@@ -459,7 +468,13 @@ def _fill_in(f: dict[str, Any]) -> Fill:
 
 
 def _stop_out(s: StopSpec) -> dict[str, Any]:
-    return {"distance": s.distance, "trailing": s.trailing, "breakeven": s.breakeven, "best_ratio": s.best_ratio}
+    return {
+        "distance": s.distance,
+        "trailing": s.trailing,
+        "breakeven": s.breakeven,
+        "best_ratio": s.best_ratio,
+        "tighten": None if s.tighten is None else s.tighten.to_dict(),
+    }
 
 
 def _stop_in(d: dict[str, Any]) -> StopSpec:
@@ -469,6 +484,7 @@ def _stop_in(d: dict[str, Any]) -> StopSpec:
         bool(d.get("trailing", False)),
         bool(d.get("breakeven", False)),
         float(best) if best is not None else None,
+        TrailTighten.from_dict(d.get("tighten")),
     )
 
 
