@@ -23,6 +23,11 @@ from scanner.model import Candidate, ScannerConfig
 
 DailyRow = tuple[date, float, float, float, float, float]  # fecha, open, high, low, close, volume
 
+# Espera máxima de cada petición al IB Gateway (``IB.RequestTimeout`` de ib_async; su valor de fábrica, 0, espera para
+# siempre). Al despertar el ordenador de una suspensión, el Gateway acepta la conexión pero puede no contestar nunca al
+# escáner: el 30-12-2026 el motor se quedó así 6 minutos, sin error y sin dar pasos, hasta que se relanzó a mano.
+REQUEST_TIMEOUT_S = 30.0
+
 
 def scan_location(instrument: str, location: str) -> str:
     """Ubicación válida para el tipo de escaneo: los ETF de IBKR van en ``ETF.EQ.US.MAJOR``, no en ``STK.US.MAJOR``.
@@ -64,6 +69,7 @@ class IbkrScannerSymbols:
         except ImportError as exc:
             raise DataSourceUnavailableError('falta ib_async: ejecuta  pip install -e ".[ibkr]"') from exc
         ib: Any = lib.IB()
+        ib.RequestTimeout = REQUEST_TIMEOUT_S
         try:
             ib.connect(self._host, self._port, clientId=self._client_id, timeout=10)
         except Exception as exc:  # noqa: BLE001 - cualquier fallo de conexión = fuente no disponible
@@ -82,6 +88,10 @@ class IbkrScannerSymbols:
                     )
                     try:
                         rows = ib.reqScannerData(sub)
+                    except TimeoutError as exc:  # el Gateway no contesta: los demás escaneos tampoco contestarían
+                        raise DataSourceUnavailableError(
+                            f"el escáner de IBKR no contesta en {REQUEST_TIMEOUT_S:.0f} s ({kind}/{code})"
+                        ) from exc
                     except Exception as exc:  # noqa: BLE001 - un escaneo que falla no tumba los demás
                         errors.append(f"{kind}/{code}: {exc}")
                         continue
@@ -93,6 +103,8 @@ class IbkrScannerSymbols:
                         asset = AssetClass.ETF if kind.startswith("ETF") else AssetClass.STOCK
                         exchange = canonical_exchange(str(contract.primaryExchange or "") or None)
                         found.setdefault(symbol, Instrument(symbol, asset, "USD", exchange))
+        except DataSourceUnavailableError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise DataSourceUnavailableError(f"el escáner de IBKR falló: {exc}") from exc
         finally:
@@ -115,6 +127,7 @@ class IbkrSpreads:
         try:
             lib: Any = importlib.import_module("ib_async")
             ib: Any = lib.IB()
+            ib.RequestTimeout = REQUEST_TIMEOUT_S  # sin él, reqTickers puede esperar para siempre (ver arriba)
             ib.connect(self._host, self._port, clientId=self._client_id + 1, timeout=10)
         except Exception:  # noqa: BLE001 - sin spread no se filtra por spread
             return {}
