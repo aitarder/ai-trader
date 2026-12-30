@@ -1534,6 +1534,21 @@ def _load_scanner(client: Any) -> WatchlistSource | None:
     return source
 
 
+def _trading212_client(settings: IbkrSettings) -> Callable[[], Any]:
+    """S49: cliente de la demo de Trading 212, con lo suyo guardado junto al libro."""
+    from execution.trading212_client import KEY_ENV, SECRET_ENV, Trading212Client
+
+    env = {**read_dotenv(ROOT / ".env"), **os.environ}
+    folder = (settings.ledger_path or ROOT / "var" / "ledger.json").parent
+    return partial(
+        Trading212Client,
+        env.get(KEY_ENV, ""),
+        env.get(SECRET_ENV, ""),
+        orders_path=folder / "trading212_ordenes.json",
+        instruments_path=folder / "trading212_activos.json",
+    )
+
+
 def _real_gate(real: RealMode, now: datetime) -> Gate:
     """Puerta del modo real con el resultado neto y los periodos del diario REAL (``<state_dir>/journal.jsonl``)."""
     path = real.config.state_dir / "journal.jsonl"
@@ -1631,7 +1646,12 @@ def main(
         routes = TimeframeRoutedBackend(Path(store_path))  # #47: carpeta propia para las velas de 15 y 30 min
         store = BarStore(routes)
         route_assets(routes, config.assets, store, store_path)
-        if client_factory is None:
+        settings = IbkrSettings.load()
+        if real is not None and settings.broker != "ibkr":
+            raise ValueError("Trading 212 solo se usa en su demo: con dinero real, no")
+        if client_factory is None and settings.broker == "trading212":  # S49: solo su demo
+            client_factory = _trading212_client(settings)
+        elif client_factory is None:
             from execution.ib_async_client import IbAsyncClient
             from execution.public_prices import PublicCryptoPrices
 
@@ -1642,7 +1662,6 @@ def main(
         journal_path = engine_config.journal_path or Path("engine_state/journal.jsonl")
         journal_path.parent.mkdir(parents=True, exist_ok=True)
         journal = JsonlJournal(journal_path, frame_of=lambda i: bar_frame(config.source_of(i)))
-        settings = IbkrSettings.load()
         settings = replace(
             settings,
             ignore_symbols=settings.ignore_symbols | parse_symbols(args.ignorar),

@@ -18,6 +18,8 @@ ROOT = project_root()  # S22: la carpeta del repo, o AI_TRADER_HOME si está def
 # quitarlas (un YAML mal copiado no debe poder abrir la puerta a la cuenta real).
 REAL_MONEY_PORTS: frozenset[int] = frozenset({7496, 4001})  # TWS y Gateway en real
 PAPER_ACCOUNT_PREFIXES: frozenset[str] = frozenset({"DU", "DF"})  # cuentas paper de IBKR
+TRADING212_DEMO_PREFIX = "T212DEMO"  # S49: la pone ``trading212_client``, que solo habla con la demo
+BROKERS = ("ibkr", "trading212")
 
 
 def dotenv_text(path: Path) -> str:
@@ -105,11 +107,17 @@ class IbkrSettings:
     # Posiciones de la cuenta que NO son del sistema (p. ej. acciones que ya había en la paper): no se concilian, no
     # entran en el libro ni en el capital asignado, y el sistema nunca las opera. Símbolos en mayúsculas.
     ignore_symbols: frozenset[str] = frozenset()
+    # S49: con qué broker opera este motor. ``trading212`` = su demo: admite fracciones de acción (IBKR, por API, no).
+    broker: str = "ibkr"
     # S33: dinero real. Solo con ``for_real`` y la puerta de ``execution.real_mode`` ABIERTA (los dos confirmaron).
     real_money: bool = False
     real_gate: Any = None  # execution.real_mode.Gate con la que se abrió (se comprueba aquí)
 
     def __post_init__(self) -> None:
+        if self.broker not in BROKERS:
+            raise ValueError(f"broker debe ser uno de {BROKERS}, no {self.broker!r}")
+        if self.broker != "ibkr" and self.real_money:
+            raise ValueError("Trading 212 solo se usa en su demo: con dinero real, no")
         if self.on_startup_mismatch not in ("halt", "adopt"):
             raise ValueError("on_startup_mismatch debe ser 'halt' o 'adopt'")
         if not self.entry_fill_wait_s >= 0:
@@ -135,9 +143,10 @@ class IbkrSettings:
             raise ValueError("ignore_symbols: símbolos en mayúsculas y sin vacíos")
         if not self.paper_account_prefixes:
             raise ValueError("hace falta al menos un prefijo de cuenta paper")
-        extra = [p for p in self.paper_account_prefixes if p not in PAPER_ACCOUNT_PREFIXES]
+        allowed = PAPER_ACCOUNT_PREFIXES if self.broker == "ibkr" else frozenset({TRADING212_DEMO_PREFIX})
+        extra = [p for p in self.paper_account_prefixes if p not in allowed]
         if extra:
-            raise ValueError(f"prefijos de cuenta no paper: {extra} (solo {sorted(PAPER_ACCOUNT_PREFIXES)})")
+            raise ValueError(f"prefijos de cuenta no paper: {extra} (solo {sorted(allowed)})")
 
     def for_real(self, gate: Any, *, port: int, account: str, ledger_path: Path | None) -> IbkrSettings:
         """Copia para el motor REAL (S33). ``ValueError`` si la puerta no está abierta o los datos no son reales."""
@@ -155,14 +164,16 @@ class IbkrSettings:
         """Variables de entorno (o ``.env``) para la conexión + sección ``ibkr`` de la config ``execution``."""
         merged: dict[str, str] = read_dotenv(root / ".env")
         merged.update(os.environ if env is None else env)
-        cfg = dict((load_config("execution") if config is None else config).get("ibkr") or {})
+        whole = load_config("execution") if config is None else config
+        cfg = dict(whole.get("ibkr") or {})
+        broker = str(whole.get("broker") or "ibkr")
         ledger = cfg.get("ledger_path")
         ledger_path = None if ledger is None else (root / str(ledger))
         return cls(
             host=merged.get("IBKR_HOST") or "127.0.0.1",
             port=int(merged.get("IBKR_PORT") or 7497),
             client_id=int(merged.get("IBKR_CLIENT_ID") or 1),
-            account=merged.get("IBKR_ACCOUNT") or "",
+            account=(merged.get("IBKR_ACCOUNT") or "") if broker == "ibkr" else "",
             base_currency=str(cfg.get("base_currency", "USD")).upper(),
             crypto_exchange=str(cfg.get("crypto_exchange", "PAXOS")),
             order_ref_prefix=str(cfg.get("order_ref_prefix", "aitrader")),
@@ -172,12 +183,19 @@ class IbkrSettings:
             commission_timeout_s=float(cfg.get("commission_timeout_s", 60.0)),
             quantity_tolerance=float(cfg.get("quantity_tolerance", 1e-6)),
             live_ports=tuple(int(p) for p in cfg.get("live_ports", (7496, 4001))),
-            paper_account_prefixes=tuple(str(p) for p in cfg.get("paper_account_prefixes", ("DU", "DF"))),
+            paper_account_prefixes=(
+                tuple(str(p) for p in cfg.get("paper_account_prefixes", ("DU", "DF")))
+                if broker == "ibkr"
+                else (TRADING212_DEMO_PREFIX,)
+            ),
             on_startup_mismatch=str(cfg.get("on_startup_mismatch", "halt")),
             stock_tif=str(cfg.get("stock_tif", "DAY")),
             crypto_limit_slippage=float(cfg.get("crypto_limit_slippage", 0.01)),
             protective_stops=bool(cfg.get("protective_stops", True)),
             entry_fill_wait_s=float(cfg.get("entry_fill_wait_s", 5.0)),
             ledger_path=ledger_path,
-            ignore_symbols=parse_symbols(cfg.get("ignore_symbols") or [], merged.get("IBKR_IGNORAR") or ""),
+            ignore_symbols=parse_symbols(cfg.get("ignore_symbols") or [], merged.get("IBKR_IGNORAR") or "")
+            if broker == "ibkr"
+            else frozenset(),
+            broker=broker,
         )

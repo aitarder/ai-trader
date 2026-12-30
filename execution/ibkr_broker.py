@@ -181,7 +181,9 @@ class IbkrBroker:
         toma de aquí su ``Instrument`` exacto: el contrato solo no distingue un ETF de una acción, y el motor y
         ``risk/`` buscan las posiciones por ``Instrument``."""
         self._quantity_rules = quantity_rules if quantity_rules is not None else QuantityRules.from_config()
-        for asset_class in _WHOLE_UNIT_CLASSES:
+        self._settings = settings if settings is not None else IbkrSettings.load()
+        self._whole_units = _WHOLE_UNIT_CLASSES if self._settings.broker == "ibkr" else ()
+        for asset_class in self._whole_units:
             rules = [self._quantity_rules.rule_for_class(asset_class), *self._quantity_rules.symbol_rules(asset_class)]
             if any(rule.fractional for rule in rules):
                 raise ValueError(
@@ -190,7 +192,6 @@ class IbkrBroker:
                 )
         self._client = client
         self._costs = costs
-        self._settings = settings if settings is not None else IbkrSettings.load()
         self._sleep = sleep
         self._ledger = Ledger.load(self._settings.ledger_path)
         self._universe = {self._contract(i).key: i for i in universe}
@@ -311,7 +312,7 @@ class IbkrBroker:
             return
         action = OrderAction.BUY if direction is Direction.LONG else OrderAction.SELL
         quantity = verdict.approved_quantity
-        _check_quantity(instrument, quantity, self._quantity_rules)
+        _check_quantity(instrument, quantity, self._quantity_rules, self._whole_units)
         stop = None
         if self._settings.protective_stops:
             stop = StopSpec(proposal.stop_distance, proposal.stop_kind is StopKind.TRAILING)
@@ -354,7 +355,7 @@ class IbkrBroker:
                 held,
             )
             return
-        _check_quantity(instrument, quantity, self._quantity_rules)
+        _check_quantity(instrument, quantity, self._quantity_rules, self._whole_units)
         stops = [o for o in self._live_orders(key, with_protective=True) if o.protective]
         if stops or self._lagging(key, now):
             # Primero se quita el stop de toda la posición; la parcial y el stop del resto salen al confirmarse.
@@ -1774,11 +1775,13 @@ def _require_utc(now: datetime) -> None:
 _WHOLE_UNIT_CLASSES = (AssetClass.STOCK, AssetClass.ETF, AssetClass.INDEX, AssetClass.FUTURE)
 
 
-def _check_quantity(instrument: Instrument, quantity: float, rules: QuantityRules) -> None:
+def _check_quantity(
+    instrument: Instrument, quantity: float, rules: QuantityRules, whole_units: Sequence[AssetClass]
+) -> None:
     """Segunda barrera: nunca se envía una cantidad que IBKR rechazaría o que risk/ no habría podido aprobar."""
     if not (math.isfinite(quantity) and quantity > 0):
         raise ValueError(f"cantidad aprobada inválida para {instrument.symbol}: {quantity}")
-    whole = instrument.asset_class in _WHOLE_UNIT_CLASSES
+    whole = instrument.asset_class in whole_units
     if whole and abs(quantity - round(quantity)) > 1e-9:
         raise ValueError(
             f"{instrument.symbol}: acciones, ETF, índices y futuros van en unidades enteras, recibido {quantity}"
