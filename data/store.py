@@ -44,6 +44,19 @@ class WriteResult:
     added: int
     unchanged: int
     conflicts: int  # misma vela con valores distintos: se conserva la guardada
+    moved: int = 0  # de esos conflictos, en cuántos cambia algún precio más de ``RETOUCH`` (no es un retoque normal)
+
+
+# Lo que puede cambiar un precio cuando el proveedor retoca una vela ya cerrada sin que sea noticia. Medido con la vela
+# de 1 día del 28-12-2026 de 442 valores de Yahoo, esa noche y al día siguiente: cambió el volumen en todas, la
+# apertura, el máximo o el mínimo en 2 de cada 3 (como mucho un 0,85 %) y el cierre en ninguna.
+RETOUCH = 0.01
+
+
+def _moved(old: Bar, new: Bar) -> bool:
+    """¿Cambia algún precio más de ``RETOUCH``?"""
+    prices = ((old.open, new.open), (old.high, new.high), (old.low, new.low), (old.close, new.close))
+    return any(abs(after - before) > RETOUCH * before for before, after in prices)
 
 
 class StorageBackend(Protocol):
@@ -270,7 +283,7 @@ class BarStore:
         for bar in bars:
             by_instrument.setdefault(bar.instrument, []).append(bar)
 
-        added = unchanged = conflicts = 0
+        added = unchanged = conflicts = moved = 0
         for instrument, new_bars in by_instrument.items():
             existing = {b.timestamp: b for b in self._backend.load(instrument)}
             changed = False
@@ -284,10 +297,11 @@ class BarStore:
                     unchanged += 1
                 else:
                     conflicts += 1
+                    moved += _moved(old, bar)
             if changed:
                 self._backend.save(instrument, sorted(existing.values(), key=lambda b: b.timestamp))
                 self._generation += 1
-        return WriteResult(added=added, unchanged=unchanged, conflicts=conflicts)
+        return WriteResult(added=added, unchanged=unchanged, conflicts=conflicts, moved=moved)
 
     def rescale(self, instrument: Instrument, ratio: float, *, before: datetime | None = None) -> int:
         """Pasa las velas guardadas anteriores a ``before`` (``None`` = todas) a las acciones de después de un split:

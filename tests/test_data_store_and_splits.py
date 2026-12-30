@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,9 @@ def test_store_is_append_only_and_counts_conflicts() -> None:
     store = BarStore(MemoryBackend())
     assert store.write([bar(0), bar(1)]).added == 2
     result = store.write([bar(1), bar(1, close=105.0), bar(2)])
-    assert (result.added, result.unchanged, result.conflicts) == (1, 1, 1)
+    assert (result.added, result.unchanged, result.conflicts, result.moved) == (1, 1, 1, 1)
+    retouched = store.write([replace(bar(1), volume=1_160.0, open=100.8), replace(bar(2), close=99.5)])
+    assert (retouched.conflicts, retouched.moved) == (2, 0)  # menos de un 1 %: retoque normal del proveedor
     reader = PointInTimeReader(store)
     closes = [b.close for b in reader.bars(SPY, T0, T0 + timedelta(days=2), as_of=T0 + timedelta(days=5))]
     assert closes == [100.0, 100.0, 100.0]  # la revisión no sobrescribió el dato original

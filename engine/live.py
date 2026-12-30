@@ -62,7 +62,7 @@ from data.intraday import SESSION_TIMEFRAMES
 from data.models import DataSourceUnavailableError
 from data.sources.base import DataSource
 from data.sources.yahoo import HUNG_S
-from data.store import BarStore, PointInTimeReader
+from data.store import RETOUCH, BarStore, PointInTimeReader
 from engine.backtest import default_strategies
 from engine.bar_watch import BarWatch, bar_late
 from engine.clock import GuardedReader, require_utc
@@ -580,10 +580,11 @@ def refresh_bars(
     la lista del día y vuelve semanas después se quedaba con un hueco, y los indicadores unían dos precios lejanos
     como si fueran seguidos.
 
-    Yahoo retoca las velas de 1 h ya cerradas (sobre todo el volumen) durante un rato, así que al volver a bajarlas
-    no cuadran con lo guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time) y se
-    resume en UN aviso. Con ``reported_conflicts`` (el motor en bucle pasa el suyo) solo se avisa cuando hay
-    conflictos nuevos, no en cada paso de 5 min.
+    Yahoo retoca las velas ya cerradas (sobre todo el volumen), así que al volver a bajarlas no cuadran con lo
+    guardado. Se conserva lo guardado (es lo que vio el motor al decidir: point-in-time). Solo se avisa si algún precio
+    cambia más de un 1 % (``data.store.RETOUCH``): lo demás es lo normal, y con velas de 1 día la nota traía casi toda
+    la lista. Va en UN aviso y, con ``reported_conflicts`` (el motor en bucle pasa el suyo), solo cuando hay cambios
+    nuevos, no en cada paso de 5 min.
 
     Con ``live`` (velas en directo de Finnhub) primero se guardan las hechas y de fiar; esos valores no
     se piden a Yahoo salvo, de vez en cuando, para comprobar que siguen cuadrando. Los demás van por Yahoo como siempre.
@@ -642,9 +643,8 @@ def refresh_bars(
         if report.cleaning.invalid_examples:  # si es la que toca, ese valor no decide: que el registro diga por qué
             reasons = "; ".join(report.cleaning.invalid_examples)
             print(f"velas descartadas de {asset.instrument.symbol}: {reasons}", file=sys.stderr, flush=True)
-        if report.write.conflicts:
-            retouched[asset.instrument] = report.write.conflicts
         if report.cleaning.received:
+            retouched[asset.instrument] = report.write.moved  # también si es 0: lo avisado antes ya no cuenta
             answered.set()
 
     def parallel(asset: LiveAsset, start: datetime) -> None:
@@ -693,10 +693,10 @@ def refresh_bars(
     )
     seen = {} if reported_conflicts is None else reported_conflicts
     if any(n > seen.get(symbol, 0) for symbol, n in conflicts.items()):
-        detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items())
+        detail = ", ".join(f"{symbol} ({n})" for symbol, n in conflicts.items() if n)
         notes.append(
-            f"datos: el proveedor ha retocado velas ya guardadas de {detail}. Se mantiene lo guardado (lo que vio el "
-            "motor al decidir); es normal en las velas recientes y no frena las decisiones"
+            f"datos: el proveedor ha cambiado más de un {100 * RETOUCH:.0f} % algún precio de velas ya guardadas de "
+            f"{detail}. Se mantiene lo guardado (lo que vio el motor al decidir) y no frena las decisiones"
         )
     seen.update(conflicts)
     return notes

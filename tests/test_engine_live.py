@@ -228,10 +228,14 @@ def test_velas_retocadas_por_el_proveedor_un_solo_aviso_y_solo_si_hay_nuevas() -
     assets = [LiveAsset(SPY, "falsa"), LiveAsset(qqq, "falsa")]
     seen: dict[str, int] = {}
 
-    def run(volume: float) -> list[str]:
+    def run(volume: float, price: float = 1.0) -> list[str]:
         class Retouched(FakeSource):
             def fetch(self, instrument: Instrument, start: datetime, end: datetime) -> Sequence[RawBar]:
-                return [replace(b, volume=volume) for b in super().fetch(instrument, start, end)]
+                bars = super().fetch(instrument, start, end)
+                return [
+                    RawBar(b.timestamp, b.open * price, b.high * price, b.low * price, b.close * price, volume)
+                    for b in bars
+                ]
 
         return refresh_bars(
             assets,
@@ -245,9 +249,11 @@ def test_velas_retocadas_por_el_proveedor_un_solo_aviso_y_solo_si_hay_nuevas() -
         )
 
     assert run(1e6) == []
-    notes = run(2e6)  # el proveedor cambia el volumen de las velas ya guardadas
+    assert run(2e6, 1.005) == []  # el volumen, o un precio por poco: Yahoo lo hace con casi toda la lista
+    notes = run(2e6, 1.02)  # el proveedor cambia los precios de las velas ya guardadas
     assert len(notes) == 1 and "SPY" in notes[0] and "QQQ" in notes[0] and "no frena" in notes[0]
-    assert run(2e6) == []  # mismas velas retocadas en el siguiente paso: no se repite el aviso
+    assert run(2e6, 1.02) == []  # mismas velas cambiadas en el siguiente paso: no se repite el aviso
+    assert run(1e6) == [] and len(run(2e6, 1.02)) == 1  # ya no había ninguna y vuelve a pasar: se avisa otra vez
     assert all(b.volume == 1e6 for b in backend.load(SPY)[-2:])  # se conserva lo guardado
 
 
