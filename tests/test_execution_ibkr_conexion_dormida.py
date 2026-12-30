@@ -8,6 +8,7 @@ from datetime import timedelta
 import pytest
 
 from execution.ibkr_broker import _IDLE_READS
+from execution.ibkr_client import BrokerConnectionError
 from tests.helpers_execution import T0, FakeIbkrClient, make_broker
 
 
@@ -112,3 +113,28 @@ def test_sin_la_lectura_previa_el_paso_fallaria() -> None:
         broker.state(T0 + timedelta(minutes=5))
     broker.state(T0 + timedelta(minutes=10))  # y el siguiente reconecta, como el 29-12 a las 14:30:23
     assert client.connect_calls == 2
+
+
+@dataclass
+class MuteIbkr(FakeIbkrClient):
+    """IB Gateway acepta la conexión y no contesta a nada más (30-12, al despertar): el cliente corta y desconecta."""
+
+    mute: bool = False
+
+    def refresh(self) -> None:
+        if self.mute:
+            self.connected = False
+            raise BrokerConnectionError("IBKR no contesta en 30 s")
+        super().refresh()
+
+
+def test_un_gateway_que_no_contesta_hace_fallar_el_paso_y_el_siguiente_reconecta() -> None:
+    client = MuteIbkr()
+    broker, _ = make_broker(client)
+    broker.state(T0)
+    client.connected, client.mute = False, True  # el ordenador se suspende y, al volver, el Gateway está mudo
+    with pytest.raises(BrokerConnectionError, match="no contesta"):
+        broker.state(T0 + timedelta(hours=8))
+    client.mute = False
+    assert broker.state(T0 + timedelta(hours=8, minutes=5)).cash == pytest.approx(10_000.0)
+    assert client.connect_calls == 3  # la primera, la muda y la nueva
