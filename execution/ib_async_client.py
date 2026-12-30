@@ -39,6 +39,10 @@ from execution.public_prices import PublicCryptoPrices
 
 _UNSET = 1e300  # IBKR usa Double.MAX_VALUE como "sin valor"
 _DELAYED_FROZEN = 4  # tipo de datos de mercado: en vivo si hay suscripción; si no, diferido
+# Espera máxima de cada petición (``IB.RequestTimeout``; de fábrica, 0 = para siempre). Al despertar de una suspensión,
+# el Gateway puede aceptar la conexión y no contestar a nada más: sin límite, el motor se queda ahí, sin error y sin
+# dar pasos, hasta que lo corta el vigilante a los 20 min. Al escáner le pasó el 30-12-2026.
+_REQUEST_TIMEOUT_S = 30.0
 _HISTORY_TIMEOUT_S = 10.0  # respaldo con el histórico: no bloquear el paso si IBKR no contesta
 _NEWS_TIMEOUT_S = 10.0  # noticias (solo lectura): tampoco deben bloquear el paso
 # IB Gateway ha recuperado su conexión con IBKR: «data lost» (olvida lo que se le había pedido) y «data maintained».
@@ -119,10 +123,12 @@ class IbAsyncClient:
     # --- Conexión -----------------------------------------------------------------------------------------
 
     def connect(self, host: str, port: int, client_id: int, timeout: float) -> None:
+        self._ib.RequestTimeout = 0  # aquí ya hay un límite por fase (``timeout``); el general cortaría una lenta
         try:
             self._ib.connect(host, port, clientId=client_id, timeout=timeout, readonly=False)
         except Exception as exc:
             raise BrokerConnectionError(f"no se pudo conectar a {host}:{port}: {exc}") from exc
+        self._ib.RequestTimeout = _REQUEST_TIMEOUT_S
         self._ib.reqMarketDataType(_DELAYED_FROZEN)
         self._streams.clear()  # las líneas de la conexión anterior ya no existen: hay que volver a abrirlas
         self._restored = False  # al conectar se pide todo
@@ -152,10 +158,14 @@ class IbAsyncClient:
             self._restored = True
 
     def refresh(self) -> None:
-        self._ib.reqAllOpenOrders()
-        self._ib.reqCompletedOrders(True)
-        self._ib.reqExecutions()
-        self._ib.reqPositions()
+        try:
+            self._ib.reqAllOpenOrders()
+            self._ib.reqCompletedOrders(True)
+            self._ib.reqExecutions()
+            self._ib.reqPositions()
+        except TimeoutError as exc:
+            self.disconnect()  # conectado pero mudo: que el siguiente paso abra una conexión nueva
+            raise BrokerConnectionError(f"IBKR no contesta en {_REQUEST_TIMEOUT_S:.0f} s") from exc
 
     def request_past_executions(self, days: int) -> None:
         try:

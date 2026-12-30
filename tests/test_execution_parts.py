@@ -258,8 +258,15 @@ class _FakeIB:
         self.unknown_symbols: set[str] = set()
         self.errorEvent = _Event()
         self.filters: list[Any] = []
+        self.RequestTimeout = 0.0  # como ib_async: 0 = esperar para siempre
+        self.connect_limits: list[float] = []
+        self.disconnected = False
+
+    def disconnect(self) -> None:
+        self.disconnected = True
 
     def connect(self, *a: Any, **k: Any) -> None:
+        self.connect_limits.append(self.RequestTimeout)
         if self.connect_error is not None:
             raise self.connect_error
 
@@ -423,6 +430,25 @@ def test_si_el_gateway_no_contesta_es_un_error_de_conexion(ib_client: tuple[IbAs
     ib.connect_error = TimeoutError()
     with pytest.raises(BrokerConnectionError, match="127.0.0.1:4002"):
         client.connect("127.0.0.1", 4002, 21, 1.0)
+
+
+def test_un_gateway_que_conecta_y_no_contesta_no_cuelga_el_motor(
+    ib_client: tuple[IbAsyncClient, _FakeIB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """30-12-2026: al despertar de una suspensión, el Gateway aceptaba la conexión y no contestaba a lo demás."""
+    client, ib = ib_client
+
+    def silence() -> None:
+        assert ib.RequestTimeout > 0, "sin espera máxima, el motor se quedaría aquí para siempre"
+        raise TimeoutError
+
+    client.connect("127.0.0.1", 4002, 21, 1.0)
+    monkeypatch.setattr(ib, "reqAllOpenOrders", silence)
+    with pytest.raises(BrokerConnectionError, match="no contesta"):
+        client.refresh()
+    assert ib.disconnected  # el siguiente paso abre una conexión nueva en vez de esperar otra vez a la muda
+    client.connect("127.0.0.1", 4002, 21, 1.0)
+    assert ib.connect_limits == [0, 0]  # conectar tiene su propio límite por fase
 
 
 def test_al_reconectar_se_pide_todo_lo_que_pudo_cambiar(ib_client: tuple[IbAsyncClient, _FakeIB]) -> None:
